@@ -80,6 +80,7 @@ internal sealed class DeviceToastWindow : Window
     /// строки пересоздавались бы 60 раз в секунду.
     /// </summary>
     private string? _listSignature;
+    private string? _singleDeviceId;
 
     public DeviceToastWindow(ThemeApplicator themes)
     {
@@ -191,6 +192,12 @@ internal sealed class DeviceToastWindow : Window
     /// </param>
     public void ShowDevice(DeviceRowViewModel device, MonitorInfo monitor, int iconCenterX, double topOffsetDips)
     {
+        if (!string.Equals(_singleDeviceId, device.Id, StringComparison.Ordinal))
+        {
+            Dismiss();
+            _singleDeviceId = device.Id;
+        }
+
         _listSignature = null;
         _icon.Glyph = device.Glyph;
         _name.Text = device.Name;
@@ -205,6 +212,12 @@ internal sealed class DeviceToastWindow : Window
     /// </summary>
     public void ShowDevices(IReadOnlyList<DeviceRowViewModel> devices, MonitorInfo monitor, int iconCenterX, double topOffsetDips)
     {
+        if (_singleDeviceId is not null)
+        {
+            Dismiss();
+            _singleDeviceId = null;
+        }
+
         var signature = string.Join("|", devices.Select(device => $"{device.Id}:{device.Battery}"));
         if (_root.Child != _list || signature != _listSignature)
         {
@@ -411,6 +424,17 @@ internal sealed class DeviceToastWindow : Window
     }
 
     /// <summary>Прячет плашку, сохраняя окно для следующего показа.</summary>
+    public void Dismiss()
+    {
+        if (!_visible || _closed)
+        {
+            return;
+        }
+
+        PlaceAt(1);
+        Hide();
+    }
+
     private void Hide()
     {
         _timer.Stop();

@@ -232,7 +232,9 @@ public sealed class ThemeApplicator
         // Основной цвет перекрашивает поверхности, поэтому палитра собирается до акцента:
         // акцент должен читаться на тонированном фоне.
         // При сборке темы используем TopBarTransparency для универсальных токенов.
-        var theme = GlazePalette.Create(light, baseColorId, accentId, topBarTransparency);
+        var coreTheme = CorePalette.Create(light, baseColorId, accentId, topBarTransparency);
+        var theme = GlazePalette.FromCore(coreTheme);
+        var pillBrush = root.Resources.TryGetValue(PillKey, out var resource) ? resource as SolidColorBrush : null;
         var accent = theme.DefaultAccent;
 
         // В контрастном режиме решение о светлой или тёмной теме принимает система:
@@ -244,6 +246,11 @@ public sealed class ThemeApplicator
         if (accessibility.HighContrast)
         {
             ApplyHighContrast(palette);
+            if (pillBrush is not null)
+            {
+                pillBrush.Color = ToColor(palette.Background);
+                SetBarText(root, ToColor(palette.Foreground), ToColor(palette.Foreground));
+            }
             ApplyLocalGlassText(root, theme, false, ToColor(palette.Foreground));
             RememberLocalText(root, theme, false, ToColor(palette.Foreground));
         }
@@ -289,7 +296,7 @@ public sealed class ThemeApplicator
                 backdropAvailable,
                 ReadSurfaceLuminance(panel ?? root, SurfaceProbe.Panel));
 
-            ApplyBrushes(theme, glassText, light, topBarTransparency, topBarAlpha, dockAlpha, startMenuAlpha);
+            ApplyBrushes(theme, glassText, GlazePalette.InsetSurface(coreTheme), topBarTransparency, topBarAlpha, dockAlpha, startMenuAlpha);
             ApplyPanelGlassText(panelGlassText);
 
             // Локальные кисти вешаются на элементы каждого окна: общие токены лежат
@@ -300,6 +307,17 @@ public sealed class ThemeApplicator
             // Когда корень окна сам является панелью (Wi-Fi, Bluetooth, dock, плашки),
             // подписи лежат на поверхности панели: им нужна схема панели, а не полосы.
             var surfaceText = surface == PanelSurface.TopBar && panel != root ? theme : panel == root ? panelGlassText : glassText;
+            if (pillBrush is not null)
+            {
+                var luminance = ReadSurfaceLuminance(root, SurfaceProbe.BelowTopBar) ?? DesktopWallpaper.Luminance;
+                var pillLight = CorePalette.UseLightInsets(light, luminance);
+                var pillTheme = pillLight == light ? coreTheme : CorePalette.Create(pillLight, baseColorId, accentId, 0);
+                pillBrush.Color = GlazePalette.InsetSurface(pillTheme);
+                var pillText = GlazePalette.FromCore(pillTheme);
+                SetBarText(root, pillText.TextPrimary, pillText.TextSecondary);
+                surfaceText = pillText with { TextMuted = pillText.TextSecondary };
+            }
+
             ApplyLocalGlassText(root, surfaceText, panel == root);
             RememberLocalText(root, surfaceText, panel == root, null);
             if (panel is not null && panel != root)
@@ -431,7 +449,7 @@ public sealed class ThemeApplicator
             // Область отсчёта берётся из указанного элемента, а не из всего окна: у окна
             // верхней панели высота включает раскрытый popover, и средняя яркость по нему
             // относилась бы сразу к двум разным фонам.
-            var area = surface == SurfaceProbe.TopBar
+            var area = surface != SurfaceProbe.Panel
                 ? new global::Windows.Foundation.Rect(0, 0, root.ActualWidth, BarProbeHeight)
                 : new global::Windows.Foundation.Rect(0, 0, root.ActualWidth, root.ActualHeight);
 
@@ -439,7 +457,7 @@ public sealed class ThemeApplicator
 
             var position = Microsoft.UI.Windowing.AppWindow.GetFromWindowId(root.XamlRoot!.ContentIslandEnvironment.AppWindowId).Position;
             var x = position.X + (int)Math.Round(bounds.X * scale);
-            var y = position.Y + (int)Math.Round(bounds.Y * scale);
+            var y = position.Y + (int)Math.Round((bounds.Y + (surface == SurfaceProbe.BelowTopBar ? BarProbeHeight + 6 : 0)) * scale);
             var width = (int)Math.Round(bounds.Width * scale);
             var height = (int)Math.Round(bounds.Height * scale);
 
@@ -464,6 +482,8 @@ public sealed class ThemeApplicator
     {
         /// <summary>Полоса верхней панели.</summary>
         TopBar,
+
+        BelowTopBar,
 
         /// <summary>Раскрытые панели: результаты поиска, «Центр управления», календарь.</summary>
         Panel,
@@ -490,7 +510,7 @@ public sealed class ThemeApplicator
         }
     }
 
-    private static void ApplyBrushes(GlazeTheme theme, GlazeTheme glassText, bool light, int topBarTransparency, byte topBarAlpha, byte dockAlpha, byte startMenuAlpha)
+    private static void ApplyBrushes(GlazeTheme theme, GlazeTheme glassText, Color insetSurface, int topBarTransparency, byte topBarAlpha, byte dockAlpha, byte startMenuAlpha)
     {
         var accent = theme.DefaultAccent;
         var accentForeground = theme.AccentForeground;
@@ -502,9 +522,6 @@ public sealed class ThemeApplicator
         // поэтому панель переливается в неё без резкой границы.
         var overlayAlpha = Math.Max(topBarAlpha, GlazePalette.OverlayAlphaFor(topBarTransparency));
 
-        var pillShade = light ? (byte)0xF0 : (byte)0x2B;
-        var pill = Color.FromArgb(0xFF, pillShade, pillShade, pillShade);
-
         SetBrush(BackgroundKey, theme.Background);
         SetBrush(SurfaceKey, theme.Surface);
         SetBrush(ElevatedKey, theme.Elevated);
@@ -515,17 +532,14 @@ public sealed class ThemeApplicator
         SetBrush(TopBarGlassKey, GlazePalette.WithAlpha(theme.Glass, topBarAlpha));
         SetBrush(DockGlassKey, GlazePalette.WithAlpha(theme.Glass, dockAlpha));
         SetBrush(StartMenuGlassKey, GlazePalette.WithAlpha(theme.Glass, startMenuAlpha));
-        SetBrush(PillKey, pill);
+        SetBrush(PillKey, insetSurface);
 
         // Карточки раскрытых панелей (сети Wi-Fi, устройства Bluetooth) лежат на
         // непрозрачной поверхности, поэтому их текст берётся из темы, а не из схемы
         // стекла: схема выбирается по обоям, и на светлом рабочем столе тёмная тема
         // давала тёмный текст на тёмной карточке. Сама карточка слегка светлее
         // поверхности темы, чтобы читалась как карточка, а не как провал.
-        var card = light
-            ? GlazePalette.Mix(theme.Elevated, Color.FromArgb(0xFF, 0x00, 0x00, 0x00), 0.04)
-            : GlazePalette.Lighten(theme.Elevated, 0.12);
-        SetBrush(PanelCardKey, card);
+        SetBrush(PanelCardKey, insetSurface);
         SetBrush(PanelCardTextPrimaryKey, theme.TextPrimary);
         SetBrush(PanelCardTextSecondaryKey, theme.TextSecondary);
         SetBrush(BlackKey, Color.FromArgb(0xFF, 0x00, 0x00, 0x00));
@@ -569,6 +583,19 @@ public sealed class ThemeApplicator
     /// другую часть экрана, и фон под ним бывает противоположным. Отдельные токены нужны,
     /// чтобы поправить читаемость панели, не трогая полосу и остальные окна.
     /// </summary>
+    private static void SetBarText(FrameworkElement root, Color primary, Color secondary)
+    {
+        if (root.Resources.TryGetValue("GlazeBarTextPrimaryBrush", out var first) && first is SolidColorBrush primaryBrush)
+        {
+            primaryBrush.Color = primary;
+        }
+
+        if (root.Resources.TryGetValue("GlazeBarTextSecondaryBrush", out var second) && second is SolidColorBrush secondaryBrush)
+        {
+            secondaryBrush.Color = secondary;
+        }
+    }
+
     private static void ApplyPanelGlassText(GlazeTheme glassText)
     {
         SetBrush(PanelTextPrimaryKey, glassText.TextPrimary);

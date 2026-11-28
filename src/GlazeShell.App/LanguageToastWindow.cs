@@ -213,6 +213,19 @@ internal sealed class LanguageToastWindow : Window
         _droplet = new RectInt32(_droplet.X, _droplet.Y + deltaPixels, _droplet.Width, _droplet.Height);
     }
 
+    public void Dismiss()
+    {
+        if (_closed || !_timer.IsRunning)
+        {
+            return;
+        }
+
+        _timer.Stop();
+        _root.Opacity = 0;
+        AppWindow.Move(new PointInt32(_target.X, _target.Y + 12));
+        AppWindow.Hide();
+    }
+
     private void OnTick(DispatcherQueueTimer sender, object args)
     {
         var elapsed = _watch.Elapsed;

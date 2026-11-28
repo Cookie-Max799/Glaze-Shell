@@ -25,6 +25,12 @@ public sealed record UserSettings
     /// потому что dock стоит у нижней кромки экрана.
     /// </summary>
     public const int DefaultDockTransparency = 45;
+    public const int DefaultDockSizePercent = 120;
+    public const int MinDockSizePercent = 80;
+    public const int MaxDockSizePercent = 160;
+    public const int DefaultDockMaxWidthPercent = 80;
+    public const int MinDockMaxWidthPercent = 35;
+    public const int MaxDockMaxWidthPercent = 100;
 
     /// <summary>
     /// Прозрачность меню «Пуск» по умолчанию: 35 % — как у верхней панели, рядом с которой
@@ -110,7 +116,9 @@ public sealed record UserSettings
         bool glazeDesktopLayerEnabled = false,
         bool altTabSwitcherEnabled = true,
         int altTabPanelDelayMs = DefaultAltTabPanelDelayMs,
-        bool altTabRestoreMinimized = false)
+        bool altTabRestoreMinimized = false,
+        int dockSizePercent = DefaultDockSizePercent,
+        int dockMaxWidthPercent = DefaultDockMaxWidthPercent)
     {
         Language = ModelValidation.Required(language, nameof(language));
         ActiveThemeId = ModelValidation.Optional(activeThemeId, nameof(activeThemeId));
@@ -120,6 +128,8 @@ public sealed record UserSettings
         BaseColorId = NormalizeAccent(baseColorId);
         TopBarEnabled = topBarEnabled;
         DockEnabled = dockEnabled;
+        DockSizePercent = Math.Clamp(dockSizePercent, MinDockSizePercent, MaxDockSizePercent);
+        DockMaxWidthPercent = Math.Clamp(dockMaxWidthPercent, MinDockMaxWidthPercent, MaxDockMaxWidthPercent);
         DockPinnedApps = NormalizeDockPinnedApps(dockPinnedApps);
         DockReplacesTaskbar = dockReplacesTaskbar;
         ExplorerFavorites = NormalizeExplorerFavorites(explorerFavorites);
@@ -193,6 +203,10 @@ public sealed record UserSettings
     /// Показывать ли плавающий dock (функция A1).
     /// </summary>
     public bool DockEnabled { get; }
+
+    public int DockSizePercent { get; }
+
+    public int DockMaxWidthPercent { get; }
 
     /// <summary>
     /// Идентификаторы приложений, закреплённых в dock (функция A1), в порядке отображения.

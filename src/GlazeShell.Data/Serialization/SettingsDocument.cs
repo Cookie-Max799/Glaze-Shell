@@ -72,6 +72,10 @@ public sealed class SettingsDocument
     /// <summary>Прозрачность dock в процентах (0–90).</summary>
     public int? DockTransparency { get; set; }
 
+    public int? DockSizePercent { get; set; }
+
+    public int? DockMaxWidthPercent { get; set; }
+
     /// <summary>Прозрачность меню «Пуск» в процентах (0–90).</summary>
     public int? StartMenuTransparency { get; set; }
 
@@ -168,6 +172,8 @@ public sealed class SettingsDocument
             TransparencyEnabled = settings.TransparencyEnabled,
             TopBarTransparency = settings.TopBarTransparency,
             DockTransparency = settings.DockTransparency,
+            DockSizePercent = settings.DockSizePercent,
+            DockMaxWidthPercent = settings.DockMaxWidthPercent,
             StartMenuTransparency = settings.StartMenuTransparency,
             HidePanelsInGlazeShell = settings.HidePanelsInGlazeShell,
             TopBarHidesWithQuickSettings = settings.TopBarHidesWithQuickSettings,
@@ -308,7 +314,9 @@ public static class SettingsDocumentMapper
             document.GlazeDesktopLayerEnabled ?? false,
             document.AltTabSwitcherEnabled ?? true,
             document.AltTabPanelDelayMs ?? UserSettings.DefaultAltTabPanelDelayMs,
-            document.AltTabRestoreMinimized ?? false);
+            document.AltTabRestoreMinimized ?? false,
+            document.DockSizePercent ?? UserSettings.DefaultDockSizePercent,
+            document.DockMaxWidthPercent ?? UserSettings.DefaultDockMaxWidthPercent);
         diagnostics = Array.Empty<string>();
         return true;
     }

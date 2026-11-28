@@ -4,12 +4,15 @@ using GlazeShell.App.Presentation;
 using GlazeShell.App.Theming;
 using GlazeShell.Core.Events;
 using GlazeShell.Core.Interfaces;
+using GlazeShell.Windows.Lifecycle;
+using GlazeShell.Windows.WindowManagement;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.System;
 using Windows.UI.Core;
@@ -58,7 +61,36 @@ public sealed partial class MainWindow : Window
         ApplyWindowIcon();
         _appWindow = ResolveAppWindow();
         _appWindow.IsShownInSwitchers = true;
+        if (_appWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.SetBorderAndTitleBar(true, false);
+        }
+
+        CaptionDragRegion.PointerPressed += (_, args) =>
+        {
+            if (args.GetCurrentPoint(CaptionDragRegion).Properties.IsLeftButtonPressed)
+            {
+                OverlayWindow.BeginCaptionDrag(WinRT.Interop.WindowNative.GetWindowHandle(this));
+                args.Handled = true;
+            }
+        };
+        SystemBackdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar);
+        if (SystemBackdrop is not null)
+        {
+            Root.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        }
+
+        Activated += (_, args) =>
+        {
+            var active = args.WindowActivationState != WindowActivationState.Deactivated;
+            TitleStrip.Opacity = active || _themes.HighContrast ? 1 : 0.8;
+            MainContent.Opacity = active || _themes.HighContrast ? 1 : 0.96;
+        };
         _appWindow.Closing += OnAppWindowClosing;
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        OverlayWindow.UseRoundedCorners(hwnd);
+        SingleInstanceHelper.MarkMainWindow(hwnd);
+        Closed += (_, _) => SingleInstanceHelper.UnmarkMainWindow(hwnd);
         ApplyInitialSizeAndPosition(monitors.GetPrimaryMonitor()?.ScaleFactor ?? 1.0);
         Activate();
 
@@ -91,6 +123,8 @@ public sealed partial class MainWindow : Window
 
     private AppWindow? _appWindow;
     private bool _allowClose;
+    private bool _closingWithAnimation;
+
     public bool TrayAvailable { get; set; }
 
     /// <summary>
@@ -145,7 +179,7 @@ public sealed partial class MainWindow : Window
             try
             {
                 var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-                GlazeShell.Windows.Lifecycle.SingleInstanceHelper.BringToForeground(hwnd);
+                SingleInstanceHelper.BringToForeground(hwnd);
             }
             catch
             {
@@ -385,15 +419,106 @@ public sealed partial class MainWindow : Window
     /// скрывает окно вместо выхода — панели и оформление продолжают работать. Настоящий
     /// выход — через пункт «Выход» в трее. Если трей не создан, крестик завершает процесс.
     /// </summary>
-    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    private async void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        if (_allowClose || !TrayAvailable)
+        if (_allowClose)
+        {
+            return;
+        }
+
+        var useMotion = !_themes.ReduceMotion;
+        if (!useMotion && !TrayAvailable)
         {
             return;
         }
 
         args.Cancel = true;
-        HideToTray();
+        if (_closingWithAnimation)
+        {
+            return;
+        }
+
+        _closingWithAnimation = true;
+        try
+        {
+            if (useMotion)
+            {
+                await AnimateCloseAsync();
+            }
+
+            if (!TrayAvailable)
+            {
+                CloseForExit();
+            }
+            else if (!useMotion)
+            {
+                HideToTray();
+            }
+        }
+        finally
+        {
+            _closingWithAnimation = false;
+        }
+    }
+
+    private async Task AnimateCloseAsync()
+    {
+        var transform = new ScaleTransform();
+        Root.RenderTransform = transform;
+        Root.RenderTransformOrigin = new global::Windows.Foundation.Point(0.5, 0.5);
+        Root.IsHitTestVisible = false;
+        var duration = TimeSpan.FromMilliseconds(195);
+        var storyboard = new Storyboard();
+        foreach (var property in new[] { nameof(ScaleTransform.ScaleX), nameof(ScaleTransform.ScaleY) })
+        {
+            var scale = new DoubleAnimation { To = 0.95, Duration = duration };
+            Storyboard.SetTarget(scale, transform);
+            Storyboard.SetTargetProperty(scale, property);
+            storyboard.Children.Add(scale);
+        }
+
+        var fade = new DoubleAnimation { To = 0, Duration = duration };
+        Storyboard.SetTarget(fade, Root);
+        Storyboard.SetTargetProperty(fade, nameof(UIElement.Opacity));
+        storyboard.Children.Add(fade);
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        storyboard.Completed += (_, _) => completed.TrySetResult();
+        storyboard.Begin();
+        await Task.WhenAny(completed.Task, Task.Delay(275));
+        if (TrayAvailable)
+        {
+            HideToTray();
+        }
+
+        storyboard.Stop();
+        Root.RenderTransform = null;
+        Root.Opacity = 1;
+        Root.IsHitTestVisible = true;
+    }
+
+    private void OnCaptionClose(object sender, RoutedEventArgs args) => Close();
+
+    private void OnCaptionMinimize(object sender, RoutedEventArgs args)
+    {
+        if (_appWindow?.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.Minimize();
+        }
+    }
+
+    private void OnCaptionMaximize(object sender, RoutedEventArgs args)
+    {
+        if (_appWindow?.Presenter is OverlappedPresenter presenter)
+        {
+            if (presenter.State == OverlappedPresenterState.Maximized)
+            {
+                presenter.Restore();
+            }
+            else
+            {
+                presenter.Maximize();
+            }
+        }
     }
 
     private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)

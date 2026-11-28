@@ -216,6 +216,38 @@ public static class SettingsCatalog
             []),
 
         new(
+            "dockSizePercent",
+            DockPageId,
+            "Масштаб дока",
+            "Меняет высоту панели и размер плиток и значков.",
+            ["док", "dock", "масштаб", "размер", "высота", "значки"],
+            SettingKind.Range,
+            settings => (double)settings.DockSizePercent,
+            (settings, value) => UserSettingsEditor.With(settings, dockSizePercent: (int)Math.Round(AsDouble(value))),
+            [],
+            Minimum: UserSettings.MinDockSizePercent,
+            Maximum: UserSettings.MaxDockSizePercent,
+            Step: 5,
+            Unit: "%",
+            IsEnabledBy: "dockEnabled"),
+
+        new(
+            "dockMaxWidthPercent",
+            DockPageId,
+            "Максимальная ширина дока",
+            "Доля ширины монитора, которую может занять панель. При переполнении лента прокручивается.",
+            ["док", "dock", "ширина", "экран", "монитор"],
+            SettingKind.Range,
+            settings => (double)settings.DockMaxWidthPercent,
+            (settings, value) => UserSettingsEditor.With(settings, dockMaxWidthPercent: (int)Math.Round(AsDouble(value))),
+            [],
+            Minimum: UserSettings.MinDockMaxWidthPercent,
+            Maximum: UserSettings.MaxDockMaxWidthPercent,
+            Step: 5,
+            Unit: "%",
+            IsEnabledBy: "dockEnabled"),
+
+        new(
             "dockReplacesTaskbar",
             DockPageId,
             "Заменять панель задач",

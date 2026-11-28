@@ -4,4 +4,6 @@ public sealed record SwitchableWindow(
     long Handle,
     string Title,
     bool IsMinimized,
-    string? ExecutablePath = null);
+    string? ExecutablePath = null,
+    double PreviewAspectRatio = 1.6,
+    int ProcessId = 0);

@@ -68,16 +68,26 @@ public sealed class SingleInstanceHelperTests
     }
 
     [TestMethod]
-    public void FindOwnVisibleWindowReturnsZeroWithoutOwnWindow()
+    public void FindMainWindowIgnoresUnmarkedWindows()
     {
-        Assert.AreEqual(0, SingleInstanceHelper.FindOwnVisibleWindow());
+        using var window = new Win32TestWindow("Unmarked GlazeShell window");
+        Assert.AreEqual(0, SingleInstanceHelper.FindMainWindow());
     }
 
     [TestMethod]
-    public void FindOwnVisibleWindowFindsOwnTestWindow()
+    public void FindMainWindowFindsMarkedWindow()
     {
         using var window = new Win32TestWindow("GlazeShell single instance window");
-        Assert.AreEqual(window.Handle, SingleInstanceHelper.FindOwnVisibleWindow());
+        SingleInstanceHelper.MarkMainWindow(window.Handle);
+        try
+        {
+            using var auxiliaryWindow = new Win32TestWindow("GlazeShell auxiliary window");
+            Assert.AreEqual(window.Handle, SingleInstanceHelper.FindMainWindow());
+        }
+        finally
+        {
+            SingleInstanceHelper.UnmarkMainWindow(window.Handle);
+        }
     }
 
     [TestMethod]

@@ -29,6 +29,8 @@ internal static class GlazePalette
     public static GlazeTheme Create(bool light, string? baseColorId, string? accentId, int glassTransparency) =>
         Convert(CorePalette.Create(light, baseColorId, accentId, glassTransparency));
 
+    public static Color InsetSurface(CoreTheme theme) => ToColor(CorePalette.InsetSurface(theme));
+
     public static Color ParseHex(string? hex, Color fallback) =>
         ToColor(GlazeColor.ParseHex(hex, ToCore(fallback)));
 

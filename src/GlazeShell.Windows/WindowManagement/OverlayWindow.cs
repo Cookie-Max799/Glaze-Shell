@@ -176,6 +176,25 @@ public static class OverlayWindow
             User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate);
     }
 
+    public static void BeginCaptionDrag(nint hwnd)
+    {
+        _ = User32.ReleaseCapture();
+        _ = User32.PostMessage(hwnd, User32.WmNcLeftButtonDown, User32.HtCaption, 0);
+    }
+
+    public static bool TryGetWindowBounds(nint hwnd, out PixelRect bounds)
+    {
+        if (hwnd != 0 && !User32.IsIconic(hwnd) && User32.GetWindowRect(hwnd, out var rect) &&
+            rect.Right > rect.Left && rect.Bottom > rect.Top)
+        {
+            bounds = new PixelRect(rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top);
+            return true;
+        }
+
+        bounds = default;
+        return false;
+    }
+
     /// <summary>
     /// Выводит окно на передний план и отдаёт ему фокус ввода, даже если оно показано
     /// без активации. Фоновому процессу система запрещает менять активное окно, поэтому
@@ -184,7 +203,7 @@ public static class OverlayWindow
     /// не получает клавиатуру и символы не набираются.
     /// </summary>
     /// <returns><see langword="true"/>, если окно действительно стало активным.</returns>
-    public static bool ActivateForInput(nint hwnd)
+    public static bool ActivateForInput(nint hwnd, bool attachTarget = false)
     {
         if (hwnd == 0)
         {
@@ -202,6 +221,10 @@ public static class OverlayWindow
                        !User32.IsHungAppWindow(foreground) &&
                        User32.AttachThreadInput(currentThread, foregroundThread, true);
 
+        var targetThread = attachTarget ? User32.GetWindowThreadProcessId(hwnd, out _) : 0;
+        var attachedTarget = targetThread != 0 && targetThread != currentThread &&
+            (!attached || targetThread != foregroundThread) &&
+            !User32.IsHungAppWindow(hwnd) && User32.AttachThreadInput(currentThread, targetThread, true);
         try
         {
             _ = User32.SetForegroundWindow(hwnd);
@@ -210,6 +233,11 @@ public static class OverlayWindow
         }
         finally
         {
+            if (attachedTarget)
+            {
+                _ = User32.AttachThreadInput(currentThread, targetThread, false);
+            }
+
             if (attached)
             {
                 _ = User32.AttachThreadInput(currentThread, foregroundThread, false);

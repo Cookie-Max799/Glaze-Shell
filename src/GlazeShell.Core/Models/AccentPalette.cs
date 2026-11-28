@@ -27,6 +27,17 @@ public static class AccentPalette
 
     public static IReadOnlyList<AccentColor> All { get; } = new AccentColor[]
     {
+        new("white", "Белый", "#FFFFFF"),
+        new("silver", "Серебристый", "#C0C0C0"),
+        new("gray", "Серый", "#808080"),
+        new("charcoal", "Тёмно-серый", "#404040"),
+        new("black", "Чёрный", "#000000"),
+        new("red", "Красный", "#D32F2F"),
+        new("orange", "Оранжевый", "#EF6C00"),
+        new("yellow", "Жёлтый", "#F2C200"),
+        new("green", "Зелёный", "#2E7D32"),
+        new("blue", "Синий", "#1565C0"),
+        new("brown", "Коричневый", "#795548"),
         new("cobalt", "Cobalt", "#4C6FFF"),
         new("indigo", "Indigo", "#5B5BF5"),
         new("violet", "Violet", "#8B5CF6"),
@@ -46,7 +57,7 @@ public static class AccentPalette
         new("sky", "Sky", "#1FA8FF"),
         new("azure", "Azure", "#2F7BFF"),
         new("slate", "Slate", "#6F86C9"),
-        new("graphite", "Graphite", "#64748B"),
+        new("graphite", "Графитовый", "#555555"),
 
         // Вторая половина набора: более глубокие и «природные» оттенки, чтобы подобрать
         // цвет под обои и настроение. Идентификаторы не пересекаются со старыми, поэтому
@@ -68,7 +79,7 @@ public static class AccentPalette
         new("jade", "Jade", "#00B36B"),
         new("turquoise", "Turquoise", "#26D0CE"),
         new("steel", "Steel", "#5282A8"),
-        new("stone", "Stone", "#8A8F98"),
+        new("stone", "Каменно-серый", "#999999"),
         new("sand", "Sand", "#C2A878"),
         new("cocoa", "Cocoa", "#A9745B")
     };

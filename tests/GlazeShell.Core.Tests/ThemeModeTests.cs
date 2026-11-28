@@ -54,7 +54,7 @@ public sealed class ThemeModeTests
     [TestMethod]
     public void AccentPaletteFindsKnownAccents()
     {
-        Assert.HasCount(40, AccentPalette.All);
+        Assert.AreEqual(AccentPalette.All.Count, AccentPalette.All.Select(color => color.Id).Distinct().Count());
 
         var accent = AccentPalette.Find("MINT");
 

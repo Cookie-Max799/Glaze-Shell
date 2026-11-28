@@ -5,6 +5,7 @@ using GlazeShell.Core.Interfaces;
 using GlazeShell.Core.Models;
 using GlazeShell.Core.Switching;
 using GlazeShell.Infrastructure.Logging;
+using GlazeShell.Data.Persistence;
 using GlazeShell.Windows.Shell;
 using GlazeShell.Windows.Switching;
 using GlazeShell.Windows.WindowManagement;
@@ -22,6 +23,7 @@ public sealed class AppSwitcherController : IDisposable
     private readonly IEventManager _events;
     private readonly DispatcherQueue _dispatcher;
     private readonly FileLogger _logger;
+    private readonly JsonUserDataStore _store;
 
     private readonly SwitchableApplicationProvider _provider = new();
     private readonly RecentWindowOrder _recent = new();
@@ -36,9 +38,16 @@ public sealed class AppSwitcherController : IDisposable
     private MonitorInfo? _monitor;
     private WindowSwitchSession? _session;
     private bool _panelRevealed;
+    private bool _editingDesktop;
+    private bool _enabled;
+    private int _activationVersion;
     private bool _disposed;
 
     public event Action<bool>? OverviewVisibilityChanged;
+
+    internal Func<nint, PixelRect?, WindowTransitionKind, Task>? PlayWindowTransition { get; set; }
+
+    internal Func<global::Windows.Graphics.RectInt32?>? DockBounds { get; set; }
 
     public AppSwitcherController(
         ISettingsManager settings,
@@ -46,7 +55,8 @@ public sealed class AppSwitcherController : IDisposable
         ThemeApplicator themes,
         IEventManager events,
         DispatcherQueue dispatcher,
-        FileLogger logger)
+        FileLogger logger,
+        JsonUserDataStore store)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _monitors = monitors ?? throw new ArgumentNullException(nameof(monitors));
@@ -54,6 +64,7 @@ public sealed class AppSwitcherController : IDisposable
         _events = events ?? throw new ArgumentNullException(nameof(events));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _store = store ?? throw new ArgumentNullException(nameof(store));
 
         _interceptor = new AltTabInterceptor();
 
@@ -63,6 +74,8 @@ public sealed class AppSwitcherController : IDisposable
         _interceptor.CancelRequested += OnCancelRequested;
         _interceptor.CloseRequested += OnCloseRequested;
         _interceptor.HideRequested += OnHideRequested;
+        _interceptor.ResetLayoutRequested += OnResetLayoutRequested;
+        _interceptor.ResizeRequested += OnResizeRequested;
         _interceptor.CommitRequested += OnCommitRequested;
         _interceptor.WindowCycleRequested += OnWindowCycleRequested;
 
@@ -90,7 +103,7 @@ public sealed class AppSwitcherController : IDisposable
 
         if (_interceptor.Start())
         {
-            _interceptor.SetEnabled(true);
+            SetEnabled(true);
             _ = Task.Run(_provider.Warm);
             return true;
         }
@@ -110,7 +123,8 @@ public sealed class AppSwitcherController : IDisposable
             return;
         }
 
-        _interceptor.SetEnabled(enabled);
+        _enabled = enabled;
+        _interceptor.SetEnabled(enabled && !_editingDesktop);
 
         if (!enabled)
         {
@@ -138,6 +152,8 @@ public sealed class AppSwitcherController : IDisposable
         _interceptor.CancelRequested -= OnCancelRequested;
         _interceptor.CloseRequested -= OnCloseRequested;
         _interceptor.HideRequested -= OnHideRequested;
+        _interceptor.ResetLayoutRequested -= OnResetLayoutRequested;
+        _interceptor.ResizeRequested -= OnResizeRequested;
         _interceptor.CommitRequested -= OnCommitRequested;
         _interceptor.WindowCycleRequested -= OnWindowCycleRequested;
         _interceptor.Dispose();
@@ -166,13 +182,29 @@ public sealed class AppSwitcherController : IDisposable
     private void OnMoveRowRequested(int delta) =>
         RunOnUi(() => MoveSelection(delta * (_panelRevealed ? _window!.Columns : 1)));
 
-    private void OnCancelRequested() => RunOnUi(() => Cancel());
+    private void OnCancelRequested() => RunOnUi(() => EndSession(null, resetHook: false));
 
     private void OnCloseRequested() => RunOnUi(CloseSelected);
 
     private void OnHideRequested() => RunOnUi(HideSelected);
 
-    private void OnCommitRequested(bool shift) => RunOnUi(() => Commit(shift));
+    private void OnResetLayoutRequested() => RunOnUi(() =>
+    {
+        if (_session is { } session)
+        {
+            _window?.ResetLayout(session.SelectedIndex);
+        }
+    });
+
+    private void OnResizeRequested(int direction) => RunOnUi(() =>
+    {
+        if (_panelRevealed && _session is { } session)
+        {
+            _window?.ResizeSelection(session.SelectedIndex, direction);
+        }
+    });
+
+    private void OnCommitRequested(bool shift) => RunOnUi(() => Commit(shift, resetHook: false, keyboard: true));
 
     private void OnWindowCycleRequested() => RunOnUi(() =>
     {
@@ -193,6 +225,7 @@ public sealed class AppSwitcherController : IDisposable
             return;
         }
 
+        _activationVersion++;
         _ = OverlayWindow.TryGetForegroundWindow(out var foreground, out _);
         _recent.Touch((long)foreground);
 
@@ -262,28 +295,112 @@ public sealed class AppSwitcherController : IDisposable
         }
     }
 
-    private void Commit(bool restoreMinimized)
+    private void Commit(bool restoreMinimized, bool resetHook = true, bool keyboard = false)
     {
-        var selected = _session?.Selected;
-        var restore = selected is not null && _hidden.Contains(selected);
-        EndSession(selected);
-
-        if (selected is not null &&
-            ApplicationActivationService.Activate(selected, restore || restoreMinimized || _settings.GetSettings().AltTabRestoreMinimized))
+        if (_editingDesktop)
         {
-            _recent.Touch(selected.Handle);
+            return;
+        }
+
+        var origin = _panelRevealed && _session is { } session ? _window?.GetSelectionBounds(session.SelectedIndex) : null;
+        var selected = _session?.Selected;
+        var restore = _panelRevealed || (selected is not null && _hidden.Contains(selected));
+        restore |= restoreMinimized || _settings.GetSettings().AltTabRestoreMinimized;
+        _ = OverlayWindow.TryGetForegroundWindow(out var foreground, out _);
+        var activated = false;
+        try
+        {
+            if (keyboard && !OverlayWindow.IsAltKeyDown())
+            {
+                ApplicationActivationService.CloseKeyboardMenu(foreground);
+            }
+
+            activated = selected is not null && (!keyboard || !OverlayWindow.IsAltKeyDown()) &&
+                ApplicationActivationService.Activate(selected, restore);
+        }
+        finally
+        {
+            EndSession(selected, resetHook);
+        }
+
+        if (selected is null)
+        {
+            return;
+        }
+
+        if (activated)
+        {
+            OnWindowActivated(selected, origin);
+        }
+        else
+        {
+            _ = RetryActivationAsync(selected, restore, foreground, _activationVersion, attempt: 0, keyboard, origin);
+        }
+    }
+
+    private async Task RetryActivationAsync(SwitchableWindow selected, bool restore, nint foreground, int version, int attempt, bool keyboard, PixelRect? origin)
+    {
+        await Task.Delay(attempt == 0 ? 32 : 65 * attempt).ConfigureAwait(false);
+        _ = _dispatcher.TryEnqueue(() => Invoke(() =>
+        {
+            if (version != _activationVersion)
+            {
+                return;
+            }
+
+            if (ApplicationActivationService.IsForeground(selected))
+            {
+                OnWindowActivated(selected, origin);
+                return;
+            }
+
+            _ = OverlayWindow.TryGetForegroundWindow(out var active, out _);
+            if (active != 0 && active != (nint)selected.Handle && active != foreground)
+            {
+                return;
+            }
+
+            if (keyboard)
+            {
+                ApplicationActivationService.CloseKeyboardMenu(foreground);
+            }
+
+            if (ApplicationActivationService.Activate(selected, restore, retry: attempt > 0 || !keyboard))
+            {
+                OnWindowActivated(selected, origin);
+            }
+            else if (attempt < 3)
+            {
+                _ = RetryActivationAsync(selected, restore, foreground, version, attempt + 1, keyboard, origin);
+            }
+            else
+            {
+                _logger.Write(GlazeLogLevel.Warning, "AltTab", "Windows did not activate the selected window.");
+            }
+        }));
+    }
+
+    private void OnWindowActivated(SwitchableWindow selected, PixelRect? origin)
+    {
+        _recent.Touch(selected.Handle);
+        if (!_themes.ReduceMotion && PlayWindowTransition is { } play)
+        {
+            _ = play((nint)selected.Handle, origin, WindowTransitionKind.Open);
         }
     }
 
     private void Cancel() => EndSession(null);
 
-    private void EndSession(SwitchableWindow? selected)
+    private void EndSession(SwitchableWindow? selected, bool resetHook = true)
     {
         _showTimer.Stop();
         _guardTimer.Stop();
         _session = null;
         _monitor = null;
-        _interceptor.ResetSwitching();
+        if (resetHook)
+        {
+            _interceptor.ResetSwitching();
+        }
 
         if (_panelRevealed)
         {
@@ -362,7 +479,7 @@ public sealed class AppSwitcherController : IDisposable
         if (!OverlayWindow.IsAltKeyDown())
         {
             // Страховка от потерянного события: Alt уже отпущен, режим завершается.
-            Commit(restoreMinimized: false);
+            Commit(restoreMinimized: false, keyboard: true);
         }
     }
 
@@ -413,10 +530,41 @@ public sealed class AppSwitcherController : IDisposable
             return;
         }
 
-        var window = new AppSwitcherWindow(_themes);
+        var window = new AppSwitcherWindow(_themes, () => DockBounds?.Invoke(), _store, _logger);
 
         window.ItemActivated += OnWindowItemActivated;
+        window.EditDesktopRequested += OnEditDesktopRequested;
+        window.DesktopSwitched += Cancel;
         _window = window;
+    }
+
+    private async void OnEditDesktopRequested(VirtualDesktopSlot desktop, bool remove)
+    {
+        if (!_panelRevealed || _editingDesktop || _window is not { } window)
+        {
+            return;
+        }
+
+        _editingDesktop = true;
+        _guardTimer.Stop();
+        _interceptor.SetEnabled(false);
+        try
+        {
+            await window.EditDesktopAsync(desktop, remove);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            _logger.Write(GlazeLogLevel.Warning, "AltTab", "The desktop edit dialog could not be shown.");
+        }
+        finally
+        {
+            _editingDesktop = false;
+            if (!_disposed)
+            {
+                Cancel();
+                _interceptor.SetEnabled(_enabled);
+            }
+        }
     }
 
     private void OnWindowItemActivated(int index)

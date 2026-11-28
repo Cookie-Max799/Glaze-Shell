@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -37,6 +37,10 @@ public enum DockItemKind
 /// </summary>
 public sealed class DockItemViewModel : INotifyPropertyChanged
 {
+    internal const double BaseTileDips = 34;
+    internal const double BaseIconDips = 28;
+
+    private double _layoutScale = 1;
     private ImageSource? _icon;
     private bool _isRunning;
     private int _windowCount;
@@ -63,6 +67,22 @@ public sealed class DockItemViewModel : INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public DockItemKind Kind { get; }
+
+    public double TileDips => BaseTileDips * _layoutScale;
+
+    public double IconDips => BaseIconDips * _layoutScale;
+
+    internal void SetLayoutScale(double scale)
+    {
+        if (_layoutScale == scale)
+        {
+            return;
+        }
+
+        _layoutScale = scale;
+        OnPropertyChanged(nameof(TileDips));
+        OnPropertyChanged(nameof(IconDips));
+    }
 
     /// <summary>Устойчивый ключ элемента: по нему обновляется состояние без пересоздания плитки.</summary>
     public string Key { get; }
@@ -229,7 +249,7 @@ public sealed class DockViewModel : IDisposable
     /// в 40-пиксельной плитке. Запрос в device-пикселях (32 × масштаб монитора) даёт
     /// чёткое изображение в покое без лишнего ресемплинга.
     /// </summary>
-    private const double IconDips = 32;
+    private double _layoutScale = 1;
 
     /// <summary>Верхняя граница запроса значка: защита от неверного масштаба монитора.</summary>
     private const int MaxIconPixels = 256;
@@ -264,13 +284,27 @@ public sealed class DockViewModel : IDisposable
 
     /// <summary>Размер запроса значка в физических пикселях отображения.</summary>
     private int IconSize =>
-        Math.Clamp((int)Math.Ceiling(IconDips * _iconScale * 1.2 * 2), (int)IconDips, MaxIconPixels);
+        Math.Clamp((int)Math.Ceiling(DockItemViewModel.BaseIconDips * _iconScale * 1.2 * 2), (int)DockItemViewModel.BaseIconDips, MaxIconPixels);
 
     /// <summary>
     /// Пересчитывает значки под масштаб монитора (I6). Кэш сбрасывается: значки, запрошенные
     /// под прежний размер, пришлось бы растягивать на плитке.
     /// </summary>
-    public void SetIconScale(double scale)
+    public void SetLayoutScale(double layoutScale, double displayScale)
+    {
+        if (_layoutScale != layoutScale)
+        {
+            _layoutScale = layoutScale;
+            foreach (var item in _itemsByKey.Values)
+            {
+                item.SetLayoutScale(layoutScale);
+            }
+        }
+
+        SetIconScale(layoutScale * displayScale);
+    }
+
+    private void SetIconScale(double scale)
     {
         if (scale <= 0 || Math.Abs(scale - _iconScale) < 0.001)
         {
@@ -357,7 +391,7 @@ public sealed class DockViewModel : IDisposable
     /// Обрабатывает нажатие плитки: «Пуск» открывает меню приложений, запущенное
     /// приложение переключает на своё окно, а незапущенное — запускается.
     /// </summary>
-    public async Task ActivateItemAsync(DockItemViewModel item)
+    internal async Task ActivateItemAsync(DockItemViewModel item, Func<string, WindowTransitionKind, Task>? animate = null)
     {
         ArgumentNullException.ThrowIfNull(item);
 
@@ -391,12 +425,21 @@ public sealed class DockViewModel : IDisposable
             // сворачивает его окно, а не оставляет фокус на месте.
             if (IsForegroundWindow(windowId))
             {
+                if (animate is not null)
+                {
+                    await animate(windowId, WindowTransitionKind.Minimize);
+                }
+
                 _windows.MinimizeWindow(windowId);
                 return;
             }
 
             if (_windows.FocusWindow(windowId))
             {
+                if (animate is not null)
+                {
+                    await animate(windowId, WindowTransitionKind.Open);
+                }
                 return;
             }
         }
@@ -404,6 +447,20 @@ public sealed class DockViewModel : IDisposable
         try
         {
             await _launcher.LaunchAsync(applicationId);
+            if (animate is not null && item.ExecutablePath is { Length: > 0 } path)
+            {
+                for (var attempt = 0; attempt < 20; attempt++)
+                {
+                    if (_windows.GetForegroundWindow() is { } active &&
+                        string.Equals(active.ExecutablePath, path, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await animate(active.Id, WindowTransitionKind.Open);
+                        break;
+                    }
+
+                    await Task.Delay(50);
+                }
+            }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -489,11 +546,11 @@ public sealed class DockViewModel : IDisposable
     /// спросить о несохранённых данных. Возвращает число окон, которым отправлено закрытие.
     /// </summary>
     /// <param name="all">Закрыть все окна приложения, а не только активное.</param>
-    public int CloseWindows(DockItemViewModel item, bool all)
+    public int CloseWindows(IReadOnlyList<WindowInfo> windows)
     {
         var closed = 0;
 
-        foreach (var window in GetWindows(item).Take(all ? int.MaxValue : 1))
+        foreach (var window in windows)
         {
             if (_windows.CloseWindow(window.Id))
             {
@@ -941,6 +998,7 @@ public sealed class DockViewModel : IDisposable
 
     private DockItemViewModel Register(DockItemViewModel item)
     {
+        item.SetLayoutScale(_layoutScale);
         _itemsByKey[item.Key] = item;
 
         if (item.ExecutablePath is { Length: > 0 } path && _iconCache.TryGetValue(path, out var icon))

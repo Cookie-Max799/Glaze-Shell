@@ -364,6 +364,17 @@ internal sealed class VolumeToastWindow : Window
     }
 
     /// <summary>Прячет плашку, сохраняя окно для следующего показа.</summary>
+    public void Dismiss()
+    {
+        if (!_visible || _closed)
+        {
+            return;
+        }
+
+        PlaceAt(1);
+        Hide();
+    }
+
     private void Hide()
     {
         _timer.Stop();

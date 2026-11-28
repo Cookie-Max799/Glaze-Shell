@@ -1,16 +1,24 @@
+using System.Runtime.InteropServices;
 using System.Security;
 using Microsoft.Win32;
 
 namespace GlazeShell.Windows.Switching;
 
-public sealed record VirtualDesktopSlot(string Name, bool IsCurrent);
+public sealed record VirtualDesktopSlot(string Name, bool IsCurrent, Guid? Id = null, bool CanEdit = true, string? WallpaperPath = null);
+
+public sealed record DesktopWindowInfo(string Title, string? ExecutablePath, long WindowHandle = 0);
 
 public static class VirtualDesktopStrip
 {
-    private static readonly VirtualDesktopSlot[] Fallback = [new("Текущий рабочий стол", true)];
+    private static readonly VirtualDesktopSlot[] Fallback = [new("Текущий рабочий стол", true, CanEdit: false)];
 
     public static IReadOnlyList<VirtualDesktopSlot> Read()
     {
+        if (VirtualDesktopEditor.Read() is { Count: > 0 } live)
+        {
+            return live;
+        }
+
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops");
@@ -33,7 +41,7 @@ public static class VirtualDesktopStrip
                 var name = desktop?.GetValue("Name") as string;
                 slots.Add(new VirtualDesktopSlot(
                     string.IsNullOrWhiteSpace(name) ? $"Рабочий стол {slots.Count + 1}" : name,
-                    id == current || ids.Length == 16));
+                    id == current || ids.Length == 16, id, CanEdit: false, WallpaperPath: desktop?.GetValue("Wallpaper") as string));
             }
 
             return slots;
@@ -42,5 +50,86 @@ public static class VirtualDesktopStrip
         {
             return Fallback;
         }
+    }
+
+    public static bool TryRemove(Guid desktop) => VirtualDesktopEditor.TryRemove(desktop);
+
+    public static bool TrySwitch(Guid desktop) => VirtualDesktopEditor.TrySwitch(desktop);
+
+    public static bool TryRename(Guid desktop, string name) =>
+        !string.IsNullOrWhiteSpace(name) && VirtualDesktopEditor.TryRename(desktop, name.Trim());
+
+    public static bool TryInsert(Guid desktop, bool after) => VirtualDesktopEditor.TryInsert(desktop, after);
+
+    public static Dictionary<Guid, List<DesktopWindowInfo>> ReadWindows()
+    {
+        var result = new Dictionary<Guid, List<DesktopWindowInfo>>();
+        UseWindowDesktopManager(manager =>
+        {
+            foreach (var (window, entry) in SwitchableApplicationProvider.EnumerateDesktopWindows())
+            {
+                if (manager.GetWindowDesktopId(window, out var desktop) < 0 || desktop == Guid.Empty)
+                {
+                    continue;
+                }
+
+                if (!result.TryGetValue(desktop, out var titles))
+                {
+                    titles = [];
+                    result.Add(desktop, titles);
+                }
+
+                titles.Add(entry);
+            }
+        });
+        return result;
+    }
+
+    public static void PlaceOverviewOnDesktop(nint window, Guid desktop) =>
+        UseWindowDesktopManager(manager =>
+        {
+            if (!manager.IsWindowOnCurrentVirtualDesktop(window))
+            {
+                manager.MoveWindowToDesktop(window, ref desktop);
+            }
+        });
+
+    private static void UseWindowDesktopManager(Action<IWindowDesktopManager> run)
+    {
+        object? instance = null;
+        try
+        {
+            var type = Type.GetTypeFromCLSID(new Guid("AA509086-5CA9-4C25-8F95-589D3C07B48A"));
+            if (type is not null)
+            {
+                instance = Activator.CreateInstance(type);
+            }
+
+            if (instance is IWindowDesktopManager manager)
+            {
+                run(manager);
+            }
+        }
+        catch (Exception exception) when (exception is COMException or InvalidCastException)
+        {
+            System.Diagnostics.Trace.WriteLine(exception.Message);
+        }
+        finally
+        {
+            if (instance is not null)
+            {
+                _ = Marshal.ReleaseComObject(instance);
+            }
+        }
+    }
+
+    [ComImport, Guid("A5CD92FF-29BE-454C-8D04-D82879FB3F1B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IWindowDesktopManager
+    {
+        [return: MarshalAs(UnmanagedType.Bool)]
+        bool IsWindowOnCurrentVirtualDesktop(nint window);
+        [PreserveSig]
+        int GetWindowDesktopId(nint window, out Guid desktop);
+        void MoveWindowToDesktop(nint window, ref Guid desktop);
     }
 }

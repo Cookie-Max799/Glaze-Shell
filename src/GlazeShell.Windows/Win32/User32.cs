@@ -416,6 +416,11 @@ internal static class User32
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     internal static extern nint GetWindow(nint hwnd, int command);
 
+    internal const int GwEnabledPopup = 6;
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    internal static extern bool IsWindowEnabled(nint hwnd);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     internal static extern nint GetForegroundWindow();
 
@@ -740,4 +745,47 @@ internal static class User32
     [DllImport("user32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool DestroyIcon(nint icon);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    internal static extern bool SetPropW(nint window, string name, nint value);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    internal static extern nint GetPropW(nint window, string name);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    internal static extern nint RemovePropW(nint window, string name);
+
+    internal const uint LlkhfAltDown = 0x20;
+    internal const int VkReturn = 0x0D;
+    internal const int VkR = 0x52;
+
+    internal const uint WmCancelMode = 0x001F;
+    internal const uint GuiMenuFlags = 0x0004 | 0x0008 | 0x0010;
+    internal const int VkAdd = 0x6B;
+    internal const int VkSubtract = 0x6D;
+    internal const int VkOemPlus = 0xBB;
+    internal const int VkOemMinus = 0xBD;
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct GuiThreadInfo
+    {
+        public uint Size;
+        public uint Flags;
+        public nint Active;
+        public nint Focus;
+        public nint Capture;
+        public nint MenuOwner;
+        public nint MoveSize;
+        public nint Caret;
+        public Rect CaretBounds;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    internal static extern bool GetGUIThreadInfo(uint threadId, ref GuiThreadInfo info);
+
+    internal const uint WmNcLeftButtonDown = 0x00A1;
+    internal const int HtCaption = 2;
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    internal static extern bool ReleaseCapture();
 }

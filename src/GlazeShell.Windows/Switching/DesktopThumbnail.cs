@@ -6,10 +6,11 @@ namespace GlazeShell.Windows.Switching;
 public sealed class DesktopThumbnail : IDisposable
 {
     private nint _handle;
+    private Size _sourceSize;
 
     private DesktopThumbnail(nint handle) => _handle = handle;
 
-    public static DesktopThumbnail? TryCreate(nint destination, nint source, int x, int y, int width, int height)
+    public static DesktopThumbnail? TryCreate(nint destination, nint source, int x, int y, int width, int height, byte opacity = byte.MaxValue)
     {
         if (width <= 0 || height <= 0 || DwmRegisterThumbnail(destination, source, out var handle) < 0)
         {
@@ -18,7 +19,30 @@ public sealed class DesktopThumbnail : IDisposable
 
         var thumbnail = new DesktopThumbnail(handle);
 
-        if (DwmQueryThumbnailSourceSize(handle, out var size) >= 0 && size.Width > 0 && size.Height > 0)
+        if (DwmQueryThumbnailSourceSize(handle, out thumbnail._sourceSize) < 0 ||
+            thumbnail._sourceSize.Width <= 0 || thumbnail._sourceSize.Height <= 0)
+        {
+            thumbnail.Dispose();
+            return null;
+        }
+        if (thumbnail.UpdateBounds(x, y, width, height, opacity))
+        {
+            return thumbnail;
+        }
+
+        thumbnail.Dispose();
+        return null;
+    }
+
+    public bool UpdateBounds(int x, int y, int width, int height, byte opacity = byte.MaxValue, bool fit = true)
+    {
+        if (_handle == 0 || width <= 0 || height <= 0)
+        {
+            return false;
+        }
+
+        var size = _sourceSize;
+        if (fit && size.Width > 0 && size.Height > 0)
         {
             var scale = Math.Min((double)width / size.Width, (double)height / size.Height);
             var fittedWidth = Math.Max(1, (int)(size.Width * scale));
@@ -31,18 +55,13 @@ public sealed class DesktopThumbnail : IDisposable
 
         var properties = new ThumbnailProperties
         {
-            Flags = 0x1 | 0x8,
+            Flags = 0x1 | 0x4 | 0x8,
             Destination = new Rect { Left = x, Top = y, Right = x + width, Bottom = y + height },
             Visible = true,
+            Opacity = opacity,
         };
 
-        if (DwmUpdateThumbnailProperties(handle, in properties) >= 0)
-        {
-            return thumbnail;
-        }
-
-        thumbnail.Dispose();
-        return null;
+        return DwmUpdateThumbnailProperties(_handle, in properties) >= 0;
     }
 
     public void Dispose()

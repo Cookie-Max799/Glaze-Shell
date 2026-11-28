@@ -19,6 +19,7 @@ namespace GlazeShell.Windows.Switching;
 /// </remarks>
 public sealed class SwitchableApplicationProvider
 {
+    private const int CloakedByShell = 2;
     private const int MaxWindowText = 512;
     private const int MaxClassName = 256;
 
@@ -47,11 +48,18 @@ public sealed class SwitchableApplicationProvider
     {
         var candidates = CollectWindows();
         PruneProcessCache(candidates.Select(candidate => candidate.ProcessId).ToHashSet());
-        var windows = candidates.Select(candidate => new SwitchableWindow(
-            candidate.Handle,
-            candidate.Title,
-            candidate.IsMinimized,
-            ResolveProcess(candidate.ProcessId).ExecutablePath)).ToArray();
+        var windows = candidates.Select(candidate =>
+        {
+            var process = ResolveProcess(candidate.ProcessId);
+            var title = candidate.Title.Length == 0 ? process.Name : candidate.Title;
+            return new SwitchableWindow(
+                candidate.Handle,
+                string.IsNullOrWhiteSpace(title) ? "Окно" : title,
+                candidate.IsMinimized,
+                process.ExecutablePath,
+                GetPreviewAspectRatio(candidate.Handle),
+                candidate.ProcessId);
+        }).ToArray();
 
         return order.Order(windows);
     }
@@ -125,18 +133,43 @@ public sealed class SwitchableApplicationProvider
         return windows;
     }
 
+    internal static IReadOnlyList<(nint Handle, DesktopWindowInfo Window)> EnumerateDesktopWindows()
+    {
+        var windows = new List<(nint, DesktopWindowInfo)>();
+        var executables = new Dictionary<int, string?>();
+        _ = User32.EnumWindows((hwnd, parameter) =>
+        {
+            var title = GetTitle(hwnd);
+            if (IsSwitchable(hwnd, title, includeOtherDesktops: true))
+            {
+                _ = User32.GetWindowThreadProcessId(hwnd, out var processId);
+                _ = ResolveGroupId(hwnd, unchecked((int)processId), out var applicationProcessId);
+                if (!executables.TryGetValue(applicationProcessId, out var executable))
+                {
+                    executable = TryGetExecutablePath(applicationProcessId);
+                    executables.Add(applicationProcessId, executable);
+                }
+
+                windows.Add((hwnd, new DesktopWindowInfo(title.Length == 0 ? "Окно" : title, executable, (long)hwnd)));
+            }
+
+            return true;
+        }, 0);
+        return windows;
+    }
+
     private static List<Candidate> CollectWindows()
     {
         var candidates = new List<Candidate>(32);
 
         _ = User32.EnumWindows((hwnd, parameter) =>
         {
-            if (!IsSwitchable(hwnd))
+            var title = GetTitle(hwnd);
+            if (!IsSwitchable(hwnd, title))
             {
                 return true;
             }
 
-            var title = GetTitle(hwnd);
             _ = User32.GetWindowThreadProcessId(hwnd, out var processId);
             var pid = unchecked((int)processId);
             var groupId = ResolveGroupId(hwnd, pid, out var applicationProcessId);
@@ -154,9 +187,21 @@ public sealed class SwitchableApplicationProvider
         return candidates;
     }
 
-    private static bool IsSwitchable(nint hwnd)
+    private static double GetPreviewAspectRatio(nint hwnd)
     {
-        if (!User32.IsWindowVisible(hwnd) || IsCloaked(hwnd))
+        if (User32.IsIconic(hwnd) || !User32.GetWindowRect(hwnd, out var bounds) ||
+            bounds.Right <= bounds.Left || bounds.Bottom <= bounds.Top)
+        {
+            return 1.6;
+        }
+
+        return Math.Clamp((bounds.Right - bounds.Left) / (double)(bounds.Bottom - bounds.Top), 0.6, 3.0);
+    }
+
+    private static bool IsSwitchable(nint hwnd, string title, bool includeOtherDesktops = false)
+    {
+        var cloak = CloakFlags(hwnd);
+        if (!User32.IsWindowVisible(hwnd) || (cloak != 0 && !(includeOtherDesktops && cloak == CloakedByShell)))
         {
             return false;
         }
@@ -185,16 +230,16 @@ public sealed class SwitchableApplicationProvider
             }
         }
 
-        if (GetTitle(hwnd).Length == 0)
+        var isAppWindow = (extendedStyle & (nint)User32.WsExAppWindow) != 0;
+        var style = (nint)User32.GetWindowLongPtr(hwnd, User32.GwlStyle);
+        if (title.Length == 0 && !isAppWindow && (style & (nint)User32.WsCaption) != (nint)User32.WsCaption)
         {
             return false;
         }
 
-        // Окна с владельцем — диалоги и всплывающие панели: они принадлежат тому же
-        // приложению, и отдельная иконка для них не нужна.
         var owner = User32.GetWindow(hwnd, User32.GwOwner);
-
-        return owner == 0 || (extendedStyle & (nint)User32.WsExAppWindow) != 0;
+        return owner == 0 || isAppWindow ||
+            ((!User32.IsWindowVisible(owner) || IsCloaked(owner)) && title.Length > 0);
     }
 
     /// <summary>
@@ -286,8 +331,10 @@ public sealed class SwitchableApplicationProvider
         }
     }
 
-    private static bool IsCloaked(nint hwnd) =>
-        Dwmapi.DwmGetWindowAttribute(hwnd, Dwmapi.DwmwaCloaked, out var value, sizeof(int)) >= 0 && value != 0;
+    private static bool IsCloaked(nint hwnd) => CloakFlags(hwnd) != 0;
+
+    private static int CloakFlags(nint hwnd) =>
+        Dwmapi.DwmGetWindowAttribute(hwnd, Dwmapi.DwmwaCloaked, out var value, sizeof(int)) >= 0 ? value : 0;
 
     private static string GetTitle(nint hwnd)
     {

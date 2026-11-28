@@ -290,7 +290,7 @@ public sealed partial class TopBarWindow : Window
         _collapseAt = DateTimeOffset.UtcNow + RevealHold;
     }
 
-    public bool IsRevealed => !_overviewVisible && !_suppressed &&
+    public bool IsRevealed => _overviewVisible || !_suppressed &&
         (_reveal > 0.5 || DateTimeOffset.UtcNow < _collapseAt);
 
     private bool _suppressed;
@@ -332,11 +332,10 @@ public sealed partial class TopBarWindow : Window
         _overviewVisible = visible;
         if (visible)
         {
-            AppWindow.Hide();
-        }
-        else
-        {
-            OverlayWindow.ShowWithoutActivation(_hwnd);
+            _reveal = 1;
+            _lastAppliedReveal = 1;
+            ApplyPlacement();
+            OverlayWindow.RaiseTopMost(_hwnd);
         }
     }
 
@@ -351,6 +350,7 @@ public sealed partial class TopBarWindow : Window
 
     private void FocusSearchCore(bool clearText)
     {
+        DismissToasts();
         if (_closed)
         {
             return;
@@ -558,8 +558,10 @@ public sealed partial class TopBarWindow : Window
                 _lastLanguageId = culture.LCID;
                 var code = culture.TwoLetterISOLanguageName.ToUpperInvariant();
                 ViewModel.KeyboardLanguage = code;
-                if (showToast && _monitorTarget.Target is { } monitor)
+                if (showToast && !HasExpandedPanel && _monitorTarget.Target is { } monitor)
                 {
+                    _volumeToast?.Dismiss();
+                    _deviceToast?.Dismiss();
                     _languageToast ??= new LanguageToastWindow(_themes);
                     _languageToast.ShowLanguage(code, culture.NativeName, monitor, ToastTopDips());
                 }
@@ -589,7 +591,7 @@ public sealed partial class TopBarWindow : Window
         // прятать её есть смысл только когда работает чужая программа. Если включено
         // автоскрытие внутри Glaze Shell, собственное окно тоже убирает панель — но касание
         // верхней кромки по-прежнему возвращает её.
-        if (pinned || _heldOpen || IsCursorOverHotZone())
+        if (_overviewVisible || pinned || _heldOpen || IsCursorOverHotZone())
         {
             _collapseAt = now + CollapseDelay;
             target = 1.0;
@@ -612,11 +614,11 @@ public sealed partial class TopBarWindow : Window
 
         if (_themes.ReduceMotion)
         {
-            _reveal = _suppressed ? 0 : target;
+            _reveal = !_overviewVisible && _suppressed ? 0 : target;
         }
         else
         {
-            target = _suppressed ? 0 : target;
+            target = !_overviewVisible && _suppressed ? 0 : target;
             _reveal += (target - _reveal) * 0.28;
 
             if (Math.Abs(target - _reveal) < 0.002)
@@ -815,9 +817,19 @@ public sealed partial class TopBarWindow : Window
     /// плашка своя у каждого значка; когда строка свернулась в один значок, плашка
     /// показывает список всех устройств.
     /// </summary>
+    private bool HasExpandedPanel => OpenPanel() is not null ||
+        _networkPanel?.IsPresented == true || _bluetoothPanel?.IsPresented == true;
+
+    private void DismissToasts()
+    {
+        _volumeToast?.Dismiss();
+        _deviceToast?.Dismiss();
+        _languageToast?.Dismiss();
+    }
+
     private void UpdateDeviceHover()
     {
-        if (_closed ||
+        if (_closed || HasExpandedPanel ||
             _reveal <= 0.5 ||
             !ViewModel.HasDevices ||
             _monitorTarget.Target is not { } monitor ||
@@ -830,6 +842,8 @@ public sealed partial class TopBarWindow : Window
         {
             if (IsCursorOverElement(CollapsedDevicesIcon, x, y))
             {
+                _volumeToast?.Dismiss();
+                _languageToast?.Dismiss();
                 _deviceToast ??= new DeviceToastWindow(_themes);
                 _deviceToast.ShowDevices(
                     ViewModel.Devices,
@@ -846,6 +860,8 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
+        _volumeToast?.Dismiss();
+        _languageToast?.Dismiss();
         _deviceToast ??= new DeviceToastWindow(_themes);
         _deviceToast.ShowDevice(hit.Device, monitor, hit.CenterX, ToastTopDips());
     }
@@ -880,7 +896,7 @@ public sealed partial class TopBarWindow : Window
     /// </summary>
     private void UpdateVolumeHover()
     {
-        if (_closed || _reveal <= 0.5 || !IsCursorOverVolumeIcon())
+        if (_closed || HasExpandedPanel || _reveal <= 0.5 || !IsCursorOverVolumeIcon())
         {
             return;
         }
@@ -1205,11 +1221,13 @@ public sealed partial class TopBarWindow : Window
 
     private void ShowVolumeToast()
     {
-        if (_closed || _monitorTarget.Target is not { } monitor)
+        if (_closed || HasExpandedPanel || _monitorTarget.Target is not { } monitor)
         {
             return;
         }
 
+        _deviceToast?.Dismiss();
+        _languageToast?.Dismiss();
         _volumeToast ??= new VolumeToastWindow(_themes);
         _volumeToast.ShowVolume(
             (int)Math.Round(ViewModel.QuickSettings.VolumePercent),
@@ -1315,6 +1333,7 @@ public sealed partial class TopBarWindow : Window
 
     private void ShowNetworkPanel()
     {
+        DismissToasts();
         ViewModel.ClearSearch();
         ViewModel.CloseQuickSettings();
         ViewModel.CloseCalendar();
@@ -1335,6 +1354,7 @@ public sealed partial class TopBarWindow : Window
 
     private void ShowBluetoothPanel()
     {
+        DismissToasts();
         ViewModel.ClearSearch();
         ViewModel.CloseQuickSettings();
         ViewModel.CloseCalendar();
@@ -1553,6 +1573,9 @@ public sealed partial class TopBarWindow : Window
         {
             if (ViewModel.QuickSettings.IsOpen)
             {
+                DismissToasts();
+                _networkPanel?.ClosePanel();
+                _bluetoothPanel?.ClosePanel();
                 HoldRevealed();
             }
             else
@@ -1632,6 +1655,9 @@ public sealed partial class TopBarWindow : Window
         {
             if (ViewModel.Calendar.IsOpen)
             {
+                DismissToasts();
+                _networkPanel?.ClosePanel();
+                _bluetoothPanel?.ClosePanel();
                 HoldRevealed();
             }
             else

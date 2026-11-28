@@ -27,23 +27,22 @@ namespace GlazeShell.App;
 /// </summary>
 public sealed partial class DockWindow : Window
 {
-    private const int TileSize = 40;
-    private const int Gap = 5;
+    private const double TileSize = DockItemViewModel.BaseTileDips;
+    private const int Gap = 4;
     private const int SeparatorWidth = 2;
-    private const int PaddingHorizontal = 28;
-    private const int PaddingTop = 32;
-    private const int PaddingBottom = 8;
+    private const int PaddingHorizontal = 20;
+    private const int PaddingTop = 25;
+    private const int PaddingBottom = 9;
+    private const double ScrollInset = 8;
 
     /// <summary>Радиус капсулы dock (DESIGN §7.5: радиус 22).</summary>
     private const int PillRadius = 22;
 
     /// <summary>
-    /// Максимальный подъём и масштаб плитки под курсором (DESIGN §7.5: 12 px / 1.2).
-    /// Верхний отступ окна (32 px) оставляет запас: плитка вырастает на 8 px (40 → 48)
-    /// и поднимается на 12 px, то есть её верхняя кромка остаётся в 12 px от края капсулы
-    /// и не выходит за стекло.
+    /// Максимальный подъём и масштаб плитки под курсором (DESIGN §7.5: 8 DIP / 1.2).
+    /// Верхний отступ оставляет место для увеличения и подъёма плитки.
     /// </summary>
-    private const double HoverLift = 12;
+    private const double HoverLift = 8;
     private const double HoverScale = 1.2;
 
     /// <summary>
@@ -148,6 +147,9 @@ public sealed partial class DockWindow : Window
     private int _dockLeft;
     private int _dockTop;
     private int _dockWidth;
+    private int _dockSizePercent;
+    private int _dockMaxWidthPercent;
+    private double _layoutScale = 1;
     private int _dockHeight;
     private RectInt32 _appliedPlacement;
 
@@ -188,7 +190,10 @@ public sealed partial class DockWindow : Window
         _owner = owner ?? throw new ArgumentNullException(nameof(owner));
         _themes = themes ?? throw new ArgumentNullException(nameof(themes));
         _monitorTarget = new ShellMonitorTarget(monitors);
-        _hideInOwnProcess = settings.GetSettings().HidePanelsInGlazeShell;
+        var initialSettings = settings.GetSettings();
+        _hideInOwnProcess = initialSettings.HidePanelsInGlazeShell;
+        _dockSizePercent = initialSettings.DockSizePercent;
+        _dockMaxWidthPercent = initialSettings.DockMaxWidthPercent;
 
         ViewModel = new DockViewModel(applications, launcher, windows, settings, events, DispatcherQueue);
 
@@ -205,6 +210,7 @@ public sealed partial class DockWindow : Window
         ViewModel.StartRequested += OnStartRequested;
         ViewModel.Items.CollectionChanged += OnItemsChanged;
         Tiles.SizeChanged += OnTilesSizeChanged;
+        DockScroll.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnDockWheel), true);
         _settingsChanged = events.Subscribe<SettingsChanged>(OnSettingsChanged);
         _displayChanged = events.Subscribe<DisplayChanged>(OnDisplayChanged);
 
@@ -263,6 +269,10 @@ public sealed partial class DockWindow : Window
     /// </summary>
     private bool _pinned;
     private bool _overviewVisible;
+
+    internal RectInt32? OverviewBounds => _dockWidth > 0 && _dockHeight > 0
+        ? new RectInt32(_dockLeft, _dockTop, _dockWidth, _dockHeight)
+        : null;
 
     public void SetOverviewVisible(bool visible)
     {
@@ -339,7 +349,19 @@ public sealed partial class DockWindow : Window
     /// монитор учитываются его собственные границы и масштаб, поэтому панель одинаково
     /// выглядит при смешанном масштабировании.
     /// </remarks>
-    private const int MinDockWidthDip = 560;
+
+
+    private void OnDockWheel(object sender, PointerRoutedEventArgs args)
+    {
+        var wheel = args.GetCurrentPoint(DockScroll).Properties;
+        if (DockScroll.ScrollableWidth <= 0 || wheel.IsHorizontalMouseWheel)
+        {
+            return;
+        }
+
+        var offset = Math.Clamp(DockScroll.HorizontalOffset - wheel.MouseWheelDelta, 0, DockScroll.ScrollableWidth);
+        args.Handled = DockScroll.ChangeView(offset, null, null, disableAnimation: true);
+    }
 
     private void UpdateDockSize()
     {
@@ -355,9 +377,18 @@ public sealed partial class DockWindow : Window
         var target = _monitorTarget.Target;
         var scale = target?.ScaleFactor ?? OverlayWindow.GetScaleFactor(_hwnd);
 
-        // Значки просятся ровно под device-пиксели плитки: 32 DIP в покое, увеличение
-        // до 1.2 идёт уже по готовому изображению, поэтому в покое значок не мылится.
-        ViewModel.SetIconScale(scale);
+        var screen = DisplayArea.Primary.OuterBounds;
+        var screenWidth = target?.Bounds.Width ?? screen.Width;
+        var screenHeight = target?.Bounds.Height ?? screen.Height;
+        var screenScale = Math.Clamp(screenHeight / scale / 900, 0.85, 1.2);
+        _layoutScale = screenScale * _dockSizePercent / 100;
+        var padding = new Thickness(
+            PaddingHorizontal * _layoutScale, PaddingTop * _layoutScale,
+            PaddingHorizontal * _layoutScale, PaddingBottom * _layoutScale);
+        var scrollInset = ScrollInset * _layoutScale;
+        DockScroll.Margin = new Thickness(scrollInset, 0, scrollInset, 0);
+        Tiles.Padding = padding;
+        ViewModel.SetLayoutScale(_layoutScale, scale);
 
         var tiles = 0;
         var separators = 0;
@@ -375,9 +406,10 @@ public sealed partial class DockWindow : Window
         }
 
         var count = ViewModel.Items.Count;
-        var content = (tiles * TileSize) + (separators * SeparatorWidth) + ((count > 1 ? count - 1 : 0) * Gap);
-        var widthDip = Math.Max(MinDockWidthDip, content + (PaddingHorizontal * 2));
-        var heightDip = TileSize + PaddingTop + PaddingBottom;
+        var content = (tiles * TileSize * _layoutScale) + (separators * SeparatorWidth) + ((count > 1 ? count - 1 : 0) * Gap);
+        var widthLimit = screenWidth / scale * _dockMaxWidthPercent / 100;
+        var widthDip = Math.Min(widthLimit, content + padding.Left + padding.Right + 2 * scrollInset);
+        var heightDip = TileSize * _layoutScale + padding.Top + padding.Bottom;
 
         var width = (int)Math.Round(widthDip * scale);
         var height = (int)Math.Round(heightDip * scale);
@@ -421,7 +453,7 @@ public sealed partial class DockWindow : Window
         OverlayWindow.ApplyTopRoundedRegion(
             _hwnd,
             new PixelRect(0, 0, width, height),
-            (int)Math.Round(PillRadius * scale));
+            (int)Math.Round(PillRadius * scale * _layoutScale));
     }
 
     /// <summary>
@@ -599,6 +631,13 @@ public sealed partial class DockWindow : Window
         _themes.ApplyFromSettings(Root, Root, PanelSurface.Dock);
         ApplyBackdrop();
         _hideInOwnProcess = changed.Settings.HidePanelsInGlazeShell;
+        if (_dockSizePercent != changed.Settings.DockSizePercent ||
+            _dockMaxWidthPercent != changed.Settings.DockMaxWidthPercent)
+        {
+            _dockSizePercent = changed.Settings.DockSizePercent;
+            _dockMaxWidthPercent = changed.Settings.DockMaxWidthPercent;
+            UpdateDockSize();
+        }
 
         if (_themes.ReduceMotion)
         {
@@ -970,7 +1009,7 @@ public sealed partial class DockWindow : Window
         EnsureTileLayout();
 
         var maxDelta = HoverScale - 1.0;
-        var sigma = MagnifySigma;
+        var sigma = MagnifySigma * _layoutScale;
         var count = ViewModel.Items.Count;
         var hovered = -1;
 
@@ -989,7 +1028,7 @@ public sealed partial class DockWindow : Window
             var normalized = distance / sigma;
             var influence = Math.Exp(-(normalized * normalized));
             _targetScales[index] = 1.0 + (maxDelta * influence);
-            _targetLifts[index] = HoverLift * influence;
+            _targetLifts[index] = HoverLift * _layoutScale * influence;
 
             if (distance <= _tileHalfWidths[index])
             {
@@ -1033,8 +1072,8 @@ public sealed partial class DockWindow : Window
     }
 
     /// <summary>
-    /// Раздвигает плитки на время магнификации. Слота плитки (40 px) с запасом 5 px мало
-    /// для увеличенной до 1.2 плитки (48 px), поэтому соседи получают сдвиг по X ровно
+    /// Раздвигает плитки на время магнификации. Слота плитки (34 DIP) с запасом 4 DIP мало
+    /// для увеличенной до 1.2 плитки (40,8 DIP), поэтому соседи получают сдвиг по X ровно
     /// настолько, чтобы между ними остался штатный зазор. Суммарный прирост ленты
     /// компенсируется симметрично, и «горб» остаётся на месте курсора, а не уезжает вправо.
     /// </summary>
@@ -1127,6 +1166,26 @@ public sealed partial class DockWindow : Window
         _centersDirty = false;
     }
 
+    internal Func<nint, PixelRect?, WindowTransitionKind, Task>? PlayWindowTransition { get; set; }
+    private Border? _bouncingTile;
+    private Storyboard? _bounce;
+
+    private Task ActivateDockItemAsync(Border tile, DockItemViewModel item)
+    {
+        if (_themes.ReduceMotion || PlayWindowTransition is not { } play || !OverlayWindow.TryGetWindowBounds(_hwnd, out var bounds))
+        {
+            return ViewModel.ActivateItemAsync(item);
+        }
+
+        var scale = OverlayWindow.GetScaleFactor(_hwnd);
+        var center = tile.TransformToVisual(Root).TransformPoint(new Point(tile.ActualWidth / 2, tile.ActualHeight / 2));
+        var origin = new PixelRect(bounds.X + (int)Math.Round(center.X * scale), bounds.Y + (int)Math.Round(center.Y * scale), 1, 1);
+        return ViewModel.ActivateItemAsync(item, (id, kind) =>
+            !_closed && long.TryParse(id, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var handle)
+                ? play((nint)handle, origin, kind)
+                : Task.CompletedTask);
+    }
+
     private async void OnTileTapped(object sender, TappedRoutedEventArgs e)
     {
         if (sender is not Border { DataContext: DockItemViewModel item } tile)
@@ -1139,7 +1198,7 @@ public sealed partial class DockWindow : Window
 
         try
         {
-            await ViewModel.ActivateItemAsync(item);
+            await ActivateDockItemAsync(tile, item);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -1151,55 +1210,64 @@ public sealed partial class DockWindow : Window
     /// Отклик на нажатие: плитка коротко проседает и возвращается. Работает независимо от
     /// состояния наведения, поэтому клик виден и тогда, когда магнификация уже сброшена.
     /// </summary>
+    private async Task CloseDockWindowsAsync(DockItemViewModel item, bool all)
+    {
+        var windows = ViewModel.GetWindows(item);
+        if (windows.Count == 0)
+        {
+            return;
+        }
+
+        var window = windows[0];
+        if (!_themes.ReduceMotion && PlayWindowTransition is { } play &&
+            long.TryParse(window.Id, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var handle))
+        {
+            await play((nint)handle, null, WindowTransitionKind.Close);
+        }
+
+        if (!_closed)
+        {
+            ViewModel.CloseWindows(all ? windows : [window]);
+        }
+    }
     private void PlayPress(Border tile)
     {
-        var (scaleTransform, translateTransform) = EnsureTransforms(tile);
-
         if (_themes.ReduceMotion)
         {
             return;
         }
 
-        var duration = TimeSpan.FromMilliseconds(90);
-        var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var storyboard = new Storyboard();
-
-        foreach (var property in new[] { nameof(ScaleTransform.ScaleX), nameof(ScaleTransform.ScaleY) })
+        _bounce?.Stop();
+        _bouncingTile = tile;
+        var (_, translate) = EnsureTransforms(tile);
+        var animation = new DoubleAnimationUsingKeyFrames();
+        // Two diminishing hops use the same transform as the dock magnification.
+        foreach (var (time, offset) in new[] { (0, 0), (85, -12), (175, 0), (240, -6), (360, 0) })
         {
-            var animation = new DoubleAnimation
+            animation.KeyFrames.Add(new EasingDoubleKeyFrame
             {
-                To = 0.86,
-                Duration = duration,
-                EasingFunction = easing,
-                AutoReverse = true,
-            };
-
-            Storyboard.SetTarget(animation, scaleTransform);
-            Storyboard.SetTargetProperty(animation, property);
-            storyboard.Children.Add(animation);
+                KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(time)),
+                Value = offset * _layoutScale,
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+            });
         }
 
-        var press = new DoubleAnimation
-        {
-            To = 3,
-            Duration = duration,
-            EasingFunction = easing,
-            AutoReverse = true,
-        };
-
-        Storyboard.SetTarget(press, translateTransform);
-        Storyboard.SetTargetProperty(press, nameof(TranslateTransform.Y));
-        storyboard.Children.Add(press);
-
-        // После нажатия состояние плитки снова подчиняется магнификации.
+        Storyboard.SetTarget(animation, translate);
+        Storyboard.SetTargetProperty(animation, nameof(TranslateTransform.Y));
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(animation);
+        _bounce = storyboard;
         storyboard.Completed += (_, _) =>
         {
-            scaleTransform.ScaleX = 1;
-            scaleTransform.ScaleY = 1;
-            translateTransform.Y = 0;
-            _centersDirty = true;
+            if (ReferenceEquals(_bounce, storyboard))
+            {
+                _bounce = null;
+                _bouncingTile = null;
+                translate.Y = 0;
+                _centersDirty = true;
+                Array.Fill(_lastLift, double.PositiveInfinity);
+            }
         };
-
         storyboard.Begin();
     }
 
@@ -1225,7 +1293,7 @@ public sealed partial class DockWindow : Window
 
         try
         {
-            await ViewModel.ActivateItemAsync(item);
+            await ActivateDockItemAsync(tile, item);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -1354,13 +1422,13 @@ public sealed partial class DockWindow : Window
         flyout.Items.Add(new MenuFlyoutSeparator());
 
         var close = new MenuFlyoutItem { Text = "Закрыть окно" };
-        close.Click += (_, _) => ViewModel.CloseWindows(item, all: false);
+        close.Click += async (_, _) => await CloseDockWindowsAsync(item, all: false);
         flyout.Items.Add(close);
 
         if (windows.Count > 1)
         {
             var closeAll = new MenuFlyoutItem { Text = $"Закрыть все окна ({windows.Count})" };
-            closeAll.Click += (_, _) => ViewModel.CloseWindows(item, all: true);
+            closeAll.Click += async (_, _) => await CloseDockWindowsAsync(item, all: true);
             flyout.Items.Add(closeAll);
         }
     }
@@ -1451,6 +1519,11 @@ public sealed partial class DockWindow : Window
 
     private void Animate(FrameworkElement? tile, double lift, double scale, double offsetX)
     {
+        if (tile is not null && ReferenceEquals(_bouncingTile, tile))
+        {
+            return;
+        }
+
         if (tile is null)
         {
             return;

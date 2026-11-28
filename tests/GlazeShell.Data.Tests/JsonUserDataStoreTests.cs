@@ -1,3 +1,4 @@
+using GlazeShell.Core.Switching;
 using System.Text.Json.Nodes;
 using GlazeShell.Core.Configuration;
 using GlazeShell.Core.Models;
@@ -10,6 +11,21 @@ namespace GlazeShell.Data.Tests;
 [TestClass]
 public sealed class JsonUserDataStoreTests
 {
+    [TestMethod]
+    public void OverviewPlacementsSurviveNewStoreAndCanBeReset()
+    {
+        using var data = new TempUserData();
+        var placement = new OverviewPlacement("monitor", 23, 42, 20, 80, 280, 180);
+        var store = data.CreateStore();
+
+        Assert.IsEmpty(store.LoadOverviewPlacements());
+        store.SaveOverviewPlacements([placement]);
+        CollectionAssert.AreEqual(new[] { placement }, data.CreateStore().LoadOverviewPlacements().ToArray());
+
+        store.SaveOverviewPlacements([]);
+        Assert.IsEmpty(data.CreateStore().LoadOverviewPlacements());
+    }
+
     [TestMethod]
     public void MissingDocumentsAreCreatedWithDefaults()
     {
@@ -48,7 +64,8 @@ public sealed class JsonUserDataStoreTests
     {
         using var data = new TempUserData();
         var store = data.CreateStore();
-        var expected = TempUserData.CreateSettings();
+        var expected = GlazeShell.Core.Settings.UserSettingsEditor.With(
+            TempUserData.CreateSettings(), dockSizePercent: 145, dockMaxWidthPercent: 90);
 
         store.SaveSettings(expected);
 

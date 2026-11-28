@@ -159,6 +159,7 @@ public partial class App : Application
     /// </summary>
     private AppSwitcherController? _appSwitcher;
     private bool _windowOverviewVisible;
+    private WindowTransitionWindow? _windowTransition;
 
     /// <summary>Заглушка меню «Пуск» (этап 5), открывающаяся клавишей Windows.</summary>
     private StartMenuWindow? _startMenu;
@@ -510,6 +511,7 @@ public partial class App : Application
                     _dock.StartRequested -= OnDockStartRequested;
                     _dock.StartRequested += OnDockStartRequested;
                     _dock.SetOverviewVisible(_windowOverviewVisible);
+                    _dock.PlayWindowTransition = PlayWindowTransitionAsync;
                 }
             }
             else
@@ -565,8 +567,11 @@ public partial class App : Application
                 themeApplicator,
                 eventManager,
                 window.DispatcherQueue,
-                _logger);
+                _logger,
+                store);
 
+            controller.DockBounds = () => _dock?.OverviewBounds;
+            controller.PlayWindowTransition = PlayWindowTransitionAsync;
             controller.OverviewVisibilityChanged += SetWindowOverviewVisible;
 
             if (controller.Start())
@@ -1358,6 +1363,20 @@ public partial class App : Application
         _ = window.DispatcherQueue.TryEnqueue(() => action());
     }
 
+    private Task PlayWindowTransitionAsync(nint handle, PixelRect? origin, WindowTransitionKind kind)
+    {
+        try
+        {
+            _windowTransition ??= new WindowTransitionWindow();
+            return _windowTransition.PlayAsync(handle, origin, kind);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            _logger.Write(GlazeLogLevel.Warning, "WindowTransition", "The window preview animation could not start.");
+            return Task.CompletedTask;
+        }
+    }
+
     private void SetWindowOverviewVisible(bool visible)
     {
         _windowOverviewVisible = visible;
@@ -1604,6 +1623,12 @@ public partial class App : Application
         {
             _appSwitcher?.Dispose();
             _appSwitcher = null;
+        });
+
+        TryShutdownStep("window transition", () =>
+        {
+            _windowTransition?.Close();
+            _windowTransition = null;
         });
 
         TryShutdownStep("top bar", () =>

@@ -59,6 +59,12 @@ public static class GlazePalette
         DefaultAccent: GlazeColor.ParseHex("#B4A4FF", GlazeColor.White),
         AccentForeground: GlazeColor.ParseHex("#C9BEFF", GlazeColor.White));
 
+    public static bool UseLightInsets(bool lightTheme, double? backgroundLuminance) =>
+        backgroundLuminance is { } luminance ? luminance >= 0.30 : lightTheme;
+
+    public static GlazeColor InsetSurface(GlazeTheme theme) =>
+        GlazeColor.Mix(theme.Surface, theme.Elevated, theme.IsLight ? 0.28 : 0.65);
+
     /// <summary>
     /// Собирает действующую тему: тонирует поверхности основным цветом, выравнивает
     /// читаемость текста, подбирает акцент и применяет прозрачность стекла.
@@ -190,6 +196,21 @@ public static class GlazePalette
 
         var baseColor = GlazeColor.ParseHex(option.Hex, theme.DefaultAccent);
 
+        if (baseColor.R == baseColor.G && baseColor.G == baseColor.B)
+        {
+            theme = theme with
+            {
+                Background = Neutralize(theme.Background),
+                Surface = Neutralize(theme.Surface),
+                Elevated = Neutralize(theme.Elevated),
+                Glass = Neutralize(theme.Glass),
+                TextPrimary = Neutralize(theme.TextPrimary),
+                TextSecondary = Neutralize(theme.TextSecondary),
+                TextMuted = Neutralize(theme.TextMuted),
+                DefaultAccent = Neutralize(theme.DefaultAccent),
+            };
+        }
+
         return theme with
         {
             Background = GlazeColor.Mix(theme.Background, baseColor, 0.32),
@@ -208,6 +229,12 @@ public static class GlazePalette
         return option is null
             ? theme.DefaultAccent
             : GlazeColor.ParseHex(option.Hex, theme.DefaultAccent);
+    }
+
+    private static GlazeColor Neutralize(GlazeColor color)
+    {
+        var gray = (byte)Math.Round(0.2126 * color.R + 0.7152 * color.G + 0.0722 * color.B);
+        return new GlazeColor(gray, gray, gray, color.A);
     }
 
     /// <summary>

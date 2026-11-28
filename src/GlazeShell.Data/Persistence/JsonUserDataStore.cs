@@ -4,6 +4,7 @@ using GlazeShell.Core.Configuration;
 using GlazeShell.Core.Interfaces;
 using GlazeShell.Core.Models;
 using GlazeShell.Core.Persistence;
+using GlazeShell.Core.Switching;
 using GlazeShell.Data.Serialization;
 
 namespace GlazeShell.Data.Persistence;
@@ -19,6 +20,9 @@ namespace GlazeShell.Data.Persistence;
 /// </remarks>
 public sealed class JsonUserDataStore : IUserDataStore
 {
+    private const string OverviewPlacementsFile = "overview-placements.json";
+    private const int OverviewPlacementsLimit = 512;
+    private const int OverviewPlacementsBytes = 128 * 1024;
     private readonly UserDataDirectory _directory;
 
     public JsonUserDataStore(
@@ -101,6 +105,36 @@ public sealed class JsonUserDataStore : IUserDataStore
         ArgumentNullException.ThrowIfNull(layout);
         Write(UserDataFileNames.Layout, SerializeLayout(layout));
     }
+
+    public IReadOnlyList<OverviewPlacement> LoadOverviewPlacements()
+    {
+        var document = _directory.ReadDocument(OverviewPlacementsFile, OverviewPlacementsBytes);
+        if (document.Content is not { } content)
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<OverviewPlacement[]>(content, GlazeJson.Document)?
+                .Where(placement => placement is not null &&
+                    !string.IsNullOrWhiteSpace(placement.MonitorId) &&
+                    placement.WindowHandle != 0 && placement.ProcessId > 0 &&
+                    double.IsFinite(placement.X) && double.IsFinite(placement.Y) &&
+                    double.IsFinite(placement.Width) && double.IsFinite(placement.Height) &&
+                    placement.Width > 0 && placement.Height > 0)
+                .Take(OverviewPlacementsLimit).ToArray() ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    public void SaveOverviewPlacements(IEnumerable<OverviewPlacement> placements) =>
+        _directory.WriteDocument(OverviewPlacementsFile,
+            JsonSerializer.Serialize(placements.TakeLast(OverviewPlacementsLimit).ToArray(), GlazeJson.Document),
+            OverviewPlacementsBytes);
 
     /// <summary>
     /// Отложенных записей хранилище не создаёт: каждая запись завершается до возврата.

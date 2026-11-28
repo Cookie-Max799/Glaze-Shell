@@ -50,7 +50,9 @@ public static class UserSettingsEditor
         bool? altTabRestoreMinimized = null,
         IReadOnlyDictionary<string, string>? monitorNames = null,
         IReadOnlyList<string>? dockPinnedApps = null,
-        IReadOnlyList<string>? explorerFavorites = null)
+        IReadOnlyList<string>? explorerFavorites = null,
+        int? dockSizePercent = null,
+        int? dockMaxWidthPercent = null)
     {
         ArgumentNullException.ThrowIfNull(source);
 
@@ -90,6 +92,8 @@ public static class UserSettingsEditor
             glazeDesktopLayerEnabled: glazeDesktopLayerEnabled ?? source.GlazeDesktopLayerEnabled,
             altTabSwitcherEnabled: altTabSwitcherEnabled ?? source.AltTabSwitcherEnabled,
             altTabPanelDelayMs: altTabPanelDelayMs ?? source.AltTabPanelDelayMs,
-            altTabRestoreMinimized: altTabRestoreMinimized ?? source.AltTabRestoreMinimized);
+            altTabRestoreMinimized: altTabRestoreMinimized ?? source.AltTabRestoreMinimized,
+            dockSizePercent: dockSizePercent ?? source.DockSizePercent,
+            dockMaxWidthPercent: dockMaxWidthPercent ?? source.DockMaxWidthPercent);
     }
 }

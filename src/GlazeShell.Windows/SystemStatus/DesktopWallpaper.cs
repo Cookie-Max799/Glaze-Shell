@@ -79,7 +79,7 @@ public static class DesktopWallpaper
         return Registry.GetValue(ColorsKey, "Background", string.Empty)?.ToString() ?? string.Empty;
     }
 
-    private static string? ReadWallpaperPath()
+    public static string? ReadWallpaperPath()
     {
         var buffer = new char[520];
 

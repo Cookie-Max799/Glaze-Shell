@@ -7,6 +7,47 @@ namespace GlazeShell.Core.Tests.Theming;
 public sealed class GlazePaletteTests
 {
     [TestMethod]
+    public void GraySurfaceChoicesStayNeutralInBothThemes()
+    {
+        foreach (var light in new[] { true, false })
+        {
+            foreach (var id in new[] { "white", "silver", "gray", "charcoal", "black", "graphite", "stone" })
+            {
+                var theme = GlazePalette.Create(light, id, null);
+                foreach (var color in new[] { theme.Background, theme.Surface, theme.Elevated, theme.Glass, theme.TextPrimary })
+                {
+                    Assert.AreEqual(color.R, color.G, id);
+                    Assert.AreEqual(color.G, color.B, id);
+                }
+            }
+        }
+    }
+
+    [TestMethod]
+    public void InsetsFollowTheBackgroundEvenWhenTheAppThemeIsOpposite()
+    {
+        Assert.IsTrue(GlazePalette.UseLightInsets(false, 0.8));
+        Assert.IsFalse(GlazePalette.UseLightInsets(true, 0.1));
+        Assert.IsTrue(GlazePalette.UseLightInsets(true, null));
+        Assert.IsFalse(GlazePalette.UseLightInsets(false, null));
+    }
+
+    [TestMethod]
+    public void InsetTextHasContrastAcrossBaseColors()
+    {
+        foreach (var light in new[] { true, false })
+        {
+            foreach (var color in AccentPalette.All)
+            {
+                var theme = GlazePalette.Create(light, color.Id, null);
+                var inset = GlazePalette.InsetSurface(theme);
+                Assert.IsGreaterThanOrEqualTo(4.5, theme.TextPrimary.ContrastRatio(inset));
+                Assert.IsGreaterThanOrEqualTo(4.5, theme.TextSecondary.ContrastRatio(inset));
+            }
+        }
+    }
+
+    [TestMethod]
     public void ContrastRatioMatchesKnownReferenceValues()
     {
         Assert.IsGreaterThan(20.9, GlazeColor.Black.ContrastRatio(GlazeColor.White));

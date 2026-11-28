@@ -59,6 +59,10 @@ public sealed class AltTabInterceptor : IDisposable
 
     public event Action<int>? MoveRowRequested;
 
+    public event Action? ResetLayoutRequested;
+
+    public event Action<int>? ResizeRequested;
+
     /// <summary>Esc: отменить переключение.</summary>
     public event Action? CancelRequested;
 
@@ -232,7 +236,7 @@ public sealed class AltTabInterceptor : IDisposable
                 : User32.CallNextHookEx(_hook, 0, wParam, lParam);
         }
 
-        var altHeld = _altDown || IsKeyDown(User32.VkMenu);
+        var altHeld = (input.Flags & User32.LlkhfAltDown) != 0 || _altDown || IsKeyDown(User32.VkMenu);
 
         if (!_switching && altHeld && input.ScanCode == User32.ScanCodeBacktick)
         {
@@ -287,6 +291,25 @@ public sealed class AltTabInterceptor : IDisposable
 
             case User32.VkH:
                 Raise(HideRequested);
+                break;
+
+            case User32.VkR:
+                Raise(ResetLayoutRequested);
+                break;
+
+            case User32.VkAdd:
+            case User32.VkOemPlus:
+                Raise(() => ResizeRequested?.Invoke(1));
+                break;
+
+            case User32.VkSubtract:
+            case User32.VkOemMinus:
+                Raise(() => ResizeRequested?.Invoke(-1));
+                break;
+
+            case User32.VkReturn:
+                _switching = false;
+                Raise(() => CommitRequested?.Invoke(true));
                 break;
 
             case User32.VkEscape:

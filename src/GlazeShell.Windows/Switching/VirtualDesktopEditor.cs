@@ -1,0 +1,255 @@
+using System.Runtime.InteropServices;
+
+namespace GlazeShell.Windows.Switching;
+
+internal static class VirtualDesktopEditor
+{
+    private static readonly Guid ShellClass = new("C2F03A33-21F5-47FA-B4BB-156362A2F239");
+    private static readonly Guid ManagerService = new("C5E0CDCA-7B6E-41B2-9FC4-D93975CC467B");
+
+    internal static IReadOnlyList<VirtualDesktopSlot>? Read() => WithManager<IReadOnlyList<VirtualDesktopSlot>?>(
+        manager =>
+        {
+            var current = manager.GetCurrentDesktop();
+            Guid currentId;
+            try
+            {
+                currentId = current.GetId();
+            }
+            finally
+            {
+                _ = Marshal.ReleaseComObject(current);
+            }
+
+            return ReadDesktops(manager, (desktop, index) =>
+            {
+                var id = desktop.GetId();
+                var name = ReadString(desktop.GetName());
+                return new VirtualDesktopSlot(
+                    string.IsNullOrWhiteSpace(name) ? $"Рабочий стол {index + 1}" : name,
+                    id == currentId, id, WallpaperPath: ReadString(desktop.GetWallpaperPath()));
+            });
+        }, null);
+
+    internal static bool TrySwitch(Guid id) => WithManager(manager =>
+    {
+        var desktop = manager.FindDesktop(ref id);
+        try
+        {
+            manager.SwitchDesktop(desktop);
+            return true;
+        }
+        finally
+        {
+            _ = Marshal.ReleaseComObject(desktop);
+        }
+    }, false);
+
+    internal static bool TryRename(Guid id, string name) => WithManager(manager =>
+    {
+        var desktop = manager.FindDesktop(ref id);
+        nint text = 0;
+        try
+        {
+            Marshal.ThrowExceptionForHR(WindowsCreateString(name, (uint)name.Length, out text));
+            manager.SetDesktopName(desktop, text);
+            return true;
+        }
+        finally
+        {
+            _ = WindowsDeleteString(text);
+            _ = Marshal.ReleaseComObject(desktop);
+        }
+    }, false);
+
+    internal static bool TryInsert(Guid anchor, bool after) => WithManager(manager =>
+    {
+        var ids = ReadDesktops(manager, (desktop, _) => desktop.GetId());
+        var index = ids.IndexOf(anchor);
+        if (index < 0)
+        {
+            return false;
+        }
+
+        var desktop = manager.CreateDesktop();
+        try
+        {
+            var destination = index + (after ? 1 : 0);
+            if (destination < ids.Count)
+            {
+                manager.MoveDesktop(desktop, destination);
+            }
+
+            return true;
+        }
+        finally
+        {
+            _ = Marshal.ReleaseComObject(desktop);
+        }
+    }, false);
+
+    internal static bool TryRemove(Guid id) => WithManager(manager =>
+    {
+        var ids = ReadDesktops(manager, (desktop, _) => desktop.GetId());
+        var index = ids.IndexOf(id);
+        if (index < 0 || ids.Count < 2)
+        {
+            return false;
+        }
+
+        var fallbackId = ids[index > 0 ? index - 1 : 1];
+        var desktop = manager.FindDesktop(ref id);
+        try
+        {
+            var fallback = manager.FindDesktop(ref fallbackId);
+            try
+            {
+                manager.RemoveDesktop(desktop, fallback);
+                return true;
+            }
+            finally
+            {
+                _ = Marshal.ReleaseComObject(fallback);
+            }
+        }
+        finally
+        {
+            _ = Marshal.ReleaseComObject(desktop);
+        }
+    }, false);
+
+    private static string? ReadString(nint value)
+    {
+        try
+        {
+            var buffer = WindowsGetStringRawBuffer(value, out var length);
+            return Marshal.PtrToStringUni(buffer, checked((int)length));
+        }
+        finally
+        {
+            _ = WindowsDeleteString(value);
+        }
+    }
+
+    private static List<T> ReadDesktops<T>(IDesktopManager manager, Func<IDesktop, int, T> map)
+    {
+        manager.GetDesktops(out var desktops);
+        try
+        {
+            desktops.GetCount(out var count);
+            var result = new List<T>(checked((int)count));
+            var iid = typeof(IDesktop).GUID;
+            for (var index = 0; index < count; index++)
+            {
+                desktops.GetAt(index, ref iid, out var value);
+                try
+                {
+                    result.Add(map((IDesktop)value, index));
+                }
+                finally
+                {
+                    _ = Marshal.ReleaseComObject(value);
+                }
+            }
+
+            return result;
+        }
+        finally
+        {
+            _ = Marshal.ReleaseComObject(desktops);
+        }
+    }
+
+    private static T WithManager<T>(Func<IDesktopManager, T> run, T unavailable)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100) ||
+            OperatingSystem.IsWindowsVersionAtLeast(10, 0, 27000))
+        {
+            return unavailable;
+        }
+
+        object? shell = null;
+        object? manager = null;
+        try
+        {
+            var shellType = Type.GetTypeFromCLSID(ShellClass, throwOnError: true)!;
+            shell = Activator.CreateInstance(shellType);
+            if (shell is not IShellServices services)
+            {
+                return unavailable;
+            }
+
+            var service = ManagerService;
+            var iid = typeof(IDesktopManager).GUID;
+            manager = services.QueryService(ref service, ref iid);
+            return manager is IDesktopManager desktops ? run(desktops) : unavailable;
+        }
+        catch (Exception exception) when (exception is COMException or InvalidCastException)
+        {
+            return unavailable;
+        }
+        finally
+        {
+            if (manager is not null)
+            {
+                _ = Marshal.ReleaseComObject(manager);
+            }
+
+            if (shell is not null)
+            {
+                _ = Marshal.ReleaseComObject(shell);
+            }
+        }
+    }
+
+    [DllImport("combase.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern int WindowsCreateString(string source, uint length, out nint value);
+
+    [DllImport("combase.dll", ExactSpelling = true)]
+    private static extern int WindowsDeleteString(nint value);
+
+    [DllImport("combase.dll", ExactSpelling = true)]
+    private static extern nint WindowsGetStringRawBuffer(nint value, out uint length);
+
+    [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellServices
+    {
+        [return: MarshalAs(UnmanagedType.IUnknown)]
+        object QueryService(ref Guid service, ref Guid iid);
+    }
+
+    [ComImport, Guid("92CA9DCD-5622-4BBA-A805-5E9F541BD8C9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDesktopArray
+    {
+        void GetCount(out uint count);
+        void GetAt(int index, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out object desktop);
+    }
+
+    [ComImport, Guid("3F07F4BE-B107-441A-AF0F-39D82529072C"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDesktop
+    {
+        void IsViewVisible();
+        Guid GetId();
+        nint GetName();
+        nint GetWallpaperPath();
+    }
+
+    [ComImport, Guid("53F5CA0B-158F-4124-900C-057158060B27"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDesktopManager
+    {
+        void GetCount();
+        void MoveViewToDesktop();
+        void CanViewMoveDesktops();
+        IDesktop GetCurrentDesktop();
+        void GetDesktops(out IDesktopArray desktops);
+        void GetAdjacentDesktop();
+        void SwitchDesktop(IDesktop desktop);
+        void SwitchDesktopAndMoveForegroundView();
+        IDesktop CreateDesktop();
+        void MoveDesktop(IDesktop desktop, int index);
+        void RemoveDesktop(IDesktop desktop, IDesktop fallback);
+        IDesktop FindDesktop(ref Guid id);
+        void GetDesktopSwitchIncludeExcludeViews();
+        void SetDesktopName(IDesktop desktop, nint name);
+    }
+}

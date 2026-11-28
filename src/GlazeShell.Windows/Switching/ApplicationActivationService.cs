@@ -17,26 +17,101 @@ namespace GlazeShell.Windows.Switching;
 /// </remarks>
 public static class ApplicationActivationService
 {
-    public static bool Activate(SwitchableWindow window, bool restoreMinimized)
+    public static bool Activate(SwitchableWindow window, bool restoreMinimized, bool retry = false)
     {
         var hwnd = (nint)window.Handle;
-        if (!User32.IsWindow(hwnd))
+        if (!User32.IsWindow(hwnd) || User32.IsHungAppWindow(hwnd))
         {
             return false;
         }
 
-        if (restoreMinimized && User32.IsIconic(hwnd))
+        var minimized = User32.IsIconic(hwnd);
+        if (minimized && !restoreMinimized)
         {
-            _ = User32.ShowWindow(hwnd, User32.SwRestore);
+            _ = User32.SetForegroundWindow(hwnd);
+            minimized = User32.IsIconic(hwnd);
         }
 
-        if (OverlayWindow.ActivateForInput(hwnd))
+        if (minimized && !User32.ShowWindowAsync(hwnd, User32.SwRestore))
+        {
+            return false;
+        }
+
+        if (!User32.IsWindowEnabled(hwnd))
+        {
+            var popup = User32.GetWindow(hwnd, User32.GwEnabledPopup);
+            if (popup != 0 && User32.IsWindowVisible(popup) && User32.IsWindowEnabled(popup))
+            {
+                hwnd = popup;
+            }
+        }
+
+        if (IsForeground(window))
+        {
+            return true;
+        }
+
+        if (retry)
+        {
+            _ = User32.SetWindowPos(hwnd, User32.HwndTop, 0, 0, 0, 0,
+                User32.SwpNoMove | User32.SwpNoSize | User32.SwpShowWindow | User32.SwpAsyncWindowPos);
+        }
+
+        _ = User32.SetForegroundWindow(hwnd);
+        if (IsForeground(window))
+        {
+            return true;
+        }
+
+        _ = OverlayWindow.ActivateForInput(hwnd, attachTarget: true);
+        if (IsForeground(window))
         {
             return true;
         }
 
         User32.SwitchToThisWindow(hwnd, true);
-        return User32.GetForegroundWindow() == hwnd;
+        return IsForeground(window);
+    }
+
+    public static void CloseKeyboardMenu(nint foreground)
+    {
+        if (foreground == 0 || User32.GetForegroundWindow() != foreground)
+        {
+            return;
+        }
+
+        var info = new User32.GuiThreadInfo
+        {
+            Size = (uint)System.Runtime.InteropServices.Marshal.SizeOf<User32.GuiThreadInfo>(),
+        };
+        if (User32.GetGUIThreadInfo(0, ref info) && (info.Flags & User32.GuiMenuFlags) != 0)
+        {
+            var owner = info.MenuOwner != 0 ? info.MenuOwner : foreground;
+            _ = User32.SendMessageTimeoutW(owner, User32.WmCancelMode, 0, string.Empty,
+                User32.SmtoAbortIfHung, 30, out _);
+        }
+    }
+
+    public static bool IsForeground(SwitchableWindow window)
+    {
+        var target = (nint)window.Handle;
+        var active = User32.GetForegroundWindow();
+        if (active == 0 || !User32.IsWindow(target) || User32.IsIconic(target))
+        {
+            return false;
+        }
+
+        for (var depth = 0; active != 0 && depth < 8; depth++)
+        {
+            if (active == target)
+            {
+                return true;
+            }
+
+            active = User32.GetWindow(active, User32.GwOwner);
+        }
+
+        return false;
     }
 
     public static bool Minimize(SwitchableWindow window)

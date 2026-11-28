@@ -50,115 +50,122 @@
             CornerRadius="22,22,0,0"
             IsHitTestVisible="False" />
 
-        <ItemsControl
-            x:Name="Tiles"
-            Padding="28,32,28,8"
-            HorizontalAlignment="Center"
-            VerticalAlignment="Center"
-            ItemsSource="{x:Bind ViewModel.Items}">
-            <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate>
-                    <StackPanel Orientation="Horizontal" Spacing="5" />
-                </ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemContainerStyle>
-                <Style TargetType="ContentPresenter">
-                    <Setter Property="VerticalAlignment" Value="Center" />
-                </Style>
-            </ItemsControl.ItemContainerStyle>
-            <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="p:DockItemViewModel">
-                    <Grid>
-                        <!--  Плитка приложения: только значок, без подложки.  -->
-                        <Border
-                            x:Name="TileBorder"
-                            Width="40"
-                            Height="40"
-                            AutomationProperties.Name="{x:Bind ToolTip, Mode=OneWay}"
-                            AutomationProperties.AutomationId="{x:Bind Key}"
-                            Background="Transparent"
-                            CornerRadius="12"
-                            GotFocus="OnTileGotFocus"
-                            IsTabStop="True"
-                            KeyDown="OnTileKeyDown"
-                            LostFocus="OnTileLostFocus"
-                            RightTapped="OnTileRightTapped"
-                            Tapped="OnTileTapped"
-                            ToolTipService.Placement="Top"
-                            ToolTipService.ToolTip="{x:Bind ToolTip, Mode=OneWay}"
-                            Visibility="{x:Bind TileVisibility}">
-                            <Grid>
-                                <!--  Пастельная подложка: буква-заглушка или глиф системной плитки.  -->
-                                <Border
-                                    Background="{x:Bind FallbackBrush}"
-                                    CornerRadius="12"
-                                    Visibility="{x:Bind HasPlate, Mode=OneWay}">
-                                    <Grid>
-                                        <TextBlock
-                                            HorizontalAlignment="Center"
-                                            VerticalAlignment="Center"
-                                            FontSize="15"
-                                            FontWeight="SemiBold"
-                                            Foreground="White"
-                                            Text="{x:Bind Initial}"
-                                            Visibility="{x:Bind ShowLetter, Mode=OneWay}" />
-                                        <FontIcon
-                                            HorizontalAlignment="Center"
-                                            VerticalAlignment="Center"
-                                            FontSize="18"
-                                            Foreground="White"
-                                            Glyph="{x:Bind Glyph}"
-                                            Visibility="{x:Bind HasGlyph, Mode=OneWay}" />
-                                    </Grid>
-                                </Border>
+        <ScrollViewer
+            x:Name="DockScroll"
+            HorizontalScrollBarVisibility="Auto"
+            HorizontalScrollMode="Enabled"
+            HorizontalContentAlignment="Left"
+            VerticalScrollBarVisibility="Disabled"
+            VerticalScrollMode="Disabled" ZoomMode="Disabled">
+            <ItemsControl
+                x:Name="Tiles"
+                    HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                ItemsSource="{x:Bind ViewModel.Items}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" Spacing="4" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemContainerStyle>
+                    <Style TargetType="ContentPresenter">
+                        <Setter Property="VerticalAlignment" Value="Center" />
+                    </Style>
+                </ItemsControl.ItemContainerStyle>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="p:DockItemViewModel">
+                        <Grid>
+                            <!--  Плитка приложения: только значок, без подложки.  -->
+                            <Border
+                                x:Name="TileBorder"
+                                Width="{x:Bind TileDips, Mode=OneWay}"
+                                Height="{x:Bind TileDips, Mode=OneWay}"
+                                AutomationProperties.Name="{x:Bind ToolTip, Mode=OneWay}"
+                                AutomationProperties.AutomationId="{x:Bind Key}"
+                                Background="Transparent"
+                                CornerRadius="12"
+                                GotFocus="OnTileGotFocus"
+                                IsTabStop="True"
+                                KeyDown="OnTileKeyDown"
+                                LostFocus="OnTileLostFocus"
+                                RightTapped="OnTileRightTapped"
+                                Tapped="OnTileTapped"
+                                ToolTipService.Placement="Top"
+                                ToolTipService.ToolTip="{x:Bind ToolTip, Mode=OneWay}"
+                                Visibility="{x:Bind TileVisibility}">
+                                <Grid>
+                                    <!--  Пастельная подложка: буква-заглушка или глиф системной плитки.  -->
+                                    <Border
+                                        Background="{x:Bind FallbackBrush}"
+                                        CornerRadius="12"
+                                        Visibility="{x:Bind HasPlate, Mode=OneWay}">
+                                        <Grid>
+                                            <TextBlock
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                FontSize="15"
+                                                FontWeight="SemiBold"
+                                                Foreground="White"
+                                                Text="{x:Bind Initial}"
+                                                Visibility="{x:Bind ShowLetter, Mode=OneWay}" />
+                                            <FontIcon
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                FontSize="18"
+                                                Foreground="White"
+                                                Glyph="{x:Bind Glyph}"
+                                                Visibility="{x:Bind HasGlyph, Mode=OneWay}" />
+                                        </Grid>
+                                    </Border>
 
-                                <!--  Настоящий значок оболочки Windows: 32 DIP запрашиваются ровно под device-пиксели.  -->
-                                <Image
-                                    Width="32"
-                                    Height="32"
-                                    Source="{x:Bind Icon, Mode=OneWay}"
-                                    Stretch="Uniform"
-                                    Visibility="{x:Bind HasIcon, Mode=OneWay}" />
+                                    <!--  Настоящий значок оболочки Windows: 28 DIP с запасом разрешения для увеличения.  -->
+                                    <Image
+                                        Width="{x:Bind IconDips, Mode=OneWay}"
+                                        Height="{x:Bind IconDips, Mode=OneWay}"
+                                        Source="{x:Bind Icon, Mode=OneWay}"
+                                        Stretch="Uniform"
+                                        Visibility="{x:Bind HasIcon, Mode=OneWay}" />
 
-                                <!--  Индикатор запущенного приложения.  -->
-                                <Border
-                                    Width="12"
-                                    Height="3"
-                                    Margin="0,0,0,2"
-                                    HorizontalAlignment="Center"
-                                    VerticalAlignment="Bottom"
-                                    Background="{StaticResource GlazeBrandGradientBrush}"
-                                    CornerRadius="2"
-                                    Visibility="{x:Bind HasIndicator, Mode=OneWay}" />
+                                    <!--  Индикатор запущенного приложения.  -->
+                                    <Border
+                                        Width="12"
+                                        Height="3"
+                                        Margin="0,0,0,2"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Bottom"
+                                        Background="{StaticResource GlazeBrandGradientBrush}"
+                                        CornerRadius="2"
+                                        Visibility="{x:Bind HasIndicator, Mode=OneWay}" />
 
-                                <!--
-                                    Кольцо фокуса (доступность, I5). Обычная рамка не получает
-                                    встроенный фокус-визуал WinUI, поэтому кольцо рисуется
-                                    вручную по событиям фокуса (DockWindow.xaml.cs).
-                                -->
-                                <Border
-                                    x:Name="FocusRing"
-                                    Margin="-2"
-                                    BorderBrush="{StaticResource FocusVisualSecondaryBrush}"
-                                    BorderThickness="2"
-                                    CornerRadius="14"
-                                    IsHitTestVisible="False"
-                                    Visibility="Collapsed" />
-                            </Grid>
-                        </Border>
+                                    <!--
+                                        Кольцо фокуса (доступность, I5). Обычная рамка не получает
+                                        встроенный фокус-визуал WinUI, поэтому кольцо рисуется
+                                        вручную по событиям фокуса (DockWindow.xaml.cs).
+                                    -->
+                                    <Border
+                                        x:Name="FocusRing"
+                                        Margin="-2"
+                                        BorderBrush="{StaticResource FocusVisualSecondaryBrush}"
+                                        BorderThickness="2"
+                                        CornerRadius="14"
+                                        IsHitTestVisible="False"
+                                        Visibility="Collapsed" />
+                                </Grid>
+                            </Border>
 
-                        <!--  Разделитель секций: без контура, только мягкая заливка.  -->
-                        <Rectangle
-                            Width="2"
-                            Height="24"
-                            RadiusX="1"
-                            RadiusY="1"
-                            VerticalAlignment="Center"
-                            Fill="{StaticResource GlazeElevatedBrush}"
-                            Visibility="{x:Bind SeparatorVisibility}" />
-                    </Grid>
-                </DataTemplate>
-            </ItemsControl.ItemTemplate>
-        </ItemsControl>
+                            <!--  Разделитель секций: без контура, только мягкая заливка.  -->
+                            <Rectangle
+                                Width="2"
+                                Height="24"
+                                RadiusX="1"
+                                RadiusY="1"
+                                VerticalAlignment="Center"
+                                Fill="{StaticResource GlazeElevatedBrush}"
+                                Visibility="{x:Bind SeparatorVisibility}" />
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
     </Grid>
 </Window>

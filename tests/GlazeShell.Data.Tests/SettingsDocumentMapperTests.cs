@@ -21,6 +21,8 @@ public sealed class SettingsDocumentMapperTests
         Assert.IsTrue(settings.ShowDesktopOnStartup);
         Assert.IsTrue(settings.TopBarEnabled);
         Assert.IsTrue(settings.DockEnabled);
+        Assert.AreEqual(UserSettings.DefaultDockSizePercent, settings.DockSizePercent);
+        Assert.AreEqual(UserSettings.DefaultDockMaxWidthPercent, settings.DockMaxWidthPercent);
         Assert.IsTrue(settings.DockReplacesTaskbar);
         Assert.IsEmpty(settings.DockPinnedApps);
         Assert.IsEmpty(settings.MonitorNames);

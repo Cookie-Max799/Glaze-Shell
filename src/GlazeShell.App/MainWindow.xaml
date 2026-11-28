@@ -19,14 +19,45 @@
         Background="{StaticResource GlazeBackgroundBrush}"
         UseLayoutRounding="True">
         <Grid.RowDefinitions>
+            <RowDefinition Height="38" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
+        <Grid x:Name="TitleStrip" Background="{StaticResource GlazeTopBarGlassBrush}" Padding="12,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                <StackPanel.Resources>
+                    <Style TargetType="Button">
+                        <Setter Property="Width" Value="15" />
+                        <Setter Property="Height" Value="15" />
+                        <Setter Property="Padding" Value="0" />
+                        <Setter Property="BorderThickness" Value="0" />
+                        <Setter Property="CornerRadius" Value="8" />
+                        <Setter Property="FontSize" Value="9" />
+                        <Setter Property="FontWeight" Value="SemiBold" />
+                        <Setter Property="Foreground" Value="#17151A" />
+                    </Style>
+                </StackPanel.Resources>
+                <Button Click="OnCaptionClose" Background="#F37A82" Content="×"
+                        AutomationProperties.Name="Закрыть окно" ToolTipService.ToolTip="Закрыть" />
+                <Button Click="OnCaptionMinimize" Background="#F2C870" Content="−"
+                        AutomationProperties.Name="Свернуть окно" ToolTipService.ToolTip="Свернуть" />
+                <Button Click="OnCaptionMaximize" Background="#86CF9B" Content="+"
+                        AutomationProperties.Name="Развернуть или восстановить окно" ToolTipService.ToolTip="Развернуть / восстановить" />
+            </StackPanel>
+            <Grid x:Name="CaptionDragRegion" Grid.Column="1" Background="Transparent">
+                <TextBlock Text="Glaze Shell" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Foreground="{StaticResource GlazePanelCardTextPrimaryBrush}" />
+            </Grid>
+        </Grid>
         <!--  Шапка: название, состояние загрузки и действия над приложением.  -->
         <Border
-            Grid.Row="0"
+            Grid.Row="1"
             Padding="20,10"
             Background="{StaticResource GlazeSurfaceBrush}"
             BorderBrush="{StaticResource GlazeBorderBrush}"
@@ -132,7 +163,7 @@
         </Border>
 
         <!--  Тело: список приложений и сворачиваемая панель мониторов.  -->
-        <Grid Grid.Row="1">
+        <Grid x:Name="MainContent" Grid.Row="2" Background="{StaticResource GlazeBackgroundBrush}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition x:Name="MonitorsColumn" Width="320" />
@@ -540,7 +571,7 @@
 
         <!--  Полоса действий: всегда на месте, кнопки гаснут без выбранного приложения.  -->
         <Border
-            Grid.Row="2"
+            Grid.Row="3"
             Padding="20,10"
             Background="{StaticResource GlazeSurfaceBrush}"
             BorderBrush="{StaticResource GlazeBorderBrush}"
