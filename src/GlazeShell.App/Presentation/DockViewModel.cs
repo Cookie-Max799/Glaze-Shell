@@ -427,19 +427,35 @@ public sealed class DockViewModel : IDisposable
             {
                 if (animate is not null)
                 {
-                    await animate(windowId, WindowTransitionKind.Minimize);
+                    await animate(windowId, WindowTransitionKind.MinimizeToIcon);
                 }
 
                 _windows.MinimizeWindow(windowId);
                 return;
             }
 
-            if (_windows.FocusWindow(windowId))
+            if (animate is not null)
             {
-                if (animate is not null)
+                await animate(windowId, WindowTransitionKind.OpenFromIcon);
+            }
+
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                if (_windows.GetWindow(windowId) is null)
                 {
-                    await animate(windowId, WindowTransitionKind.Open);
+                    break;
                 }
+
+                if (_windows.FocusWindow(windowId))
+                {
+                    return;
+                }
+
+                await Task.Delay(35);
+            }
+
+            if (_windows.GetWindow(windowId) is not null)
+            {
                 return;
             }
         }
@@ -454,7 +470,7 @@ public sealed class DockViewModel : IDisposable
                     if (_windows.GetForegroundWindow() is { } active &&
                         string.Equals(active.ExecutablePath, path, StringComparison.OrdinalIgnoreCase))
                     {
-                        await animate(active.Id, WindowTransitionKind.Open);
+                        await animate(active.Id, WindowTransitionKind.OpenFromIcon);
                         break;
                     }
 

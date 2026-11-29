@@ -39,6 +39,7 @@ public sealed partial class NetworkPanelWindow : Window
     private bool _closed;
     private bool _preloaded;
     private bool _presented;
+    private bool _closingPanel;
     private int _preparedWidth = 1;
     private int _preparedHeight = 1;
     private readonly uint _ownProcessId = (uint)Environment.ProcessId;
@@ -78,15 +79,6 @@ public sealed partial class NetworkPanelWindow : Window
         _dismissTimer = DispatcherQueue.CreateTimer();
         _dismissTimer.Interval = TimeSpan.FromMilliseconds(120);
         _dismissTimer.Tick += (_, _) => DismissIfDeactivated();
-
-        Activated += (_, args) =>
-        {
-            var elapsed = Environment.TickCount64 - _shownAtTick;
-            if (elapsed > 800 && args.WindowActivationState == WindowActivationState.Deactivated)
-            {
-                ClosePanel();
-            }
-        };
 
         Closed += (_, _) => _closed = true;
     }
@@ -141,19 +133,28 @@ public sealed partial class NetworkPanelWindow : Window
     /// <summary>Закрывает панель: окно уезжает за экран и остаётся готовым к следующему показу.</summary>
     public void ClosePanel()
     {
-        _showVersion++;
-        _dismissTimer?.Stop();
-
-        if (_closed)
+        if (_closed || _closingPanel)
         {
             return;
         }
 
-        _presented = false;
+        _dismissTimer?.Stop();
+        var version = ++_showVersion;
+        if (!_presented)
+        {
+            return;
+        }
 
-        // Окно не разрушается: следующий показ переиспользует прогретый экземпляр,
-        // и стекло появляется сразу, без плотного первого кадра.
-        AppWindow.MoveAndResize(new RectInt32(OffscreenX, OffscreenY, _preparedWidth, _preparedHeight));
+        _closingPanel = true;
+        TopBarPopupMotion.Hide(Root, _themes.ReduceMotion, () =>
+        {
+            if (_closed || version != _showVersion) return;
+
+            _closingPanel = false;
+            _presented = false;
+
+            AppWindow.MoveAndResize(new RectInt32(OffscreenX, OffscreenY, _preparedWidth, _preparedHeight));
+        });
     }
 
     /// <summary>Сдвигает панель вместе с верхней полосой при её выезде или автоскрытии.</summary>
@@ -199,7 +200,7 @@ public sealed partial class NetworkPanelWindow : Window
     }
 
     /// <summary>Показывает панель под индикатором сети.</summary>
-    public async Task ShowNearIconAsync(int iconX, int iconY, int screenLeft, int screenWidth, double scale)
+    public async Task ShowNearIconAsync(int iconX, int popupTop, int screenLeft, int screenWidth, double scale)
     {
         if (_closed)
         {
@@ -219,12 +220,12 @@ public sealed partial class NetworkPanelWindow : Window
         var height = (int)Math.Round(HeightDips * scale);
         var margin = (int)Math.Round(8 * scale);
         var x = Math.Clamp(iconX - (width / 2), screenLeft + margin, screenLeft + screenWidth - width - margin);
-        var y = iconY + (int)Math.Round(36 * scale);
-
-        AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
+        AppWindow.MoveAndResize(new RectInt32(x, popupTop, width, height));
         _preparedWidth = Math.Max(1, width);
         _preparedHeight = Math.Max(1, height);
+        _closingPanel = false;
         _presented = true;
+        TopBarPopupMotion.Show(Root, _themes.ReduceMotion);
         _shownAtTick = Environment.TickCount64;
         Activate();
         OverlayWindow.ActivateForInput(hwnd);

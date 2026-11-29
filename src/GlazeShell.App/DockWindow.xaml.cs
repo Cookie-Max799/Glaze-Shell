@@ -252,6 +252,7 @@ public sealed partial class DockWindow : Window
             return;
         }
 
+        _windowSwitch.Allow();
         _suppressed = false;
         _revealUntil = DateTimeOffset.UtcNow + RevealHold;
         UpdateReveal();
@@ -269,20 +270,41 @@ public sealed partial class DockWindow : Window
     /// </summary>
     private bool _pinned;
     private bool _overviewVisible;
+    private readonly PanelSwitchState _windowSwitch = new();
 
     internal RectInt32? OverviewBounds => _dockWidth > 0 && _dockHeight > 0
         ? new RectInt32(_dockLeft, _dockTop, _dockWidth, _dockHeight)
         : null;
 
+    internal void BeginPanelSwitch()
+    {
+        _windowSwitch.Begin();
+        StopRevealWatch();
+    }
+
+    internal void EndPanelSwitch(bool dismiss)
+    {
+        _windowSwitch.End(dismiss, _reveal);
+        if (dismiss)
+        {
+            _revealUntil = DateTimeOffset.MinValue;
+            _cursorExitUntil = DateTimeOffset.MinValue;
+        }
+        UpdateReveal();
+    }
+
     public void SetOverviewVisible(bool visible)
     {
         _overviewVisible = visible;
+        if (visible) _windowSwitch.Allow();
         UpdateReveal();
         if (visible)
         {
             OverlayWindow.RaiseTopMost(_hwnd);
         }
     }
+
+    internal void KeepAboveOverview(nint overview) => OverlayWindow.KeepAbove(_hwnd, overview);
 
     public void SetSuppressed(bool suppressed)
     {
@@ -308,6 +330,7 @@ public sealed partial class DockWindow : Window
         }
 
         _pinned = pinned;
+        if (pinned) _windowSwitch.Allow();
         UpdateReveal();
     }
 
@@ -740,6 +763,17 @@ public sealed partial class DockWindow : Window
     /// </summary>
     private void UpdateReveal()
     {
+        if (_windowSwitch.Pending)
+        {
+            return;
+        }
+
+        if (!_overviewVisible && _windowSwitch.ShouldStayHidden(IsCursorOverBottomHotZone()))
+        {
+            SetRevealTarget(0);
+            return;
+        }
+
         var now = DateTimeOffset.UtcNow;
 
         // Пока открыто меню «Пуск» на рабочем столе, панель не зависит ни от активного
@@ -884,7 +918,8 @@ public sealed partial class DockWindow : Window
             return;
         }
 
-        var duration = target >= _revealFrom ? RevealOpenDuration : RevealCloseDuration;
+        var duration = target >= _revealFrom ? RevealOpenDuration :
+            _windowSwitch.Closing ? TimeSpan.FromMilliseconds(PanelSwitchState.CloseMilliseconds) : RevealCloseDuration;
         var progress = duration > TimeSpan.Zero
             ? Math.Clamp((now - _revealStepStart).TotalMilliseconds / duration.TotalMilliseconds, 0.0, 1.0)
             : 1.0;
@@ -1179,7 +1214,9 @@ public sealed partial class DockWindow : Window
 
         var scale = OverlayWindow.GetScaleFactor(_hwnd);
         var center = tile.TransformToVisual(Root).TransformPoint(new Point(tile.ActualWidth / 2, tile.ActualHeight / 2));
-        var origin = new PixelRect(bounds.X + (int)Math.Round(center.X * scale), bounds.Y + (int)Math.Round(center.Y * scale), 1, 1);
+        var width = Math.Max(1, (int)Math.Round(tile.ActualWidth * scale));
+        var origin = new PixelRect(bounds.X + (int)Math.Round(center.X * scale) - width / 2,
+            bounds.Y + (int)Math.Round(center.Y * scale), width, 1);
         return ViewModel.ActivateItemAsync(item, (id, kind) =>
             !_closed && long.TryParse(id, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var handle)
                 ? play((nint)handle, origin, kind)

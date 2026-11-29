@@ -30,7 +30,7 @@ public sealed class GlanceSearchCatalog
     private readonly int _ownProcessId = Environment.ProcessId;
 
     private Task? _loadTask;
-    private IReadOnlyList<GlanceResult>? _applicationResults;
+    private volatile IReadOnlyList<GlanceResult>? _applicationResults;
 
     public GlanceSearchCatalog(IApplicationManager applications, IWindowManager windows)
     {
@@ -61,9 +61,9 @@ public sealed class GlanceSearchCatalog
     {
         var candidates = new List<GlanceResult>();
 
-        if (_applicationResults is not null)
+        if (_applicationResults is { } applications)
         {
-            candidates.AddRange(_applicationResults);
+            candidates.AddRange(applications);
         }
 
         candidates.AddRange(BuildWindowResults());
@@ -75,7 +75,7 @@ public sealed class GlanceSearchCatalog
 
     private async Task LoadApplicationsAsync()
     {
-        var discovered = await _applications.DiscoverAsync().ConfigureAwait(true);
+        var discovered = await _applications.DiscoverAsync().ConfigureAwait(false);
 
         var results = new List<GlanceResult>(discovered.Count);
 

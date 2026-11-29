@@ -1,3 +1,5 @@
+using GlazeShell.Core.Switching;
+using GlazeShell.Windows.Switching;
 using GlazeShell.Core.Interfaces;
 using GlazeShell.Core.Models;
 using GlazeShell.Windows.Shell;
@@ -102,62 +104,7 @@ public sealed class WindowManager : IWindowManager, IWindowsEventSource
         User32.IsWindow(handle) &&
         User32.ShowWindowAsync(handle, command);
 
-    private static bool Focus(nint handle)
-    {
-        if (!User32.IsWindow(handle))
-        {
-            return false;
-        }
-
-        User32.ShowWindowAsync(handle, User32.SwRestore);
-        User32.SetWindowPos(handle, 0, 0, 0, 0, 0, User32.SwpNoMove | User32.SwpNoSize | User32.SwpShowWindow);
-
-        if (User32.SetForegroundWindow(handle))
-        {
-            return User32.GetForegroundWindow() == handle;
-        }
-
-        var foreground = User32.GetForegroundWindow();
-
-        if (foreground == handle)
-        {
-            return true;
-        }
-
-        var foregroundThread = foreground != 0 ? User32.GetWindowThreadProcessId(foreground, out _) : 0;
-        var targetThread = User32.GetWindowThreadProcessId(handle, out _);
-        var currentThread = Kernel32.GetCurrentThreadId();
-
-        var attachedForeground = false;
-        var attachedTarget = false;
-
-        if (foregroundThread != 0 && foregroundThread != currentThread && !User32.IsHungAppWindow(foreground))
-        {
-            attachedForeground = User32.AttachThreadInput(foregroundThread, currentThread, true);
-        }
-
-        if (targetThread != 0 && targetThread != currentThread && !User32.IsHungAppWindow(handle))
-        {
-            attachedTarget = User32.AttachThreadInput(targetThread, currentThread, true);
-        }
-
-        try
-        {
-            User32.SetForegroundWindow(handle);
-        }
-        finally
-        {
-            if (attachedTarget)
-            {
-                User32.AttachThreadInput(targetThread, currentThread, false);
-            }
-
-            if (attachedForeground)
-            {
-                User32.AttachThreadInput(foregroundThread, currentThread, false);
-            }
-        }
-
-        return User32.GetForegroundWindow() == handle;
-    }
+    private static bool Focus(nint handle) =>
+        ApplicationActivationService.Activate(new SwitchableWindow((long)handle, string.Empty, false),
+            restoreMinimized: true, retry: true);
 }

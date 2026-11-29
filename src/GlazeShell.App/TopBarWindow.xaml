@@ -79,6 +79,7 @@
 
             <!--  Левая группа: быстрые действия и плитка активного приложения (DESIGN §7.1).  -->
             <StackPanel
+                x:Name="OverviewLeftGroup"
                 Grid.Row="0"
                 Grid.Column="0"
                 Orientation="Horizontal"
@@ -334,12 +335,14 @@
                 </Border>
             </Grid>
 
+
             <!--
                 Правые плашки статуса: слева — часы, питание и загрузка ЦП/ГП, справа —
                 раскладка, сеть, Bluetooth и звук. Разделение повторяет Windows 11:
                 счётчики не смешиваются с индикаторами связи.
             -->
             <StackPanel
+                x:Name="OverviewRightGroup"
                 Grid.Row="0"
                 Grid.Column="2"
                 Orientation="Horizontal"
@@ -572,6 +575,27 @@
 
         </Grid>
 
+        <Border x:Name="OverviewDesktops" Margin="0,1,0,0" Height="24" Padding="12,0"
+                HorizontalAlignment="Center" VerticalAlignment="Top" CornerRadius="10"
+                IsHitTestVisible="False" Background="{StaticResource GlazeTopBarPillBrush}" Visibility="Collapsed">
+            <TextBlock Text="Рабочие столы" VerticalAlignment="Center" FontSize="11"
+                       Foreground="{StaticResource GlazeBarTextPrimaryBrush}" />
+        </Border>
+
+        <Border x:Name="OverviewDesktopPanel" HorizontalAlignment="Center" VerticalAlignment="Top"
+                Margin="0,26,0,0" Padding="8,11,8,8" CornerRadius="8,8,18,18" BorderThickness="0"
+                Background="{StaticResource GlazeTopBarGlassBrush}"
+                Visibility="Collapsed">
+            <StackPanel Spacing="8">
+                <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+                              VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                    <Grid x:Name="OverviewDesktopButtons" ColumnSpacing="8" RowSpacing="8" />
+                </ScrollViewer>
+                <StackPanel x:Name="OverviewDesktopActions" Orientation="Horizontal"
+                            HorizontalAlignment="Center" Spacing="6" />
+            </StackPanel>
+        </Border>
+
             <Border
                 x:Name="ResultsPanel"
                 Width="440"
@@ -583,7 +607,7 @@
                 BorderBrush="{StaticResource GlazeBorderBrush}"
                 BorderThickness="1"
                 CornerRadius="32"
-                Visibility="{x:Bind ViewModel.HasResults, Mode=OneWay}">
+                Visibility="Collapsed">
                 <Grid>
                     <ListView
                         x:Name="ResultsList"
@@ -727,7 +751,7 @@
             BorderBrush="{StaticResource GlazeBorderBrush}"
             BorderThickness="1"
             CornerRadius="32"
-            Visibility="{x:Bind ViewModel.QuickSettings.IsOpen, Mode=OneWay}">
+            Visibility="Collapsed">
             <StackPanel Spacing="16">
                 <TextBlock
                     FontSize="19"
@@ -882,7 +906,7 @@
             BorderBrush="{StaticResource GlazeBorderBrush}"
             BorderThickness="1"
             CornerRadius="32"
-            Visibility="{x:Bind ViewModel.Calendar.IsOpen, Mode=OneWay}">
+            Visibility="Collapsed">
             <StackPanel Spacing="12">
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions>

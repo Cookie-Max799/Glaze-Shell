@@ -447,6 +447,10 @@ public partial class App : Application
                     themeApplicator,
                     window);
 
+                _topBar.OverviewDesktopRequested += id => _appSwitcher?.SwitchOverviewDesktop(id);
+                _topBar.OverviewDesktopRenameRequested += desktop => _appSwitcher?.RenameOverviewDesktop(desktop);
+                _topBar.OverviewDesktopRemoveRequested += desktop => _appSwitcher?.RemoveOverviewDesktop(desktop);
+                _topBar.OverviewLayoutChanged += () => _appSwitcher?.UpdateOverviewLayout();
                 _topBar.SetOverviewVisible(_windowOverviewVisible);
 
                 // Аппаратные клавиши громкости забираются у системы: иначе Windows рисует
@@ -536,6 +540,27 @@ public partial class App : Application
                     launcher,
                     eventManager,
                     monitorManager);
+                _desktopLayer.AnimateLaunch = async (icon, origin) =>
+                {
+                    if (themeApplicator.ReduceMotion || icon.ExecutablePath is not { Length: > 0 } path)
+                    {
+                        return;
+                    }
+
+                    for (var attempt = 0; attempt < 20; attempt++)
+                    {
+                        if (windowManager.GetForegroundWindow() is { } active &&
+                            string.Equals(active.ExecutablePath, path, StringComparison.OrdinalIgnoreCase) &&
+                            long.TryParse(active.Id, System.Globalization.NumberStyles.HexNumber,
+                                System.Globalization.CultureInfo.InvariantCulture, out var handle))
+                        {
+                            await PlayWindowTransitionAsync((nint)handle, origin, WindowTransitionKind.OpenFromIcon);
+                            return;
+                        }
+
+                        await Task.Delay(50);
+                    }
+                };
             }
             else
             {
@@ -571,8 +596,23 @@ public partial class App : Application
                 store);
 
             controller.DockBounds = () => _dock?.OverviewBounds;
+            controller.KeepPanelsAbove = KeepPanelsAbove;
             controller.PlayWindowTransition = PlayWindowTransitionAsync;
+            controller.HasCompactDesktopStrip = monitor => _topBar?.IsOnMonitor(monitor.Id) == true;
+            controller.GetOverviewBarBounds = () => _topBar?.GetOverviewBarBounds() ?? [];
+            controller.DesktopListChanged = () => _topBar?.RefreshOverviewDesktops();
             controller.OverviewVisibilityChanged += SetWindowOverviewVisible;
+            controller.PanelSwitchStarted += () =>
+            {
+                _topBar?.BeginPanelSwitch();
+                _dock?.BeginPanelSwitch();
+            };
+            controller.PanelSwitchEnded += dismiss =>
+            {
+                _topBar?.EndPanelSwitch(dismiss);
+                _dock?.EndPanelSwitch(dismiss);
+            };
+            controller.DesktopChanged += (id, name) => _topBar?.ShowDesktopChanged(id, name);
 
             if (controller.Start())
             {
@@ -1367,7 +1407,7 @@ public partial class App : Application
     {
         try
         {
-            _windowTransition ??= new WindowTransitionWindow();
+            _windowTransition ??= new WindowTransitionWindow { KeepPanelsAbove = KeepPanelsAbove };
             return _windowTransition.PlayAsync(handle, origin, kind);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
@@ -1375,6 +1415,12 @@ public partial class App : Application
             _logger.Write(GlazeLogLevel.Warning, "WindowTransition", "The window preview animation could not start.");
             return Task.CompletedTask;
         }
+    }
+
+    private void KeepPanelsAbove(nint window)
+    {
+        _topBar?.KeepAboveOverview(window);
+        _dock?.KeepAboveOverview(window);
     }
 
     private void SetWindowOverviewVisible(bool visible)

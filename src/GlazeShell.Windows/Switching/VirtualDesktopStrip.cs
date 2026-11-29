@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Security;
 using Microsoft.Win32;
+using GlazeShell.Windows.Win32;
 
 namespace GlazeShell.Windows.Switching;
 
@@ -32,6 +33,20 @@ public static class VirtualDesktopStrip
             var current = key.GetValue("CurrentVirtualDesktop") is byte[] { Length: 16 } bytes
                 ? new Guid(bytes)
                 : Guid.Empty;
+            if (current == Guid.Empty)
+            {
+                var foreground = User32.GetForegroundWindow();
+                if (foreground != 0)
+                {
+                    UseWindowDesktopManager(manager =>
+                    {
+                        if (manager.GetWindowDesktopId(foreground, out var desktop) >= 0)
+                        {
+                            current = desktop;
+                        }
+                    });
+                }
+            }
             var slots = new List<VirtualDesktopSlot>(ids.Length / 16);
 
             for (var offset = 0; offset < ids.Length; offset += 16)
@@ -110,7 +125,7 @@ public static class VirtualDesktopStrip
                 run(manager);
             }
         }
-        catch (Exception exception) when (exception is COMException or InvalidCastException)
+        catch (Exception exception) when (exception is COMException or InvalidCastException or UnauthorizedAccessException)
         {
             System.Diagnostics.Trace.WriteLine(exception.Message);
         }

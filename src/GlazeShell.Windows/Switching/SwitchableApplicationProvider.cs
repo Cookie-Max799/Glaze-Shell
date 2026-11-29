@@ -3,6 +3,7 @@ using System.Globalization;
 using GlazeShell.Core.Switching;
 using GlazeShell.Windows.Applications;
 using GlazeShell.Windows.Win32;
+using GlazeShell.Windows.WindowManagement;
 
 namespace GlazeShell.Windows.Switching;
 
@@ -156,6 +157,36 @@ public sealed class SwitchableApplicationProvider
             return true;
         }, 0);
         return windows;
+    }
+
+    public static IReadOnlyList<(nint Handle, PixelRect Bounds)> GetTransitionBackdrops(nint target, PixelRect destination)
+    {
+        var foreground = User32.GetForegroundWindow();
+        if (target == foreground)
+        {
+            return [];
+        }
+
+        var backdrops = new List<(nint Handle, PixelRect Bounds)>(2);
+        foreach (var candidate in CollectWindows())
+        {
+            var handle = (nint)candidate.Handle;
+            if (handle == target || candidate.IsMinimized || !OverlayWindow.TryGetWindowBounds(handle, out var bounds) ||
+                (long)bounds.Width * bounds.Height <= (long)destination.Width * destination.Height ||
+                bounds.X >= destination.X + destination.Width || bounds.Y >= destination.Y + destination.Height ||
+                destination.X >= bounds.X + bounds.Width || destination.Y >= bounds.Y + bounds.Height)
+            {
+                continue;
+            }
+
+            backdrops.Add((handle, bounds));
+            if (backdrops.Count == 2)
+            {
+                break;
+            }
+        }
+
+        return backdrops;
     }
 
     private static List<Candidate> CollectWindows()

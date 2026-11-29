@@ -54,6 +54,8 @@ public sealed class AltTabInterceptor : IDisposable
     /// <remarks>Аргумент — зажат ли Shift: назад выделяется последний элемент списка.</remarks>
     public event Action<bool>? SwitchStarted;
 
+    public event Action<int>? TabRequested;
+
     /// <summary>Сдвиг выделения: +1 — вправо, −1 — влево.</summary>
     public event Action<int>? MoveRequested;
 
@@ -74,7 +76,7 @@ public sealed class AltTabInterceptor : IDisposable
 
     /// <summary>Отпускание Alt: активировать выбранное приложение.</summary>
     /// <remarks>Аргумент — зажат ли Shift в момент отпускания.</remarks>
-    public event Action<bool>? CommitRequested;
+    public event Action<bool, bool>? CommitRequested;
 
     /// <summary>Alt+`: переключить окна текущего приложения.</summary>
     public event Action? WindowCycleRequested;
@@ -256,7 +258,7 @@ public sealed class AltTabInterceptor : IDisposable
             else
             {
                 var delta = IsKeyDown(User32.VkShift) ? -1 : 1;
-                Raise(() => MoveRequested?.Invoke(delta));
+                Raise(() => TabRequested?.Invoke(delta));
             }
 
             return User32.LlhcBlocked;
@@ -309,7 +311,7 @@ public sealed class AltTabInterceptor : IDisposable
 
             case User32.VkReturn:
                 _switching = false;
-                Raise(() => CommitRequested?.Invoke(true));
+                Raise(() => CommitRequested?.Invoke(true, false));
                 break;
 
             case User32.VkEscape:
@@ -343,7 +345,7 @@ public sealed class AltTabInterceptor : IDisposable
         _switching = false;
 
         var shift = IsKeyDown(User32.VkShift);
-        Raise(() => CommitRequested?.Invoke(shift));
+        Raise(() => CommitRequested?.Invoke(shift, true));
 
         // Alt отпущен — система должна увидеть отпускание, иначе модификатор «залипнет».
         return User32.CallNextHookEx(_hook, 0, wParam, lParam);

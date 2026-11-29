@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using GlazeShell.Windows.Win32;
 
 namespace GlazeShell.Windows.WindowManagement;
@@ -176,12 +177,6 @@ public static class OverlayWindow
             User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate);
     }
 
-    public static void BeginCaptionDrag(nint hwnd)
-    {
-        _ = User32.ReleaseCapture();
-        _ = User32.PostMessage(hwnd, User32.WmNcLeftButtonDown, User32.HtCaption, 0);
-    }
-
     public static bool TryGetWindowBounds(nint hwnd, out PixelRect bounds)
     {
         if (hwnd != 0 && !User32.IsIconic(hwnd) && User32.GetWindowRect(hwnd, out var rect) &&
@@ -195,6 +190,36 @@ public static class OverlayWindow
         return false;
     }
 
+    public static bool TryGetRestoreBounds(nint hwnd, out PixelRect bounds)
+    {
+        bounds = default;
+        if (hwnd == 0 || !User32.IsIconic(hwnd))
+        {
+            return false;
+        }
+
+        var placement = new WindowPlacement { Length = (uint)Marshal.SizeOf<WindowPlacement>() };
+        var monitor = User32.MonitorFromWindow(hwnd, User32.MonitorDefaultToNearest);
+        var info = new MonitorInfoEx { Size = (uint)Marshal.SizeOf<MonitorInfoEx>() };
+        if (!User32.GetWindowPlacement(hwnd, ref placement) || !User32.GetMonitorInfoW(monitor, ref info))
+        {
+            return false;
+        }
+
+        const uint restoreToMaximized = 2;
+        var normal = placement.NormalPosition;
+        var work = info.WorkArea;
+        var screen = info.Monitor;
+        var isToolWindow = (User32.GetWindowLongPtr(hwnd, User32.GwlExStyle) & User32.WsExToolWindow) != 0;
+        // Non-tool windows report their normal rectangle in workspace coordinates.
+        bounds = (placement.Flags & restoreToMaximized) != 0
+            ? new PixelRect(work.Left, work.Top, work.Right - work.Left, work.Bottom - work.Top)
+            : new PixelRect(normal.Left + (isToolWindow ? 0 : work.Left - screen.Left),
+                normal.Top + (isToolWindow ? 0 : work.Top - screen.Top),
+                normal.Right - normal.Left, normal.Bottom - normal.Top);
+        return bounds.Width > 0 && bounds.Height > 0;
+    }
+
     /// <summary>
     /// Выводит окно на передний план и отдаёт ему фокус ввода, даже если оно показано
     /// без активации. Фоновому процессу система запрещает менять активное окно, поэтому
@@ -203,7 +228,7 @@ public static class OverlayWindow
     /// не получает клавиатуру и символы не набираются.
     /// </summary>
     /// <returns><see langword="true"/>, если окно действительно стало активным.</returns>
-    public static bool ActivateForInput(nint hwnd, bool attachTarget = false)
+    public static bool ActivateForInput(nint hwnd, bool attachTarget = false, bool raise = false)
     {
         if (hwnd == 0)
         {
@@ -227,6 +252,11 @@ public static class OverlayWindow
             !User32.IsHungAppWindow(hwnd) && User32.AttachThreadInput(currentThread, targetThread, true);
         try
         {
+            if (raise)
+            {
+                _ = User32.SetWindowPos(hwnd, User32.HwndTop, 0, 0, 0, 0,
+                    User32.SwpNoMove | User32.SwpNoSize | User32.SwpShowWindow);
+            }
             _ = User32.SetForegroundWindow(hwnd);
             _ = User32.SetFocus(hwnd);
             return User32.GetForegroundWindow() == hwnd;
@@ -414,6 +444,25 @@ public static class OverlayWindow
     /// в сами элементы, поэтому клик по строке поиска распознаётся по состоянию кнопки.
     /// </summary>
     public static bool IsLeftButtonDown() => (User32.GetAsyncKeyState(User32.VkLeftButton) & 0x8000) != 0;
+
+    public static void KeepAbove(nint panel, nint reference)
+    {
+        if (panel == 0 || reference == 0 || panel == reference)
+        {
+            return;
+        }
+
+        var window = panel;
+        for (var depth = 0; depth < 256 && window != 0; depth++)
+        {
+            window = User32.GetWindow(window, User32.GwPreviousWindow);
+            if (window == reference)
+            {
+                RaiseTopMost(panel);
+                return;
+            }
+        }
+    }
 
     /// <summary>Окно сейчас активно, то есть получает клавиатурный ввод.</summary>
     public static bool IsActiveWindow(nint hwnd) =>

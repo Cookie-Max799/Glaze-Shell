@@ -240,6 +240,10 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
     private string _networkText = "Нет сети";
     private string _searchText = string.Empty;
     private GlanceResultViewModel? _selectedResult;
+    private int _searchGeneration;
+    private int _appliedSearchGeneration;
+    private Task _searchTask = Task.CompletedTask;
+    private readonly HashSet<(string Path, int Size)> _pendingResultIcons = [];
     private bool _hasBattery;
     private bool _isCharging;
     private bool _isOnline;
@@ -477,21 +481,17 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         get => _searchText;
         set
         {
+            var hadQuery = HasQuery;
             if (!Set(ref _searchText, value))
             {
                 return;
             }
 
-            // Поиск, «Центр управления» и календарь не показываются одновременно: они
-            // занимают одну и ту же полосу под панелью.
-            if (HasQuery)
+            if (hadQuery != HasQuery)
             {
-                QuickSettings.IsOpen = false;
-                Calendar.IsOpen = false;
+                OnPropertyChanged(nameof(HasQuery));
             }
-
-            OnPropertyChanged(nameof(HasQuery));
-            _ = UpdateResultsAsync();
+            _searchTask = UpdateResultsAsync();
         }
     }
 
@@ -538,8 +538,6 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
     public void ToggleQuickSettings()
     {
         var open = !QuickSettings.IsOpen;
-        ClearSearch();
-        Calendar.IsOpen = false;
         QuickSettings.IsOpen = open;
     }
 
@@ -553,8 +551,6 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
     public void ToggleCalendar()
     {
         var open = !Calendar.IsOpen;
-        ClearSearch();
-        QuickSettings.IsOpen = false;
         Calendar.IsOpen = open;
     }
 
@@ -580,6 +576,16 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
     /// </summary>
     public async Task ActivateSelectedAsync()
     {
+        var generation = _searchGeneration;
+        if (_appliedSearchGeneration != generation)
+        {
+            await _searchTask;
+            if (generation != _searchGeneration || _appliedSearchGeneration != generation)
+            {
+                return;
+            }
+        }
+
         if (SelectedResult is not { } selected)
         {
             return;
@@ -621,40 +627,54 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
     private async Task UpdateResultsAsync()
     {
         var query = _searchText;
-
+        var generation = ++_searchGeneration;
         if (string.IsNullOrWhiteSpace(query))
         {
             ApplyResults([]);
             return;
         }
 
-        // Приложения сканируются лениво при первом запросе; повторные запросы ждут тот же
-        // проход, поэтому поиск не дублирует сканирование меню «Пуск».
-        if (!_catalog.IsApplicationListLoaded)
-        {
-            try
-            {
-                await _catalog.EnsureApplicationsAsync();
-            }
-            catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
-            {
-                Trace.WriteLine($"GlazeShell.Glance: application discovery failed. {exception}");
-            }
-        }
-
-        // Пока грузились приложения, запрос мог смениться: устаревший результат не применяем.
-        if (!string.Equals(query, _searchText, StringComparison.Ordinal))
+        // Wait for the latest keystroke and do enumeration and ranking off the UI thread.
+        await Task.Delay(65);
+        if (generation != _searchGeneration)
         {
             return;
         }
 
-        var ranked = GlanceRanker.Rank(_catalog.BuildCandidates(), query, MaxResults);
+        try
+        {
+            var ranked = await RankQueryAsync(query);
+            if (generation != _searchGeneration)
+            {
+                return;
+            }
 
-        ApplyResults(ranked.Select(result => new GlanceResultViewModel(result)));
+            ApplyResults(ranked.Select(result => new GlanceResultViewModel(result)));
+            if (!_catalog.IsApplicationListLoaded)
+            {
+                await _catalog.EnsureApplicationsAsync();
+                if (generation == _searchGeneration)
+                {
+                    ranked = await RankQueryAsync(query);
+                    if (generation == _searchGeneration)
+                    {
+                        ApplyResults(ranked.Select(result => new GlanceResultViewModel(result)));
+                    }
+                }
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            Trace.WriteLine($"GlazeShell.Glance: search failed. {exception}");
+        }
     }
+
+    private Task<IReadOnlyList<GlanceResult>> RankQueryAsync(string query) =>
+        Task.Run(() => GlanceRanker.Rank(_catalog.BuildCandidates(), query, MaxResults));
 
     private void ApplyResults(IEnumerable<GlanceResultViewModel> results)
     {
+        _appliedSearchGeneration = _searchGeneration;
         var hadResults = HasResults;
         var selected = SelectedResult;
         var next = results.ToList();
@@ -712,10 +732,7 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
     /// </summary>
     private void LoadResultIcons()
     {
-        var size = Math.Clamp(
-            (int)Math.Round(GlanceResultViewModel.IconDips * GlanceResultViewModel.IconOversample * _iconScale),
-            (int)(GlanceResultViewModel.IconDips * GlanceResultViewModel.IconOversample),
-            GlanceResultViewModel.MaxIconPixels);
+        var size = GetResultIconSize();
 
         foreach (var item in Results)
         {
@@ -732,31 +749,43 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
                 continue;
             }
 
-            var captured = path;
+            var request = (Path: path, Size: size);
+            if (!_pendingResultIcons.Add(request))
+            {
+                continue;
+            }
 
             _ = Task.Run(() =>
             {
-                var pixels = ShellIconProvider.TryGetIcon(captured, size);
-
-                if (pixels is null)
+                IconPixels? pixels = null;
+                try
                 {
-                    return;
+                    pixels = ShellIconProvider.TryGetIcon(request.Path, request.Size);
                 }
-
-                _ = _dispatcher.TryEnqueue(() =>
+                finally
                 {
-                    // Строка могла уйти из результатов (запрос сменился) или настройка
-                    // могла выключиться, пока значок грузился: применяется только
-                    // актуальный значок к ещё видимой строке.
-                    if (ShowAppIcons && Results.Contains(item) && IconBitmap.Create(pixels) is { } source)
+                    _ = _dispatcher.TryEnqueue(() =>
                     {
-                        _resultIconCache[captured] = source;
-                        item.Icon = source;
-                    }
-                });
+                        _pendingResultIcons.Remove(request);
+                        if (ShowAppIcons && request.Size == GetResultIconSize() && pixels is not null && IconBitmap.Create(pixels) is { } source)
+                        {
+                            _resultIconCache[request.Path] = source;
+                            foreach (var result in Results.Where(result => string.Equals(result.IconPath, request.Path, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                result.Icon = source;
+                            }
+                        }
+                    });
+                }
             });
         }
     }
+
+    private int GetResultIconSize() =>
+        Math.Clamp(
+            (int)Math.Round(GlanceResultViewModel.IconDips * GlanceResultViewModel.IconOversample * _iconScale),
+            (int)(GlanceResultViewModel.IconDips * GlanceResultViewModel.IconOversample),
+            GlanceResultViewModel.MaxIconPixels);
 
     private async Task RunCommandAsync(string commandId)
     {
@@ -792,6 +821,7 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
 
     public void Dispose()
     {
+        _searchGeneration++;
         _timer.Stop();
         _volumeTimer.Stop();
         _foregroundChanged.Dispose();

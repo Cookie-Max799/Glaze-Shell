@@ -49,9 +49,9 @@ internal sealed class VolumeToastWindow : Window
     private const int OffscreenX = -30000;
     private const int OffscreenY = -30000;
 
-    private const double ShowMilliseconds = 220;
+    private const double ShowMilliseconds = 285;
     private const double HoldMilliseconds = 1100;
-    private const double FadeMilliseconds = 190;
+    private const double FadeMilliseconds = 250;
 
     /// <summary>Скорость, с которой ползунок догоняет новое значение (доля за кадр).</summary>
     private const double BarEasing = 0.35;
@@ -255,6 +255,8 @@ internal sealed class VolumeToastWindow : Window
     /// Полоса сдвинулась по вертикали: плашка едет вместе с ней тем же шагом, поэтому
     /// при автоскрытии не «висит» в воздухе отдельно от панели.
     /// </summary>
+    internal RectInt32? PopupBounds => _visible ? _placement : null;
+
     public void ShiftBy(int deltaPixels)
     {
         if (_closed || !_visible || deltaPixels == 0)
@@ -313,20 +315,21 @@ internal sealed class VolumeToastWindow : Window
             _bar.Value = _displayedPercent;
         }
 
+        var remaining = _holdUntilTick - Environment.TickCount64;
         if (_themes.ReduceMotion)
         {
-            _root.Opacity = 1;
-            PlaceAt(0);
+            if (remaining <= 0)
+            {
+                Hide();
+            }
             return;
         }
-
-        var remaining = _holdUntilTick - Environment.TickCount64;
 
         if (remaining <= 0)
         {
             // Уход: плашка гаснет и одновременно опускается, повторяя появление.
             var fadeProgress = Math.Clamp(-remaining / FadeMilliseconds, 0, 1);
-            var easedFade = fadeProgress * fadeProgress;
+            var easedFade = (1 - Math.Cos(Math.PI * fadeProgress)) / 2;
             _root.Opacity = 1 - easedFade;
             PlaceAt(easedFade);
 
@@ -340,7 +343,7 @@ internal sealed class VolumeToastWindow : Window
 
         // Появление: плашка поднимается снизу и проявляется за доли секунды.
         var showProgress = Math.Clamp(_watch.Elapsed.TotalMilliseconds / ShowMilliseconds, 0, 1);
-        var easedShow = 1 - Math.Pow(1 - showProgress, 3);
+        var easedShow = (1 - Math.Cos(Math.PI * showProgress)) / 2;
         _root.Opacity = easedShow;
         PlaceAt(1 - easedShow);
     }
@@ -371,8 +374,14 @@ internal sealed class VolumeToastWindow : Window
             return;
         }
 
-        PlaceAt(1);
-        Hide();
+        if (_themes.ReduceMotion)
+        {
+            Hide();
+        }
+        else
+        {
+            _holdUntilTick = Environment.TickCount64;
+        }
     }
 
     private void Hide()

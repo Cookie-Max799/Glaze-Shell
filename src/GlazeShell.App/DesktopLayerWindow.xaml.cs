@@ -79,6 +79,24 @@ public sealed partial class DesktopLayerWindow : Window
 
     public DesktopLayerViewModel ViewModel { get; }
 
+    internal Func<DesktopIconViewModel, PixelRect, Task>? AnimateLaunch { get; set; }
+
+    private async Task OpenIconAsync(DesktopIconViewModel icon, FrameworkElement tile)
+    {
+        var center = tile.TransformToVisual(Root).TransformPoint(
+            new global::Windows.Foundation.Point(tile.ActualWidth / 2, tile.ActualHeight / 2));
+        var scale = OverlayWindow.GetScaleFactor(_hwnd);
+        var position = AppWindow.Position;
+        var origin = new PixelRect(position.X + (int)Math.Round(center.X * scale),
+            position.Y + (int)Math.Round(center.Y * scale), 1, 1);
+
+        await ViewModel.ActivateAsync(icon);
+        if (!_closed && AnimateLaunch is { } animate)
+        {
+            await animate(icon, origin);
+        }
+    }
+
     private void OnProcessExit(object? sender, EventArgs e) => ShowExplorerIcons();
 
     /// <summary>Показывает значки Explorer, если слой их скрыл.</summary>
@@ -155,9 +173,9 @@ public sealed partial class DesktopLayerWindow : Window
 
     private void OnIconDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if (sender is FrameworkElement { DataContext: DesktopIconViewModel icon })
+        if (sender is FrameworkElement { DataContext: DesktopIconViewModel icon } tile)
         {
-            _ = ViewModel.ActivateAsync(icon);
+            _ = OpenIconAsync(icon, tile);
         }
     }
 
@@ -180,7 +198,7 @@ public sealed partial class DesktopLayerWindow : Window
         var flyout = new MenuFlyout();
 
         var open = new MenuFlyoutItem { Text = "Открыть" };
-        open.Click += (_, _) => _ = ViewModel.ActivateAsync(icon);
+        open.Click += (_, _) => _ = OpenIconAsync(icon, tile);
         flyout.Items.Add(open);
 
         ApplicationContextMenu.AddFileActions(flyout, icon.ExecutablePath);

@@ -46,30 +46,29 @@ public static class ApplicationActivationService
             }
         }
 
-        if (IsForeground(window))
+        if (!IsForeground(window))
         {
-            return true;
+            _ = User32.SetForegroundWindow(hwnd);
         }
 
-        if (retry)
+        if (!IsForeground(window))
+        {
+            _ = OverlayWindow.ActivateForInput(hwnd, attachTarget: true, raise: retry);
+        }
+
+        if (!IsForeground(window))
+        {
+            User32.SwitchToThisWindow(hwnd, true);
+        }
+
+        // Finish the z-order change after the focus request, so a smaller real window
+        // is exposed even when Windows delays or denies the keyboard-focus handoff.
+        if (retry && !User32.IsIconic(hwnd) && !User32.IsHungAppWindow(hwnd))
         {
             _ = User32.SetWindowPos(hwnd, User32.HwndTop, 0, 0, 0, 0,
-                User32.SwpNoMove | User32.SwpNoSize | User32.SwpShowWindow | User32.SwpAsyncWindowPos);
+                User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate | User32.SwpShowWindow);
         }
 
-        _ = User32.SetForegroundWindow(hwnd);
-        if (IsForeground(window))
-        {
-            return true;
-        }
-
-        _ = OverlayWindow.ActivateForInput(hwnd, attachTarget: true);
-        if (IsForeground(window))
-        {
-            return true;
-        }
-
-        User32.SwitchToThisWindow(hwnd, true);
         return IsForeground(window);
     }
 

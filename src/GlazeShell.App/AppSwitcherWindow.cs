@@ -24,10 +24,16 @@ internal sealed class AppSwitcherWindow : Window
     private const double Gap = 18;
     private const double TitleHeight = 30;
     private const double DesktopStripHeight = 172;
+    private const double CompactTopBarHeight = 30;
+    private bool _desktopDetailsVisible;
+    private double _overviewHeaderSpace;
+    private Rect? _desktopPanelFootprint;
+    private double CardTop => _desktopDetailsVisible ? DesktopStripHeight : 0;
     private const double DesktopTopPadding = 44;
     private const double ResizeGripSize = 28;
     private const double StatusHeight = 26;
     private const int MaxColumns = 4;
+    private const double TabRowTolerance = 60;
 
     private readonly ThemeApplicator _themes;
     private readonly Image _wallpaper = new() { Stretch = Stretch.UniformToFill, IsHitTestVisible = false };
@@ -42,6 +48,7 @@ internal sealed class AppSwitcherWindow : Window
     private readonly Grid _desktopStrip = new();
     private readonly ScrollViewer _desktopScroll;
     private readonly Func<RectInt32?> _getDockBounds;
+    internal Func<IReadOnlyList<PixelRect>>? GetOverviewBarBounds { get; set; }
     private readonly JsonUserDataStore _store;
     private readonly FileLogger _logger;
     private bool _placementsDirty;
@@ -71,6 +78,7 @@ internal sealed class AppSwitcherWindow : Window
     private bool _dragging;
     private bool _resizing;
     private int _tileZIndex;
+    private readonly Dictionary<(long Handle, int ProcessId), int> _previewOrder = [];
     private int _selectedIndex = -1;
     private long _appearAt;
     private long _pageAt;
@@ -79,6 +87,7 @@ internal sealed class AppSwitcherWindow : Window
     private bool _selectionAnimating;
     private TaskCompletionSource<bool>? _desktopConfirmation;
     private bool _editingDesktop;
+    private PixelRect? _desktopDialogBounds;
 
     public AppSwitcherWindow(
         ThemeApplicator themes, Func<RectInt32?> getDockBounds, JsonUserDataStore store, FileLogger logger)
@@ -103,12 +112,13 @@ internal sealed class AppSwitcherWindow : Window
         };
         Grid.SetRowSpan(shade, 2);
         root.Children.Add(shade);
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(DesktopStripHeight) });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(0) });
         root.RowDefinitions.Add(new RowDefinition());
 
         _desktopScroll = new ScrollViewer
         {
             Content = _desktopStrip,
+            Visibility = Visibility.Collapsed,
             Background = Brush("GlazeTopBarGlassBrush"),
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             HorizontalScrollMode = ScrollMode.Enabled,
@@ -156,14 +166,19 @@ internal sealed class AppSwitcherWindow : Window
     }
 
     public event Action<int>? ItemActivated;
+    internal event Action? PreviewInteractionCompleted;
+    internal Action<nint>? KeepPanelsAbove { get; set; }
+    internal bool HasPressedPreview => _pressed is not null;
 
     public event Action<VirtualDesktopSlot, bool>? EditDesktopRequested;
 
-    public event Action? DesktopSwitched;
+    public event Action<Guid>? DesktopSwitchRequested;
+
+    public event Action? DesktopListChanged;
 
     public int Columns { get; private set; } = 1;
 
-    public void ShowOverview(IReadOnlyList<SwitchableWindow> windows, int selectedIndex, MonitorInfo monitor)
+    public bool ShowOverview(IReadOnlyList<SwitchableWindow> windows, int selectedIndex, MonitorInfo monitor, bool compactDesktopStrip)
     {
         var bounds = monitor.Bounds;
         _scale = monitor.ScaleFactor;
@@ -183,8 +198,15 @@ internal sealed class AppSwitcherWindow : Window
         _pageAt = 0;
         _previewOpacity = _themes.ReduceMotion ? 1 : 0;
         ((UIElement)Content).Opacity = _previewOpacity;
-        PopulateDesktops(desktops, windows);
+        _windows = windows;
+        SetDesktopDetails(!compactDesktopStrip);
         Refresh(windows, selectedIndex);
+        if (!OverlayWindow.IsAltKeyDown())
+        {
+            HideOverview();
+            return false;
+        }
+
         _appearAt = _themes.ReduceMotion ? 0 : Environment.TickCount64;
         OverlayWindow.ShowWithoutActivation(_hwnd);
         OverlayWindow.RaiseTopMost(_hwnd);
@@ -192,18 +214,47 @@ internal sealed class AppSwitcherWindow : Window
         _leftDown = OverlayWindow.IsLeftButtonDown();
         _presenting = true;
         _pointerTimer.Start();
+        return true;
+    }
+
+    private void SetDesktopDetails(bool visible)
+    {
+        _desktopDetailsVisible = visible;
+        _desktopScroll.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        ((Grid)Content).RowDefinitions[0].Height = new GridLength(CardTop);
+        if (visible)
+        {
+            PopulateDesktops(VirtualDesktopStrip.Read(), _windows);
+        }
     }
 
     public void Refresh(IReadOnlyList<SwitchableWindow> windows, int selectedIndex)
     {
         _windows = windows;
         _page = -1;
-        var usableHeight = AutomaticHeight;
+        _desktopPanelFootprint = ReadDesktopPanelFootprint();
+        _overviewHeaderSpace = _desktopDetailsVisible ? 0 :
+            Math.Max(CompactTopBarHeight, (_desktopPanelFootprint?.Bottom ?? 0) + Gap);
+        var usableHeight = Math.Max(1, AutomaticHeight - _overviewHeaderSpace);
         var fittedColumns = (int)Math.Round(Math.Sqrt(windows.Count * _width / (1.6 * usableHeight)));
         Columns = Math.Clamp(fittedColumns, 1, Math.Min(MaxColumns, Math.Max(1, (int)(_width / 245))));
         var rows = Math.Clamp((int)(usableHeight / 150), 1, 3);
         _perPage = Columns * rows;
         SetSelection(selectedIndex);
+    }
+
+    internal void RefreshAfterDesktopEdit(IReadOnlyList<SwitchableWindow> windows, int selectedIndex)
+    {
+        var desktops = VirtualDesktopStrip.Read();
+        if (desktops.FirstOrDefault(desktop => desktop.IsCurrent)?.Id is { } current)
+        {
+            VirtualDesktopStrip.PlaceOverviewOnDesktop(_hwnd, current);
+        }
+        if (_desktopDetailsVisible)
+        {
+            PopulateDesktops(desktops, windows);
+        }
+        Refresh(windows, selectedIndex);
     }
 
     public void ResetLayout(int selectedIndex)
@@ -218,6 +269,55 @@ internal sealed class AppSwitcherWindow : Window
         }
     }
 
+    public int GetTabSelection(int selectedIndex, int direction)
+    {
+        if (_windows.Count <= 1 || _tiles.Count == 0)
+        {
+            return selectedIndex;
+        }
+
+        var ordered = GetTilesInReadingOrder();
+        var position = ordered.FindIndex(tile => tile.Index == selectedIndex);
+        var next = position + direction;
+        if (next >= 0 && next < ordered.Count)
+        {
+            return ordered[next].Index;
+        }
+
+        var pageCount = (_windows.Count + _perPage - 1) / _perPage;
+        var nextPage = (_page + direction + pageCount) % pageCount;
+        if (nextPage != _page)
+        {
+            ShowPage(nextPage);
+            ordered = GetTilesInReadingOrder();
+        }
+
+        return (direction > 0 ? ordered[0] : ordered[^1]).Index;
+    }
+
+    private List<PreviewTile> GetTilesInReadingOrder()
+    {
+        var byTop = _tiles.OrderBy(tile => tile.Bounds.Top).ToArray();
+        var ordered = new List<PreviewTile>(byTop.Length);
+        for (var start = 0; start < byTop.Length;)
+        {
+            var first = byTop[start].Bounds;
+            var limit = first.Top + Math.Min(first.Height / 2, TabRowTolerance);
+            var end = start + 1;
+            while (end < byTop.Length && byTop[end].Bounds.Top <= limit)
+            {
+                end++;
+            }
+
+            ordered.AddRange(byTop[start..end]
+                .OrderBy(tile => tile.Bounds.Left + tile.Bounds.Width / 2)
+                .ThenBy(tile => tile.Index));
+            start = end;
+        }
+
+        return ordered;
+    }
+
     public void SetSelection(int selectedIndex)
     {
         _selectedIndex = selectedIndex;
@@ -225,24 +325,33 @@ internal sealed class AppSwitcherWindow : Window
         var page = Math.Max(0, selectedIndex) / _perPage;
         if (_page != page)
         {
-            _page = page;
-            var animatePage = _presenting && !_themes.ReduceMotion;
-            if (animatePage)
-            {
-                _cards.Opacity = 0;
-                _previewOpacity = 0;
-            }
-
-            BuildPage();
-            if (animatePage)
-            {
-                _pageAt = Environment.TickCount64;
-            }
+            ShowPage(page);
         }
 
+        if (_tiles.FirstOrDefault(tile => tile.Index == selectedIndex) is { } selected)
+        {
+            RaisePreview(selected);
+        }
         if (!_presenting || _themes.ReduceMotion)
         {
             UpdateSelection(snap: true);
+        }
+    }
+
+    private void ShowPage(int page)
+    {
+        _page = page;
+        var animate = _presenting && !_themes.ReduceMotion;
+        if (animate)
+        {
+            _cards.Opacity = 0;
+            _previewOpacity = 0;
+        }
+
+        BuildPage();
+        if (animate)
+        {
+            _pageAt = Environment.TickCount64;
         }
     }
 
@@ -306,6 +415,36 @@ internal sealed class AppSwitcherWindow : Window
 
         var elapsed = Math.Clamp((now - start) / (double)duration, 0, 1);
         return 1 - Math.Pow(1 - elapsed, 3);
+    }
+
+    internal void SetDesktopSwitchProgress(double progress)
+    {
+        _appearAt = 0;
+        _pageAt = 0;
+        _cards.Opacity = 1;
+        var opacity = 1 - progress;
+        ((UIElement)Content).Opacity = opacity;
+        _previewOpacity = opacity;
+        RefreshPreviewLayers();
+    }
+
+    internal void ShowDesktopSwitchFailure() =>
+        _status.Text = "Не удалось переключить рабочий стол.";
+
+    internal void PauseOverviewInput() => _pointerTimer.Stop();
+
+    internal void AcquireFocusForHandoff()
+    {
+        OverlayWindow.SetNonActivating(_hwnd, false);
+        try
+        {
+            _ = OverlayWindow.ActivateForInput(_hwnd);
+        }
+        finally
+        {
+            OverlayWindow.SetNonActivating(_hwnd, true);
+            KeepPanelsAbove?.Invoke(_hwnd);
+        }
     }
 
     public void HideOverview()
@@ -406,7 +545,7 @@ internal sealed class AppSwitcherWindow : Window
                 CornerRadius = new CornerRadius(8),
                 Child = preview,
             };
-            if (desktop.CanEdit && desktop.Id is { } id)
+            if (desktop.Id is { } id)
             {
                 var open = new Button
                 {
@@ -419,18 +558,11 @@ internal sealed class AppSwitcherWindow : Window
                 };
                 BindDesktopAction(open, "Перейти на " + desktop.Name, () =>
                 {
-                    if (desktop.IsCurrent || VirtualDesktopStrip.TrySwitch(id))
-                    {
-                        DesktopSwitched?.Invoke();
-                    }
-                    else
-                    {
-                        _status.Text = "Не удалось переключить рабочий стол.";
-                    }
+                    if (!desktop.IsCurrent) DesktopSwitchRequested?.Invoke(id);
                 });
                 var actions = new Grid();
                 actions.Children.Add(open);
-                if (desktops.Count > 1)
+                if (desktop.CanEdit && desktops.Count > 1)
                 {
                     var remove = CreateDesktopAction(
                         "Удалить " + desktop.Name, () => EditDesktopRequested?.Invoke(desktop, true), "\uE711");
@@ -621,7 +753,11 @@ internal sealed class AppSwitcherWindow : Window
     {
         var inserted = VirtualDesktopStrip.TryInsert(desktop, after);
         PopulateDesktops(VirtualDesktopStrip.Read(), _windows);
-        if (!inserted)
+        if (inserted)
+        {
+            DesktopListChanged?.Invoke();
+        }
+        else
         {
             _status.Text = "Не удалось добавить рабочий стол в выбранное место.";
         }
@@ -685,6 +821,7 @@ internal sealed class AppSwitcherWindow : Window
             _editingDesktop = false;
             _desktopScroll.IsEnabled = true;
             OverlayWindow.SetNonActivating(_hwnd, true);
+            RefreshPreviewLayers();
         }
     }
 
@@ -806,17 +943,22 @@ internal sealed class AppSwitcherWindow : Window
         overlay.Loaded += (_, _) =>
         {
             _ = cancel.Focus(FocusState.Programmatic);
-            if (desktop.IsCurrent)
+            var dialog = sheet.TransformToVisual(root).TransformBounds(new Rect(0, 0, sheet.ActualWidth, sheet.ActualHeight));
+            _desktopDialogBounds = new PixelRect(Pixels(dialog.X), Pixels(dialog.Y), Pixels(dialog.Width), Pixels(dialog.Height));
+            RefreshPreviewLayers();
+            foreach (var (surface, window) in previewTiles)
             {
-                foreach (var (surface, window) in previewTiles)
+                if (window == 0)
                 {
-                    var bounds = surface.TransformToVisual(root).TransformBounds(
-                        new Rect(0, 0, surface.ActualWidth, surface.ActualHeight));
-                    if (DesktopThumbnail.TryCreate(_hwnd, (nint)window, Pixels(bounds.X), Pixels(bounds.Y),
-                        Pixels(bounds.Width), Pixels(bounds.Height)) is { } thumbnail)
-                    {
-                        thumbnails.Add(thumbnail);
-                    }
+                    continue;
+                }
+
+                var bounds = surface.TransformToVisual(root).TransformBounds(
+                    new Rect(0, 0, surface.ActualWidth, surface.ActualHeight));
+                if (DesktopThumbnail.TryCreate(_hwnd, (nint)window, Pixels(bounds.X), Pixels(bounds.Y),
+                    Pixels(bounds.Width), Pixels(bounds.Height)) is { } thumbnail)
+                {
+                    thumbnails.Add(thumbnail);
                 }
             }
         };
@@ -833,13 +975,14 @@ internal sealed class AppSwitcherWindow : Window
             }
 
             root.Children.Remove(overlay);
+            _desktopDialogBounds = null;
             _desktopConfirmation = null;
         }
     }
 
     private (Button? Button, Action? Invoke) FindDesktopAction(double x, double y)
     {
-        if (x < Gap || x >= _width - Gap || y < Gap || y >= DesktopStripHeight)
+        if (!_desktopDetailsVisible || x < Gap || x >= _width - Gap || y < Gap || y >= CardTop)
         {
             return default;
         }
@@ -865,7 +1008,6 @@ internal sealed class AppSwitcherWindow : Window
         _cards.Children.Clear();
         _tiles.Clear();
         _pressed = null;
-        _tileZIndex = 0;
         var first = _page * _perPage;
         var count = Math.Min(_perPage, _windows.Count - first);
         _status.Text = count == 0 ? "Нет открытых окон" :
@@ -884,7 +1026,7 @@ internal sealed class AppSwitcherWindow : Window
         for (var i = 0; i < count; i++)
         {
             var aspect = _windows[first + i].PreviewAspectRatio;
-            var weight = 1.0 / (1 + (first + i) * 0.22);
+            var weight = 1.0 / (1 + (first + i) * 0.38);
             widths[i] = Math.Sqrt(weight * aspect);
             heights[i] = Math.Sqrt(weight / aspect);
             var row = i / Columns;
@@ -892,7 +1034,8 @@ internal sealed class AppSwitcherWindow : Window
             rowHeights[row] = Math.Max(rowHeights[row], heights[i]);
         }
 
-        var availableHeight = AutomaticHeight;
+        var headerSpace = _overviewHeaderSpace;
+        var availableHeight = Math.Max(1, AutomaticHeight - headerSpace);
 
         var scale = Math.Max(1, (availableHeight - (rows + 1) * Gap - rows * TitleHeight) / rowHeights.Sum());
         for (var row = 0; row < rows; row++)
@@ -902,7 +1045,7 @@ internal sealed class AppSwitcherWindow : Window
         }
 
         var totalHeight = scale * rowHeights.Sum() + rows * TitleHeight + (rows - 1) * Gap;
-        var top = Math.Max(0, (availableHeight - totalHeight) / 2);
+        var top = headerSpace + Math.Max(0, (availableHeight - totalHeight) / 2);
         for (var row = 0; row < rows; row++)
         {
             var columns = Math.Min(Columns, count - row * Columns);
@@ -919,6 +1062,8 @@ internal sealed class AppSwitcherWindow : Window
 
             top += scale * rowHeights[row] + TitleHeight + Gap;
         }
+
+        RefreshPreviewLayers();
     }
 
     private void AddCard(int index, double x, double y, double width, double height)
@@ -959,10 +1104,13 @@ internal sealed class AppSwitcherWindow : Window
         ToolTipService.SetToolTip(grip, "Изменить размер. Перетащите угол или нажмите + / −");
         content.Children.Add(grip);
         var automatic = new Rect(x, y, width, height);
-        var bounds = _customBounds.TryGetValue((_monitorId, window.Handle, window.ProcessId), out var saved)
+        var placementKey = (_monitorId, window.Handle, window.ProcessId);
+        var bounds = _customBounds.TryGetValue(placementKey, out var saved)
             ? ConstrainMove(saved, automatic)
             : automatic;
         var tile = new PreviewTile(index, window.Handle, card, bounds);
+        tile.ZIndex = _previewOrder.GetValueOrDefault((window.Handle, window.ProcessId));
+        Canvas.SetZIndex(card, tile.ZIndex);
         tile.Outline.Color = ((SolidColorBrush)Brush("GlazeBorderBrush")).Color;
         card.BorderBrush = tile.Outline;
         _tiles.Add(tile);
@@ -993,7 +1141,12 @@ internal sealed class AppSwitcherWindow : Window
         {
             if (!down)
             {
-                _pressed = null;
+                if (_pressed is not null)
+                {
+                    _pressed = null;
+                    SavePlacements();
+                    PreviewInteractionCompleted?.Invoke();
+                }
             }
 
             return;
@@ -1019,14 +1172,15 @@ internal sealed class AppSwitcherWindow : Window
                 return;
             }
         }
-        var point = new Point(clientX, clientY - DesktopStripHeight);
+        var point = new Point(clientX, clientY - CardTop);
         if (down && !wasDown)
         {
-            _pressed = HitTile(point);
+            _pressed = TopBarObstacles().Any(rect => rect.Contains(point)) ? null : HitTile(point);
             _pressPoint = point;
             _dragging = false;
             if (_pressed is { } pressed)
             {
+                KeepPanelsAbove?.Invoke(_hwnd);
                 _pressBounds = pressed.Bounds;
                 _resizing = point.X >= _pressBounds.Right - ResizeGripSize && point.Y >= _pressBounds.Bottom - ResizeGripSize;
             }
@@ -1041,6 +1195,7 @@ internal sealed class AppSwitcherWindow : Window
 
         if (down)
         {
+            KeepPanelsAbove?.Invoke(_hwnd);
             var dx = point.X - _pressPoint.X;
             var dy = point.Y - _pressPoint.Y;
             if (!_dragging && Math.Abs(dx) + Math.Abs(dy) < 6)
@@ -1051,23 +1206,22 @@ internal sealed class AppSwitcherWindow : Window
             if (!_dragging)
             {
                 _dragging = true;
-                tile.ZIndex = ++_tileZIndex;
-                Canvas.SetZIndex(tile.Border, tile.ZIndex);
-                if (tile.Thumbnail is not null)
-                {
-                    tile.Thumbnail.Dispose();
-                    tile.Thumbnail = CreateThumbnail(tile);
-                }
+                RaisePreview(tile);
             }
-
             var bounds = _resizing
                 ? ConstrainResize(new Rect(_pressBounds.X, _pressBounds.Y,
                     ClampDimension(_pressBounds.Width + dx, _width - _pressBounds.X, 110),
                     ClampDimension(_pressBounds.Height + dy, CanvasHeight - _pressBounds.Y, 75)), _pressBounds)
                 : ConstrainMove(new Rect(_pressBounds.X + dx, _pressBounds.Y + dy,
                     _pressBounds.Width, _pressBounds.Height), tile.Bounds);
+            if (bounds == tile.Bounds)
+            {
+                return;
+            }
             ApplyTileBounds(tile, bounds);
-            _customBounds[(_monitorId, tile.Handle, _windows[tile.Index].ProcessId)] = bounds;
+            RefreshPreviewLayers();
+            var placementKey = (_monitorId, tile.Handle, _windows[tile.Index].ProcessId);
+            _customBounds[placementKey] = bounds;
             _placementsDirty = true;
             return;
         }
@@ -1081,18 +1235,20 @@ internal sealed class AppSwitcherWindow : Window
         {
             ItemActivated?.Invoke(tile.Index);
         }
+        PreviewInteractionCompleted?.Invoke();
     }
 
     public PixelRect? GetSelectionBounds(int index)
     {
         var tile = _tiles.FirstOrDefault(candidate => candidate.Index == index);
         return tile is null ? null : new PixelRect(
-            _screen.X + Pixels(tile.Bounds.X), _screen.Y + Pixels(DesktopStripHeight + tile.Bounds.Y),
+            _screen.X + Pixels(tile.Bounds.X), _screen.Y + Pixels(CardTop + tile.Bounds.Y),
             Pixels(tile.Bounds.Width), Pixels(tile.Bounds.Height));
     }
 
     public void ResizeSelection(int index, int direction)
     {
+        KeepPanelsAbove?.Invoke(_hwnd);
         var tile = _tiles.FirstOrDefault(candidate => candidate.Index == index);
         if (tile is null)
         {
@@ -1105,7 +1261,9 @@ internal sealed class AppSwitcherWindow : Window
             ClampDimension(previous.Width * scale, _width - previous.X, 110),
             ClampDimension(previous.Height * scale, CanvasHeight - previous.Y, 75)), previous);
         ApplyTileBounds(tile, bounds);
-        _customBounds[(_monitorId, tile.Handle, _windows[index].ProcessId)] = bounds;
+        RefreshPreviewLayers();
+        var placementKey = (_monitorId, tile.Handle, _windows[index].ProcessId);
+        _customBounds[placementKey] = bounds;
         _placementsDirty = true;
     }
 
@@ -1129,6 +1287,19 @@ internal sealed class AppSwitcherWindow : Window
         }
     }
 
+    private void RaisePreview(PreviewTile tile)
+    {
+        if (tile.ZIndex != 0 && tile.ZIndex == _tileZIndex)
+        {
+            return;
+        }
+
+        tile.ZIndex = ++_tileZIndex;
+        _previewOrder[(tile.Handle, _windows[tile.Index].ProcessId)] = tile.ZIndex;
+        Canvas.SetZIndex(tile.Border, tile.ZIndex);
+        RefreshPreviewLayers();
+    }
+
     private PreviewTile? HitTile(Point point)
     {
         PreviewTile? hit = null;
@@ -1143,7 +1314,29 @@ internal sealed class AppSwitcherWindow : Window
         return hit;
     }
 
-    private double CanvasHeight => Math.Max(1, _height - DesktopStripHeight);
+    private double CanvasHeight => Math.Max(1, _height - CardTop);
+
+    internal void UpdateDesktopPanelLayout()
+    {
+        if (_presenting && !Nullable.Equals(ReadDesktopPanelFootprint(), _desktopPanelFootprint))
+        {
+            Refresh(_windows, _selectedIndex);
+        }
+    }
+
+    private Rect? ReadDesktopPanelFootprint()
+    {
+        Rect? footprint = null;
+        foreach (var obstacle in TopBarObstacles())
+        {
+            if (footprint is null || obstacle.Bottom > footprint.Value.Bottom)
+            {
+                footprint = obstacle;
+            }
+        }
+
+        return footprint;
+    }
 
     private double AutomaticHeight => Math.Max(1, (DockObstacle()?.Top ?? CanvasHeight) - StatusHeight);
 
@@ -1155,10 +1348,38 @@ internal sealed class AppSwitcherWindow : Window
         }
 
         var left = Math.Max(0, (dock.X - _screen.X) / _scale);
-        var top = Math.Max(0, (dock.Y - _screen.Y) / _scale - DesktopStripHeight);
+        var top = Math.Max(0, (dock.Y - _screen.Y) / _scale - CardTop);
         var right = Math.Min(_width, (dock.X + dock.Width - _screen.X) / _scale);
-        var bottom = Math.Min(CanvasHeight, (dock.Y + dock.Height - _screen.Y) / _scale - DesktopStripHeight);
+        var bottom = Math.Min(CanvasHeight, (dock.Y + dock.Height - _screen.Y) / _scale - CardTop);
         return right > left && bottom > top ? new Rect(left, top, right - left, bottom - top) : null;
+    }
+
+    private IEnumerable<Rect> TopBarObstacles()
+    {
+        if (_desktopDetailsVisible)
+        {
+            yield break;
+        }
+
+        yield return new Rect(0, 0, _width, CompactTopBarHeight + Gap);
+        var bounds = GetOverviewBarBounds?.Invoke();
+        if (bounds is not { Count: > 1 })
+        {
+            // The top bar is measured in a separate window after the overview opens.
+            yield return new Rect(0, 0, _width, Math.Min(180, CanvasHeight / 3));
+            yield break;
+        }
+
+        foreach (var bar in bounds)
+        {
+            var left = (bar.X - _screen.X) / _scale;
+            var top = (bar.Y - _screen.Y) / _scale;
+            if (left < _width && left + bar.Width / _scale > 0 && top < CanvasHeight && top + bar.Height / _scale > 0)
+            {
+                yield return new Rect(left - Gap / 2, Math.Max(0, top), bar.Width / _scale + Gap,
+                    bar.Height / _scale + Gap / 2);
+            }
+        }
     }
 
     private Rect ConstrainMove(Rect desired, Rect fallback)
@@ -1168,32 +1389,42 @@ internal sealed class AppSwitcherWindow : Window
         var x = Math.Clamp(desired.X, 0, _width - width);
         var y = Math.Clamp(desired.Y, 0, CanvasHeight - height);
         var candidate = new Rect(x, y, width, height);
-        if (DockObstacle() is not { } dock || !Overlaps(candidate, dock))
+        var obstacles = TopBarObstacles().ToList();
+        if (DockObstacle() is { } dock)
+        {
+            obstacles.Add(dock);
+        }
+
+        if (!obstacles.Any(obstacle => Overlaps(candidate, obstacle)))
         {
             return candidate;
         }
 
-        Rect[] aroundDock =
-        [
-            new(dock.Left - width, y, width, height),
-            new(dock.Right, y, width, height),
-            new(x, dock.Top - height, width, height),
-            new(x, dock.Bottom, width, height),
-        ];
         var best = fallback;
         var distance = double.PositiveInfinity;
-        foreach (var option in aroundDock)
+        foreach (var obstacle in obstacles.Where(obstacle => Overlaps(candidate, obstacle)))
         {
-            if (option.Left < 0 || option.Top < 0 || option.Right > _width || option.Bottom > CanvasHeight)
+            Rect[] options =
+            [
+                new(obstacle.Left - width, y, width, height),
+                new(obstacle.Right, y, width, height),
+                new(x, obstacle.Top - height, width, height),
+                new(x, obstacle.Bottom, width, height),
+            ];
+            foreach (var option in options)
             {
-                continue;
-            }
+                if (option.Left < 0 || option.Top < 0 || option.Right > _width || option.Bottom > CanvasHeight ||
+                    obstacles.Any(other => Overlaps(option, other)))
+                {
+                    continue;
+                }
 
-            var offset = Math.Abs(option.X - x) + Math.Abs(option.Y - y);
-            if (offset < distance)
-            {
-                distance = offset;
-                best = option;
+                var offset = Math.Abs(option.X - x) + Math.Abs(option.Y - y);
+                if (offset < distance)
+                {
+                    distance = offset;
+                    best = option;
+                }
             }
         }
 
@@ -1202,6 +1433,11 @@ internal sealed class AppSwitcherWindow : Window
 
     private Rect ConstrainResize(Rect candidate, Rect fallback)
     {
+        if (TopBarObstacles().Any(bar => Overlaps(candidate, bar)))
+        {
+            return fallback;
+        }
+
         if (DockObstacle() is not { } dock || !Overlaps(candidate, dock))
         {
             return candidate;
@@ -1230,30 +1466,115 @@ internal sealed class AppSwitcherWindow : Window
         return Math.Clamp(value, Math.Min(minimum, available), available);
     }
 
-    private void ApplyTileBounds(PreviewTile tile, Rect bounds)
+    private static void ApplyTileBounds(PreviewTile tile, Rect bounds)
     {
         tile.Bounds = bounds;
         tile.Border.Width = bounds.Width;
         tile.Border.Height = bounds.Height;
         Canvas.SetLeft(tile.Border, bounds.X);
         Canvas.SetTop(tile.Border, bounds.Y);
-        UpdateThumbnail(tile);
     }
 
-    private byte ThumbnailOpacity => !_editingDesktop ? (byte)Math.Round(_previewOpacity * byte.MaxValue) : (byte)0;
+    private byte ThumbnailOpacity => (byte)Math.Round(_previewOpacity * byte.MaxValue *
+        (_editingDesktop ? (_desktopDialogBounds is null ? 0 : 0.48) : 1));
+
+    private void RefreshPreviewLayers()
+    {
+        foreach (var tile in _tiles)
+        {
+            UpdateThumbnail(tile);
+        }
+    }
 
     private void UpdateThumbnail(PreviewTile tile)
     {
+        if (tile.Thumbnail is not { } thumbnail)
+        {
+            return;
+        }
+
         var bounds = tile.Bounds;
-        _ = tile.Thumbnail?.UpdateBounds(
-            Pixels(bounds.X + 6), Pixels(DesktopStripHeight + bounds.Y + 6),
-            Pixels(bounds.Width - 12), Pixels(bounds.Height - TitleHeight - 8), ThumbnailOpacity);
+        var full = thumbnail.GetFittedBounds(new PixelRect(Pixels(bounds.X + 6),
+            Pixels(CardTop + bounds.Y + 6), Pixels(bounds.Width - 12), Pixels(bounds.Height - TitleHeight - 8)));
+        var fragments = new List<PixelRect> { full };
+
+        // DWM thumbnails are drawn above XAML. Cut out the entire higher card so its
+        // title and fallback content stay visible as well as its live preview.
+        foreach (var higher in _tiles)
+        {
+            if (higher.ZIndex < tile.ZIndex || (higher.ZIndex == tile.ZIndex && higher.Index <= tile.Index))
+            {
+                continue;
+            }
+
+            var cover = higher.Bounds;
+            var left = Pixels(cover.Left);
+            var top = Pixels(CardTop + cover.Top);
+            SubtractThumbnailCover(fragments, new PixelRect(left, top,
+                Pixels(cover.Right) - left, Pixels(CardTop + cover.Bottom) - top));
+        }
+        if (_desktopDialogBounds is { } dialog)
+        {
+            SubtractThumbnailCover(fragments, dialog);
+        }
+
+        _ = thumbnail.UpdateClippedBounds(full, fragments.Count > 0 ? fragments[0] : full,
+            fragments.Count > 0 ? ThumbnailOpacity : (byte)0);
+        for (var i = 1; i < fragments.Count; i++)
+        {
+            if (tile.ExtraThumbnails.Count < i)
+            {
+                var extra = CreateThumbnail(tile, opacity: 0);
+                if (extra is null)
+                {
+                    break;
+                }
+                tile.ExtraThumbnails.Add(extra);
+            }
+
+            _ = tile.ExtraThumbnails[i - 1].UpdateClippedBounds(full, fragments[i], ThumbnailOpacity);
+        }
+
+        for (var i = Math.Max(0, fragments.Count - 1); i < tile.ExtraThumbnails.Count; i++)
+        {
+            _ = tile.ExtraThumbnails[i].UpdateClippedBounds(full, full, 0);
+        }
     }
 
-    private DesktopThumbnail? CreateThumbnail(PreviewTile tile) => DesktopThumbnail.TryCreate(
+    private static void SubtractThumbnailCover(List<PixelRect> fragments, PixelRect cover)
+    {
+        for (var i = fragments.Count - 1; i >= 0; i--)
+        {
+            var part = fragments[i];
+            var x1 = Math.Max(part.X, cover.X);
+            var y1 = Math.Max(part.Y, cover.Y);
+            var x2 = Math.Min(part.X + part.Width, cover.X + cover.Width);
+            var y2 = Math.Min(part.Y + part.Height, cover.Y + cover.Height);
+            if (x1 >= x2 || y1 >= y2)
+            {
+                continue;
+            }
+
+            fragments.RemoveAt(i);
+            AddFragment(fragments, part.X, part.Y, part.Width, y1 - part.Y);
+            AddFragment(fragments, part.X, y2, part.Width, part.Y + part.Height - y2);
+            AddFragment(fragments, part.X, y1, x1 - part.X, y2 - y1);
+            AddFragment(fragments, x2, y1, part.X + part.Width - x2, y2 - y1);
+        }
+    }
+
+    private static void AddFragment(List<PixelRect> fragments, int x, int y, int width, int height)
+    {
+        if (width > 0 && height > 0)
+        {
+            fragments.Add(new PixelRect(x, y, width, height));
+        }
+    }
+
+    private DesktopThumbnail? CreateThumbnail(PreviewTile tile, byte? opacity = null) => DesktopThumbnail.TryCreate(
         _hwnd, (nint)tile.Handle,
-        Pixels(tile.Bounds.X + 6), Pixels(DesktopStripHeight + tile.Bounds.Y + 6),
-        Pixels(tile.Bounds.Width - 12), Pixels(tile.Bounds.Height - TitleHeight - 8), ThumbnailOpacity);
+        Pixels(tile.Bounds.X + 6), Pixels(CardTop + tile.Bounds.Y + 6),
+        Pixels(tile.Bounds.Width - 12), Pixels(tile.Bounds.Height - TitleHeight - 8), opacity ?? ThumbnailOpacity);
 
     private int Pixels(double value) => (int)Math.Round(value * _scale);
 
@@ -1262,6 +1583,7 @@ internal sealed class AppSwitcherWindow : Window
         foreach (var tile in _tiles)
         {
             tile.Thumbnail?.Dispose();
+            foreach (var extra in tile.ExtraThumbnails) extra.Dispose();
         }
     }
 
@@ -1274,6 +1596,7 @@ internal sealed class AppSwitcherWindow : Window
         public Border Border { get; } = border;
         public Rect Bounds { get; set; } = bounds;
         public DesktopThumbnail? Thumbnail { get; set; }
+        public List<DesktopThumbnail> ExtraThumbnails { get; } = [];
         public int ZIndex { get; set; }
     }
 

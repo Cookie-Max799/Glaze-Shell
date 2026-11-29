@@ -19,6 +19,17 @@ internal struct Rect
 }
 
 [StructLayout(LayoutKind.Sequential)]
+internal struct WindowPlacement
+{
+    public uint Length;
+    public uint Flags;
+    public uint ShowCommand;
+    public Point MinimizedPosition;
+    public Point MaximizedPosition;
+    public Rect NormalPosition;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 internal struct Message
 {
     public nint Hwnd;
@@ -153,6 +164,7 @@ internal delegate void WinEventProc(nint hook, uint winEvent, nint hwnd, uint ob
 
 internal static class User32
 {
+    internal const int GwPreviousWindow = 3;
     internal const int GwOwner = 4;
     internal const int GwlStyle = -16;
     internal const int GwlExStyle = -20;
@@ -368,6 +380,10 @@ internal static class User32
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool GetWindowRect(nint hwnd, out Rect rect);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetWindowPlacement(nint hwnd, ref WindowPlacement placement);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -782,10 +798,4 @@ internal static class User32
 
     [DllImport("user32.dll", ExactSpelling = true)]
     internal static extern bool GetGUIThreadInfo(uint threadId, ref GuiThreadInfo info);
-
-    internal const uint WmNcLeftButtonDown = 0x00A1;
-    internal const int HtCaption = 2;
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    internal static extern bool ReleaseCapture();
 }

@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using GlazeShell.Windows.Win32;
+using GlazeShell.Windows.WindowManagement;
 
 namespace GlazeShell.Windows.Switching;
 
@@ -10,7 +11,7 @@ public sealed class DesktopThumbnail : IDisposable
 
     private DesktopThumbnail(nint handle) => _handle = handle;
 
-    public static DesktopThumbnail? TryCreate(nint destination, nint source, int x, int y, int width, int height, byte opacity = byte.MaxValue)
+    public static DesktopThumbnail? TryCreate(nint destination, nint source, int x, int y, int width, int height, byte opacity = byte.MaxValue, bool fit = true)
     {
         if (width <= 0 || height <= 0 || DwmRegisterThumbnail(destination, source, out var handle) < 0)
         {
@@ -25,7 +26,7 @@ public sealed class DesktopThumbnail : IDisposable
             thumbnail.Dispose();
             return null;
         }
-        if (thumbnail.UpdateBounds(x, y, width, height, opacity))
+        if (thumbnail.UpdateBounds(x, y, width, height, opacity, fit))
         {
             return thumbnail;
         }
@@ -41,23 +42,40 @@ public sealed class DesktopThumbnail : IDisposable
             return false;
         }
 
-        var size = _sourceSize;
-        if (fit && size.Width > 0 && size.Height > 0)
+        var bounds = new PixelRect(x, y, width, height);
+        if (fit)
         {
-            var scale = Math.Min((double)width / size.Width, (double)height / size.Height);
-            var fittedWidth = Math.Max(1, (int)(size.Width * scale));
-            var fittedHeight = Math.Max(1, (int)(size.Height * scale));
-            x += (width - fittedWidth) / 2;
-            y += (height - fittedHeight) / 2;
-            width = fittedWidth;
-            height = fittedHeight;
+            bounds = GetFittedBounds(bounds);
+        }
+        return UpdateClippedBounds(bounds, bounds, opacity);
+    }
+
+    public PixelRect GetFittedBounds(PixelRect bounds)
+    {
+        var scale = Math.Min((double)bounds.Width / _sourceSize.Width, (double)bounds.Height / _sourceSize.Height);
+        var width = Math.Max(1, (int)(_sourceSize.Width * scale));
+        var height = Math.Max(1, (int)(_sourceSize.Height * scale));
+        return new PixelRect(bounds.X + (bounds.Width - width) / 2,
+            bounds.Y + (bounds.Height - height) / 2, width, height);
+    }
+
+    public bool UpdateClippedBounds(PixelRect full, PixelRect visible, byte opacity)
+    {
+        if (_handle == 0 || full.Width <= 0 || full.Height <= 0)
+        {
+            return false;
         }
 
+        var left = (visible.X - full.X) * (double)_sourceSize.Width / full.Width;
+        var top = (visible.Y - full.Y) * (double)_sourceSize.Height / full.Height;
+        var right = (visible.X + visible.Width - full.X) * (double)_sourceSize.Width / full.Width;
+        var bottom = (visible.Y + visible.Height - full.Y) * (double)_sourceSize.Height / full.Height;
         var properties = new ThumbnailProperties
         {
-            Flags = 0x1 | 0x4 | 0x8,
-            Destination = new Rect { Left = x, Top = y, Right = x + width, Bottom = y + height },
-            Visible = true,
+            Flags = 0x1 | 0x2 | 0x4 | 0x8,
+            Destination = new Rect { Left = visible.X, Top = visible.Y, Right = visible.X + visible.Width, Bottom = visible.Y + visible.Height },
+            Source = new Rect { Left = (int)left, Top = (int)top, Right = (int)Math.Ceiling(right), Bottom = (int)Math.Ceiling(bottom) },
+            Visible = opacity != 0 && visible.Width > 0 && visible.Height > 0,
             Opacity = opacity,
         };
 

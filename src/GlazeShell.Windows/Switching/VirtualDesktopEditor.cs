@@ -184,7 +184,7 @@ internal static class VirtualDesktopEditor
             manager = services.QueryService(ref service, ref iid);
             return manager is IDesktopManager desktops ? run(desktops) : unavailable;
         }
-        catch (Exception exception) when (exception is COMException or InvalidCastException)
+        catch (Exception exception) when (exception is COMException or InvalidCastException or UnauthorizedAccessException)
         {
             return unavailable;
         }

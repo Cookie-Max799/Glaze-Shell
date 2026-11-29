@@ -61,29 +61,9 @@ public sealed partial class MainWindow : Window
         ApplyWindowIcon();
         _appWindow = ResolveAppWindow();
         _appWindow.IsShownInSwitchers = true;
-        if (_appWindow.Presenter is OverlappedPresenter presenter)
-        {
-            presenter.SetBorderAndTitleBar(true, false);
-        }
-
-        CaptionDragRegion.PointerPressed += (_, args) =>
-        {
-            if (args.GetCurrentPoint(CaptionDragRegion).Properties.IsLeftButtonPressed)
-            {
-                OverlayWindow.BeginCaptionDrag(WinRT.Interop.WindowNative.GetWindowHandle(this));
-                args.Handled = true;
-            }
-        };
-        SystemBackdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar);
-        if (SystemBackdrop is not null)
-        {
-            Root.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        }
-
         Activated += (_, args) =>
         {
             var active = args.WindowActivationState != WindowActivationState.Deactivated;
-            TitleStrip.Opacity = active || _themes.HighContrast ? 1 : 0.8;
             MainContent.Opacity = active || _themes.HighContrast ? 1 : 0.96;
         };
         _appWindow.Closing += OnAppWindowClosing;
@@ -494,31 +474,6 @@ public sealed partial class MainWindow : Window
         Root.RenderTransform = null;
         Root.Opacity = 1;
         Root.IsHitTestVisible = true;
-    }
-
-    private void OnCaptionClose(object sender, RoutedEventArgs args) => Close();
-
-    private void OnCaptionMinimize(object sender, RoutedEventArgs args)
-    {
-        if (_appWindow?.Presenter is OverlappedPresenter presenter)
-        {
-            presenter.Minimize();
-        }
-    }
-
-    private void OnCaptionMaximize(object sender, RoutedEventArgs args)
-    {
-        if (_appWindow?.Presenter is OverlappedPresenter presenter)
-        {
-            if (presenter.State == OverlappedPresenterState.Maximized)
-            {
-                presenter.Restore();
-            }
-            else
-            {
-                presenter.Maximize();
-            }
-        }
     }
 
     private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)

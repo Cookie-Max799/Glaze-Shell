@@ -6,6 +6,7 @@ using GlazeShell.Core.Display;
 using GlazeShell.Core.Events;
 using GlazeShell.Core.Interfaces;
 using GlazeShell.Windows.Shell;
+using GlazeShell.Windows.Switching;
 using GlazeShell.Windows.WindowManagement;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
@@ -101,10 +102,17 @@ public sealed partial class TopBarWindow : Window
     private bool _inputEnabled;
     private bool _closed;
     private LanguageToastWindow? _languageToast;
+    private LanguageToastWindow? _desktopToast;
+    private bool _sharedDesktopSurface;
+    private Brush? _originalBarFill;
+    private Brush? _originalBarBorder;
+    private readonly SolidColorBrush _clearBarBrush = new(Microsoft.UI.Colors.Transparent);
     private int? _lastLanguageId;
     private long _nextLanguageCheck;
     private VolumeToastWindow? _volumeToast;
-    private DeviceToastWindow? _deviceToast;
+    private readonly List<object> _popupOrder = [];
+    private readonly List<object> _activePopups = [];
+    private readonly Dictionary<string, DeviceToastWindow> _deviceToasts = new(StringComparer.Ordinal);
     private BluetoothPanelWindow? _bluetoothPanel;
     private NetworkPanelWindow? _networkPanel;
 
@@ -149,7 +157,13 @@ public sealed partial class TopBarWindow : Window
         ViewModel.DeviceRowLimit = settings.GetSettings().TopBarDeviceRowLimit;
 
         InitializeComponent();
+        OverviewDesktopPanel.SizeChanged += (_, _) =>
+        {
+            QueueOverlayBoundsUpdate();
+            OverviewLayoutChanged?.Invoke();
+        };
         SearchHit.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnSearchPointerPressed), true);
+        ViewModel.Results.CollectionChanged += (_, _) => QueueOverlayBoundsUpdate();
         SearchBox.TextChanged += (_, _) => UpdateSearchPlaceholder();
         SearchBox.Loaded += (_, _) => UpdateSearchPlaceholder();
         AppWindow.IsShownInSwitchers = false;
@@ -182,17 +196,17 @@ public sealed partial class TopBarWindow : Window
             // с первого кадра, а не только после повторного открытия.
             PrepareSystemPanels();
         };
-        AppPill.SizeChanged += (_, _) => UpdateOverlayBounds();
+        AppPill.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
         if (SearchHit is not null)
         {
-            SearchHit.SizeChanged += (_, _) => UpdateOverlayBounds();
+            SearchHit.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
         }
-        StatusPill.SizeChanged += (_, _) => UpdateOverlayBounds();
-        ClockPill.SizeChanged += (_, _) => UpdateOverlayBounds();
-        SystemPill.SizeChanged += (_, _) => UpdateOverlayBounds();
-        ResultsPanel.SizeChanged += (_, _) => UpdateOverlayBounds();
-        QuickSettingsPanel.SizeChanged += (_, _) => UpdateOverlayBounds();
-        CalendarPanel.SizeChanged += (_, _) => UpdateOverlayBounds();
+        StatusPill.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
+        ClockPill.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
+        SystemPill.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
+        ResultsPanel.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
+        QuickSettingsPanel.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
+        CalendarPanel.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
 
         ResultsList.ContainerContentChanging += (_, _) =>
             _ = DispatcherQueue.TryEnqueue(() => ThemeApplicator.RefreshLocalText(ResultsPanel));
@@ -210,12 +224,14 @@ public sealed partial class TopBarWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            _desktopToast?.Close();
+            _desktopToast = null;
             _languageToast?.Close();
             _languageToast = null;
             _volumeToast?.Close();
             _volumeToast = null;
-            _deviceToast?.Close();
-            _deviceToast = null;
+            foreach (var toast in _deviceToasts.Values) toast.Close();
+            _deviceToasts.Clear();
             _bluetoothPanel?.Close();
             _bluetoothPanel = null;
             _networkPanel?.Close();
@@ -286,6 +302,7 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
+        _windowSwitch.Allow();
         _suppressed = false;
         _collapseAt = DateTimeOffset.UtcNow + RevealHold;
     }
@@ -295,6 +312,7 @@ public sealed partial class TopBarWindow : Window
 
     private bool _suppressed;
     private bool _overviewVisible;
+    private readonly PanelSwitchState _windowSwitch = new();
 
     /// <summary>
     /// Полоса держится раскрытой, пока поверх рабочего стола открыто меню «Пуск».
@@ -318,8 +336,37 @@ public sealed partial class TopBarWindow : Window
 
         if (held)
         {
+            _windowSwitch.Allow();
             _collapseAt = DateTimeOffset.UtcNow + CollapseDelay;
         }
+    }
+
+    internal bool IsOnMonitor(string monitorId) =>
+        !_closed && string.Equals(_monitorTarget.Target?.Id, monitorId, StringComparison.Ordinal);
+
+    internal event Action<Guid>? OverviewDesktopRequested;
+    internal event Action<VirtualDesktopSlot>? OverviewDesktopRenameRequested;
+    internal event Action<VirtualDesktopSlot>? OverviewDesktopRemoveRequested;
+    internal event Action? OverviewLayoutChanged;
+    private readonly List<Button> _overviewDesktopControls = [];
+    private Button? _overviewDesktopPressed;
+    private Button? _lastOverviewDesktopButton;
+    private long _lastOverviewDesktopClick;
+    private bool _overviewPointerDown;
+    private long _desktopPanelClosingAt;
+    private bool _boundsUpdatePending;
+    private readonly Dictionary<FrameworkElement, (double Width, double ContentHeight)> _popupMeasurements = [];
+    private readonly List<PixelRegion> _appliedPopupRegions = [];
+    private PixelRect? _appliedBarRegion;
+    private int _appliedBarRadius;
+    private readonly HashSet<FrameworkElement> _closingInlinePanels = [];
+
+    internal void BeginPanelSwitch() => _windowSwitch.Begin();
+
+    internal void EndPanelSwitch(bool dismiss)
+    {
+        _windowSwitch.End(dismiss, _reveal);
+        if (dismiss) _collapseAt = DateTimeOffset.MinValue;
     }
 
     public void SetOverviewVisible(bool visible)
@@ -332,11 +379,301 @@ public sealed partial class TopBarWindow : Window
         _overviewVisible = visible;
         if (visible)
         {
-            _reveal = 1;
-            _lastAppliedReveal = 1;
-            ApplyPlacement();
-            OverlayWindow.RaiseTopMost(_hwnd);
+            _windowSwitch.Allow();
+            _desktopPanelClosingAt = 0;
+            SearchHit.Visibility = Visibility.Collapsed;
+            OverviewDesktops.Visibility = Visibility.Visible;
+            TopBarPopupMotion.Show(OverviewDesktops, _themes.ReduceMotion);
         }
+        else
+        {
+            _desktopPanelClosingAt = _themes.ReduceMotion ? 0 : Environment.TickCount64;
+            TopBarPopupMotion.Hide(OverviewDesktops, _themes.ReduceMotion, () =>
+            {
+                if (!_overviewVisible && !_closed)
+                {
+                    OverviewDesktops.Visibility = Visibility.Collapsed;
+                    if (!_windowSwitch.Closing)
+                    {
+                        SearchHit.Visibility = Visibility.Visible;
+                        TopBarPopupMotion.Show(SearchHit, _themes.ReduceMotion);
+                    }
+                }
+            });
+        }
+        _overviewDesktopPressed = null;
+        QueueOverlayBoundsUpdate();
+        _overviewPointerDown = OverlayWindow.IsLeftButtonDown();
+        if (!visible)
+        {
+            return;
+        }
+
+        ViewModel.ClearSearch();
+        RefreshOverviewDesktops();
+        QueueOverlayBoundsUpdate();
+        _reveal = 1;
+        _lastAppliedReveal = 1;
+        ApplyPlacement();
+        OverlayWindow.RaiseTopMost(_hwnd);
+    }
+
+    internal void ShowDesktopChanged(Guid id, string name)
+    {
+        if (_closed || _monitorTarget.Target is not { } monitor)
+        {
+            return;
+        }
+
+        _desktopToast ??= new LanguageToastWindow(_themes);
+        _desktopToast.ShowDesktop(id, name, monitor, BarHeight + 10);
+    }
+
+    private void SetSharedDesktopSurface(bool shared)
+    {
+        if (_sharedDesktopSurface == shared)
+        {
+            return;
+        }
+
+        _sharedDesktopSurface = shared;
+        if (shared)
+        {
+            _originalBarFill = BarBackground.Background;
+            _originalBarBorder = BarBackground.BorderBrush;
+            Root.Background = _originalBarFill;
+            BarBackground.Background = _clearBarBrush;
+            BarBackground.BorderBrush = _clearBarBrush;
+            OverviewDesktopPanel.Background = _clearBarBrush;
+        }
+        else
+        {
+            Root.Background = _clearBarBrush;
+            BarBackground.Background = _originalBarFill;
+            BarBackground.BorderBrush = _originalBarBorder;
+            OverviewDesktopPanel.Background = _originalBarFill;
+        }
+    }
+
+    internal void KeepAboveOverview(nint overview) => OverlayWindow.KeepAbove(_hwnd, overview);
+
+    internal void RefreshOverviewDesktops()
+    {
+        if (!_overviewVisible || _closed)
+        {
+            return;
+        }
+
+        var desktops = VirtualDesktopStrip.Read();
+        var windowsByDesktop = VirtualDesktopStrip.ReadWindows();
+        _overviewDesktopControls.Clear();
+        OverviewDesktopButtons.Children.Clear();
+        OverviewDesktopButtons.ColumnDefinitions.Clear();
+        OverviewDesktopButtons.RowDefinitions.Clear();
+        OverviewDesktopActions.Children.Clear();
+        var visibleColumns = Math.Clamp((int)((Math.Min(980, _screenWidth / _scale - 24) - 16) / 166), 1, 5);
+        var columns = Math.Max(Math.Min(visibleColumns, desktops.Count), (desktops.Count + 1) / 2);
+        for (var column = 0; column < columns; column++)
+        {
+            OverviewDesktopButtons.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        }
+        OverviewDesktopButtons.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        if (desktops.Count > columns)
+        {
+            OverviewDesktopButtons.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        }
+        var index = 0;
+        foreach (var desktop in desktops)
+        {
+            var caption = new TextBlock
+            {
+                Text = desktop.Name,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                FontSize = 12,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = (Brush)Microsoft.UI.Xaml.Application.Current.Resources[desktop.IsCurrent ? "GlazeAccentBrush" : "GlazeGlassTextPrimaryBrush"],
+            };
+            var content = new StackPanel { Spacing = 5 };
+            caption.Margin = new Thickness(0, 2, desktop.CanEdit ? 54 : 0, 0);
+            content.Children.Add(caption);
+            var windowList = new StackPanel { Spacing = 4 };
+            var windows = desktop.Id is { } key ? windowsByDesktop.GetValueOrDefault(key) : null;
+            if (windows is { Count: > 0 })
+            {
+                foreach (var window in windows.Take(4))
+                {
+                    windowList.Children.Add(DesktopWindowLabel(window.Title));
+                }
+                if (windows.Count > 4)
+                {
+                    windowList.Children.Add(DesktopWindowLabel("+" + (windows.Count - 4)));
+                }
+            }
+            else
+            {
+                windowList.Children.Add(DesktopWindowLabel("Нет открытых окон"));
+            }
+
+            content.Children.Add(windowList);
+            var surface = new Grid { Width = 164, MinHeight = 68 };
+            if (desktop.Id is { } id && !desktop.IsCurrent)
+            {
+                var open = MakeOverviewDesktopButton(content);
+                open.HorizontalAlignment = HorizontalAlignment.Stretch;
+                open.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                open.Tag = (Action)(() => OverviewDesktopRequested?.Invoke(id));
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(open, "Перейти на " + desktop.Name);
+                surface.Children.Add(open);
+            }
+            else
+            {
+                content.Margin = new Thickness(9, 6, 9, 6);
+                surface.Children.Add(content);
+            }
+
+            if (desktop.CanEdit)
+            {
+                var actions = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(0, 3, 3, 0),
+                };
+                var rename = MakeOverviewDesktopButton(DesktopWindowLabel("✎"));
+                rename.Padding = new Thickness(5, 3, 5, 3);
+                ToolTipService.SetToolTip(rename, "Переименовать «" + desktop.Name + "»");
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(rename, "Переименовать рабочий стол " + desktop.Name);
+                rename.Tag = (Action)(() => OverviewDesktopRenameRequested?.Invoke(desktop));
+                actions.Children.Add(rename);
+                var remove = MakeOverviewDesktopButton(DesktopWindowLabel("×"));
+                remove.Padding = rename.Padding;
+                remove.IsEnabled = desktops.Count > 1;
+                ToolTipService.SetToolTip(remove, "Удалить «" + desktop.Name + "»");
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, "Удалить рабочий стол " + desktop.Name);
+                remove.Tag = (Action)(() => OverviewDesktopRemoveRequested?.Invoke(desktop));
+                actions.Children.Add(remove);
+                surface.Children.Add(actions);
+            }
+
+            var card = new Border
+            {
+                CornerRadius = new CornerRadius(9),
+                Background = (Brush)Microsoft.UI.Xaml.Application.Current.Resources["GlazePanelCardBrush"],
+                Child = surface,
+            };
+            Grid.SetColumn(card, index % columns);
+            Grid.SetRow(card, index / columns);
+            OverviewDesktopButtons.Children.Add(card);
+            index++;
+        }
+
+        var add = MakeOverviewDesktopButton(DesktopWindowLabel("+  Добавить стол"));
+        if (desktops.FirstOrDefault(desktop => desktop.IsCurrent && desktop.CanEdit)?.Id is { } anchor)
+        {
+            add.Tag = (Action)(() =>
+            {
+                if (VirtualDesktopStrip.TryInsert(anchor, after: true)) RefreshOverviewDesktops();
+            });
+        }
+        else
+        {
+            add.IsEnabled = false;
+        }
+        OverviewDesktopActions.Children.Add(add);
+
+        QueueOverlayBoundsUpdate();
+    }
+
+    internal IReadOnlyList<PixelRect> GetOverviewBarBounds()
+    {
+        if (!_overviewVisible || _closed)
+        {
+            return [];
+        }
+
+        var position = AppWindow.Position;
+        var bar = new PixelRect(position.X, position.Y, _screenWidth, (int)Math.Round(BarHeight * _scale));
+        if (OverviewDesktopPanel.ActualWidth <= 0 || OverviewDesktopPanel.ActualHeight <= 0)
+        {
+            return [bar];
+        }
+
+        var bounds = OverviewDesktopPanel.TransformToVisual(Root)
+            .TransformBounds(new Rect(0, 0, OverviewDesktopPanel.ActualWidth, OverviewDesktopPanel.ActualHeight));
+        return [bar, new PixelRect(position.X + (int)Math.Round(bounds.X * _scale),
+            position.Y + (int)Math.Round(OverviewDesktopPanel.Margin.Top * _scale), (int)Math.Round(bounds.Width * _scale),
+            (int)Math.Round(bounds.Height * _scale))];
+    }
+
+    private static TextBlock DesktopWindowLabel(string title) => new()
+    {
+        Text = title,
+        FontSize = 11,
+        TextTrimming = TextTrimming.CharacterEllipsis,
+        Foreground = (Brush)Microsoft.UI.Xaml.Application.Current.Resources["GlazeGlassTextSecondaryBrush"],
+    };
+
+    private Button MakeOverviewDesktopButton(FrameworkElement content)
+    {
+        var button = new Button
+        {
+            Content = content,
+            Padding = new Thickness(9, 6, 9, 6),
+            VerticalAlignment = VerticalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Top,
+            CornerRadius = new CornerRadius(8),
+            Style = (Style)Root.Resources["TopBarActionStyle"],
+        };
+        _overviewDesktopControls.Add(button);
+        button.Click += (_, _) => InvokeOverviewDesktopButton(button);
+        return button;
+    }
+
+    private void UpdateOverviewDesktopInput()
+    {
+        var down = OverlayWindow.IsLeftButtonDown();
+        if (down == _overviewPointerDown)
+        {
+            return;
+        }
+        _overviewPointerDown = down;
+
+        Button? hit = null;
+        if (OverlayWindow.TryGetCursorPosition(_hwnd, out var x, out var y) &&
+            IsCursorOverElement(OverviewDesktopPanel, x, y))
+        {
+            hit = _overviewDesktopControls
+                .LastOrDefault(button => IsCursorOverElement(button, x, y));
+        }
+
+        if (down)
+        {
+            _overviewDesktopPressed = hit;
+        }
+        else
+        {
+            var pressed = _overviewDesktopPressed;
+            _overviewDesktopPressed = null;
+            if (pressed is not null && pressed == hit)
+            {
+                InvokeOverviewDesktopButton(pressed);
+            }
+        }
+    }
+
+    private void InvokeOverviewDesktopButton(Button button)
+    {
+        var now = Environment.TickCount64;
+        if (!_overviewVisible || !button.IsEnabled || button.Tag is not Action action ||
+            (button == _lastOverviewDesktopButton && now - _lastOverviewDesktopClick < 120))
+        {
+            return;
+        }
+
+        _lastOverviewDesktopButton = button;
+        _lastOverviewDesktopClick = now;
+        action();
     }
 
     public void SetSuppressed(bool suppressed)
@@ -350,7 +687,6 @@ public sealed partial class TopBarWindow : Window
 
     private void FocusSearchCore(bool clearText)
     {
-        DismissToasts();
         if (_closed)
         {
             return;
@@ -360,12 +696,10 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
-        ViewModel.CloseQuickSettings();
-        ViewModel.CloseCalendar();
 
+        _windowSwitch.Allow();
         if (clearText)
         {
-            ViewModel.ClearSearch();
         }
 
         RevealImmediately();
@@ -417,6 +751,20 @@ public sealed partial class TopBarWindow : Window
     /// что над краем экрана остаётся только <see cref="PeekHeight"/> пикселей полосы.
     /// Рабочая область не резервируется.
     /// </summary>
+    private void QueueOverlayBoundsUpdate()
+    {
+        if (_closed || _boundsUpdatePending)
+        {
+            return;
+        }
+
+        _boundsUpdatePending = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _boundsUpdatePending = false;
+            UpdateOverlayBounds();
+        });
+    }
+
     private void UpdateOverlayBounds()
     {
         if (_closed || _hwnd == 0)
@@ -432,31 +780,6 @@ public sealed partial class TopBarWindow : Window
         // больше 16 пикселей, и значок остаётся резким.
         ViewModel.SetIconScale(_scale);
 
-        var logicalHeight = (double)BarHeight;
-        var previousHeight = _windowHeightPx;
-
-        if (ViewModel.HasResults)
-        {
-            const int constraint = 440;
-
-            // Панель живёт во второй строке сетки, а её DesiredSize уже включает
-            // собственное верхнее поле: складываем строку и измерение без лишнего зазора.
-            logicalHeight = MeasurePanelHeight(ResultsPanel, constraint);
-        }
-        else if (ViewModel.QuickSettings.IsOpen)
-        {
-            // DesiredSize панели уже включает верхний отступ 57 DIP из разметки
-            // (полоса 30 DIP плюс тот же зазор, что у панелей Wi-Fi и Bluetooth):
-            // повторное прибавление отступа делало окно выше панели на пустую полосу.
-            logicalHeight = MeasurePanelHeight(QuickSettingsPanel, QuickSettingsWidth);
-        }
-        else if (ViewModel.Calendar.IsOpen)
-        {
-            logicalHeight = MeasurePanelHeight(CalendarPanel, CalendarWidth);
-        }
-
-        _windowHeightPx = Math.Max(1, (int)Math.Round(logicalHeight * _scale));
-
         if (target is not null)
         {
             _screenLeft = target.Bounds.X;
@@ -471,13 +794,22 @@ public sealed partial class TopBarWindow : Window
             _screenWidth = Math.Max(1, bounds.Width);
         }
 
+        _popupMeasurements.Clear();
+        var logicalHeight = LayoutPopupStack();
+        var height = Math.Max(1, (int)Math.Round(logicalHeight * _scale));
+        var resized = height != _windowHeightPx || _placement.Width != _screenWidth;
+        _windowHeightPx = height;
+
         ApplyPlacement();
         UpdateWindowRegion();
 
         // MoveAndResize применяется асинхронно: маска, посчитанная до фактического
         // изменения размера, может не совпасть с новым прямоугольником окна, и тогда
         // стекло на мгновение заливает всю его площадь. Повторяем маску после раскладки.
-        _ = DispatcherQueue.TryEnqueue(UpdateWindowRegion);
+        if (resized)
+        {
+            _ = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, UpdateWindowRegion);
+        }
     }
 
     /// <summary>Применяет текущий прогресс выезда к положению окна.</summary>
@@ -492,7 +824,7 @@ public sealed partial class TopBarWindow : Window
         // или активно окно Glaze Shell (настройка этапа 4), панель убирается полностью.
         // Пока открыто меню «Пуск» на рабочем столе, полоса остаётся на месте: меню
         // её не перекрывает.
-        var fullyHidden = !_heldOpen &&
+        var fullyHidden = _windowSwitch.Closing || !_heldOpen &&
             (_suppressed || _foreignForeground || (_ownForeground && _hideInOwnProcess));
 
         // Окно поднимается ровно на ход полосы: открытый popover едет вместе с ней, но
@@ -516,7 +848,7 @@ public sealed partial class TopBarWindow : Window
                 _bluetoothPanel?.ShiftBy(shift);
                 _languageToast?.ShiftBy(shift);
                 _volumeToast?.ShiftBy(shift);
-                _deviceToast?.ShiftBy(shift);
+                foreach (var toast in _deviceToasts.Values) toast.ShiftBy(shift);
             }
         }
     }
@@ -558,12 +890,10 @@ public sealed partial class TopBarWindow : Window
                 _lastLanguageId = culture.LCID;
                 var code = culture.TwoLetterISOLanguageName.ToUpperInvariant();
                 ViewModel.KeyboardLanguage = code;
-                if (showToast && !HasExpandedPanel && _monitorTarget.Target is { } monitor)
+                if (showToast && !_windowSwitch.Pending && !_windowSwitch.Closing && _monitorTarget.Target is { } monitor)
                 {
-                    _volumeToast?.Dismiss();
-                    _deviceToast?.Dismiss();
                     _languageToast ??= new LanguageToastWindow(_themes);
-                    _languageToast.ShowLanguage(code, culture.NativeName, monitor, ToastTopDips());
+                    _languageToast.ShowLanguage(code, culture.NativeName, monitor, ToastTopDips(_languageToast.PopupBounds));
                 }
             }
         }
@@ -572,15 +902,40 @@ public sealed partial class TopBarWindow : Window
 
         // Окно в режиме без активации не получает нажатий в элементы, поэтому клик
         // по строке поиска распознаётся по глобальному состоянию кнопки мыши.
-        if (!_overviewVisible && !_inputEnabled && _reveal > 0.5 && OverlayWindow.IsLeftButtonDown() && IsCursorOverSearchBox())
+        if (!_overviewVisible && !_windowSwitch.Pending && !_windowSwitch.Closing && !_inputEnabled && _reveal > 0.5 && OverlayWindow.IsLeftButtonDown() && IsCursorOverSearchBox())
         {
             FocusSearchCore(clearText: false);
         }
 
-        if (!_overviewVisible)
+        if (_overviewVisible)
+        {
+            UpdateOverviewDesktopInput();
+        }
+        else if (!_windowSwitch.Pending && !_windowSwitch.Closing)
         {
             UpdateVolumeHover();
             UpdateDeviceHover();
+        }
+
+        if (Math.Round(LayoutPopupStack() * _scale) != _windowHeightPx)
+        {
+            QueueOverlayBoundsUpdate();
+        }
+        if (_desktopPanelClosingAt != 0)
+        {
+            UpdateWindowRegion();
+        }
+
+        if (_windowSwitch.Pending)
+        {
+            return;
+        }
+
+        var overHotZone = IsCursorOverHotZone();
+        var closing = _windowSwitch.ShouldStayHidden(_windowSwitch.Closing && IsCursorOverHotZone(edgeOnly: true));
+        if (!_overviewVisible && !closing && OverviewDesktops.Visibility == Visibility.Collapsed)
+        {
+            SearchHit.Visibility = Visibility.Visible;
         }
 
         var now = DateTimeOffset.UtcNow;
@@ -591,7 +946,7 @@ public sealed partial class TopBarWindow : Window
         // прятать её есть смысл только когда работает чужая программа. Если включено
         // автоскрытие внутри Glaze Shell, собственное окно тоже убирает панель — но касание
         // верхней кромки по-прежнему возвращает её.
-        if (_overviewVisible || pinned || _heldOpen || IsCursorOverHotZone())
+        if (_overviewVisible || pinned || _heldOpen || overHotZone)
         {
             _collapseAt = now + CollapseDelay;
             target = 1.0;
@@ -612,7 +967,12 @@ public sealed partial class TopBarWindow : Window
             target = 1.0;
         }
 
-        if (_themes.ReduceMotion)
+        if (closing)
+        {
+            _collapseAt = DateTimeOffset.MinValue;
+            _reveal = _themes.ReduceMotion ? 0 : _windowSwitch.ClosingReveal;
+        }
+        else if (_themes.ReduceMotion)
         {
             _reveal = !_overviewVisible && _suppressed ? 0 : target;
         }
@@ -731,7 +1091,7 @@ public sealed partial class TopBarWindow : Window
     /// вызваться курсором. В чужом приложении зона узкая — одно прикосновение к кромке,
     /// чтобы панель не всплывала над строкой вкладок браузера.
     /// </summary>
-    private bool IsCursorOverHotZone()
+    private bool IsCursorOverHotZone(bool edgeOnly = false)
     {
         if (_screenWidth <= 0 ||
             !OverlayWindow.TryGetCursorScreenPosition(out var x, out var y))
@@ -743,7 +1103,7 @@ public sealed partial class TopBarWindow : Window
         // выехала, зоной становится вся полоса — иначе клик по поиску не успевал бы
         // удержать панель открытой.
         var hidden = _foreignForeground || (_ownForeground && _hideInOwnProcess);
-        var zone = !hidden || _reveal >= 0.5 ? BarHeight : ForeignHotZone;
+        var zone = !edgeOnly && (!hidden || _reveal >= 0.5) ? BarHeight : ForeignHotZone;
         var zoneHeight = Math.Max(1, (int)Math.Round(zone * _scale));
         return x >= _screenLeft && x < _screenLeft + _screenWidth && y >= _screenTop && y < _screenTop + zoneHeight;
     }
@@ -817,19 +1177,20 @@ public sealed partial class TopBarWindow : Window
     /// плашка своя у каждого значка; когда строка свернулась в один значок, плашка
     /// показывает список всех устройств.
     /// </summary>
-    private bool HasExpandedPanel => OpenPanel() is not null ||
-        _networkPanel?.IsPresented == true || _bluetoothPanel?.IsPresented == true;
-
-    private void DismissToasts()
+    private DeviceToastWindow GetDeviceToast(string id)
     {
-        _volumeToast?.Dismiss();
-        _deviceToast?.Dismiss();
-        _languageToast?.Dismiss();
+        if (!_deviceToasts.TryGetValue(id, out var toast))
+        {
+            toast = new DeviceToastWindow(_themes);
+            _deviceToasts.Add(id, toast);
+        }
+
+        return toast;
     }
 
     private void UpdateDeviceHover()
     {
-        if (_closed || HasExpandedPanel ||
+        if (_closed ||
             _reveal <= 0.5 ||
             !ViewModel.HasDevices ||
             _monitorTarget.Target is not { } monitor ||
@@ -842,14 +1203,12 @@ public sealed partial class TopBarWindow : Window
         {
             if (IsCursorOverElement(CollapsedDevicesIcon, x, y))
             {
-                _volumeToast?.Dismiss();
-                _languageToast?.Dismiss();
-                _deviceToast ??= new DeviceToastWindow(_themes);
-                _deviceToast.ShowDevices(
+                var toast = GetDeviceToast(string.Empty);
+                toast.ShowDevices(
                     ViewModel.Devices,
                     monitor,
                     GetIconCenterX(CollapsedDevicesIcon),
-                    ToastTopDips());
+                    ToastTopDips(toast.PopupBounds));
             }
 
             return;
@@ -860,10 +1219,8 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
-        _volumeToast?.Dismiss();
-        _languageToast?.Dismiss();
-        _deviceToast ??= new DeviceToastWindow(_themes);
-        _deviceToast.ShowDevice(hit.Device, monitor, hit.CenterX, ToastTopDips());
+        var deviceToast = GetDeviceToast(hit.Device.Id);
+        deviceToast.ShowDevice(hit.Device, monitor, hit.CenterX, ToastTopDips(deviceToast.PopupBounds));
     }
 
     /// <summary>
@@ -896,7 +1253,7 @@ public sealed partial class TopBarWindow : Window
     /// </summary>
     private void UpdateVolumeHover()
     {
-        if (_closed || HasExpandedPanel || _reveal <= 0.5 || !IsCursorOverVolumeIcon())
+        if (_closed || _reveal <= 0.5 || !IsCursorOverVolumeIcon())
         {
             return;
         }
@@ -972,30 +1329,38 @@ public sealed partial class TopBarWindow : Window
         // XAML, а в получившемся зазоре остаётся только лёгкое размытие рабочего стола.
         var regionBleed = Math.Max(1, (int)Math.Round(2 * scale));
 
-        if (ViewModel.HasResults)
+        if (ResultsPanel.Visibility == Visibility.Visible)
         {
             AddRegion(ResultsPanel, panelRadius);
         }
 
-        if (ViewModel.QuickSettings.IsOpen)
+        if (QuickSettingsPanel.Visibility == Visibility.Visible)
         {
             AddRegion(QuickSettingsPanel, panelRadius);
         }
 
-        if (ViewModel.Calendar.IsOpen)
+        if (CalendarPanel.Visibility == Visibility.Visible)
         {
             AddRegion(CalendarPanel, panelRadius);
         }
 
-        OverlayWindow.ApplyBottomRoundedRegions(
-            _hwnd,
-            new PixelRect(
-                -regionBleed,
-                0,
-                clientWidth + (regionBleed * 2),
-                barHeight + regionBleed),
-            barRadius + regionBleed,
-            regions);
+        if (OverviewDesktopPanel.Visibility == Visibility.Visible)
+        {
+            AddRegion(OverviewDesktopPanel, panelRadius);
+        }
+
+        var bar = new PixelRect(-regionBleed, 0, clientWidth + regionBleed * 2, barHeight + regionBleed);
+        var radius = barRadius + regionBleed;
+        if (_appliedBarRegion != bar || _appliedBarRadius != radius || !_appliedPopupRegions.SequenceEqual(regions))
+        {
+            if (OverlayWindow.ApplyBottomRoundedRegions(_hwnd, bar, radius, regions))
+            {
+                _appliedBarRegion = bar;
+                _appliedBarRadius = radius;
+                _appliedPopupRegions.Clear();
+                _appliedPopupRegions.AddRange(regions);
+            }
+        }
 
         void AddRegion(FrameworkElement element, int radius)
         {
@@ -1008,9 +1373,17 @@ public sealed partial class TopBarWindow : Window
                 new Rect(0, 0, element.ActualWidth, element.ActualHeight));
 
             var left = (int)Math.Round(elementBounds.X * scale);
-            var top = (int)Math.Round(elementBounds.Y * scale);
+            var translation = (element.RenderTransform as TranslateTransform)?.Y ?? 0;
+            var top = (int)Math.Round((element == OverviewDesktopPanel ? OverviewDesktopPanel.Margin.Top : elementBounds.Y - translation) * scale);
             var width = (int)Math.Round(elementBounds.Width * scale);
             var height = (int)Math.Round(elementBounds.Height * scale);
+            if (element == OverviewDesktopPanel && _desktopPanelClosingAt != 0)
+            {
+                var progress = Math.Clamp((Environment.TickCount64 - _desktopPanelClosingAt) /
+                    TopBarPopupMotion.HideMilliseconds, 0, 1);
+                height = (int)Math.Round(height * (0.5 + Math.Cos(Math.PI * progress) / 2));
+                if (height <= 0) return;
+            }
 
             // Панель результатов примыкает к полосе верхней стороной: там скругление
             // срезается, чтобы стекло шло непрерывно от плашки в окно. У «Центра
@@ -1030,6 +1403,18 @@ public sealed partial class TopBarWindow : Window
                 height + (regionBleed * 2));
 
             regions.Add(new PixelRegion(inflated, radius + regionBleed));
+            if (element == OverviewDesktopPanel)
+            {
+                // Draw one continuous backdrop through the native region and round the shoulders.
+                var shoulder = Math.Min((int)Math.Round(8 * scale), inflated.Height);
+                var seam = Math.Max(inflated.Y, barHeight - 1);
+                for (var row = 0; row < shoulder && seam + row < inflated.Y + inflated.Height; row++)
+                {
+                    var side = shoulder - (int)Math.Sqrt(shoulder * shoulder - (shoulder - row) * (shoulder - row));
+                    regions.Add(new PixelRegion(new PixelRect(inflated.X - side, seam + row,
+                        inflated.Width + side * 2, 1), 0));
+                }
+            }
 
             if (attachedToBar)
             {
@@ -1221,19 +1606,17 @@ public sealed partial class TopBarWindow : Window
 
     private void ShowVolumeToast()
     {
-        if (_closed || HasExpandedPanel || _monitorTarget.Target is not { } monitor)
+        if (_closed || _monitorTarget.Target is not { } monitor)
         {
             return;
         }
 
-        _deviceToast?.Dismiss();
-        _languageToast?.Dismiss();
         _volumeToast ??= new VolumeToastWindow(_themes);
         _volumeToast.ShowVolume(
             (int)Math.Round(ViewModel.QuickSettings.VolumePercent),
             ViewModel.QuickSettings.IsMuted,
             monitor,
-            ToastTopDips());
+            ToastTopDips(_volumeToast.PopupBounds));
     }
 
     private void OnStatusPointerPressed(object sender, PointerRoutedEventArgs e)
@@ -1260,7 +1643,6 @@ public sealed partial class TopBarWindow : Window
         }
 
         EnableInput();
-        ViewModel.ClearSearch();
         ViewModel.ToggleQuickSettings();
         HoldRevealed();
     }
@@ -1302,7 +1684,6 @@ public sealed partial class TopBarWindow : Window
     private void OnClockClick(object sender, RoutedEventArgs e)
     {
         EnableInput();
-        ViewModel.ClearSearch();
         ViewModel.ToggleCalendar();
         HoldRevealed();
     }
@@ -1333,20 +1714,15 @@ public sealed partial class TopBarWindow : Window
 
     private void ShowNetworkPanel()
     {
-        DismissToasts();
-        ViewModel.ClearSearch();
-        ViewModel.CloseQuickSettings();
-        ViewModel.CloseCalendar();
         // Панели создаются один раз на сессию и прогреваются вне экрана: Acrylic
         // подключается до показа, поэтому прозрачность совпадает с верхней полосой
         // с первого кадра, а не после перерисовки.
-        _bluetoothPanel?.ClosePanel();
 
         var panel = EnsureNetworkPanel();
 
         _ = panel.ShowNearIconAsync(
             GetIconCenterX(NetworkIcon),
-            GetIconTop(NetworkIcon),
+            panel.IsPresented ? panel.AppWindow.Position.Y : NextPopupTop(),
             _screenLeft,
             _screenWidth,
             _scale);
@@ -1354,17 +1730,11 @@ public sealed partial class TopBarWindow : Window
 
     private void ShowBluetoothPanel()
     {
-        DismissToasts();
-        ViewModel.ClearSearch();
-        ViewModel.CloseQuickSettings();
-        ViewModel.CloseCalendar();
-        _networkPanel?.ClosePanel();
-
         var panel = EnsureBluetoothPanel();
 
         _ = panel.ShowNearIconAsync(
             GetIconCenterX(BluetoothIcon),
-            GetIconTop(BluetoothIcon),
+            panel.IsPresented ? panel.AppWindow.Position.Y : NextPopupTop(),
             _screenLeft,
             _screenWidth,
             _scale);
@@ -1431,64 +1801,154 @@ public sealed partial class TopBarWindow : Window
         // до первого показа, и появление начинается со стекла, а не с плотного кадра.
         _volumeToast ??= new VolumeToastWindow(_themes);
         _volumeToast.Prewarm(_scale);
-        _deviceToast ??= new DeviceToastWindow(_themes);
-        _deviceToast.Prewarm(_scale);
+        GetDeviceToast(string.Empty).Prewarm(_scale);
         _languageToast ??= new LanguageToastWindow(_themes);
         _languageToast.Prewarm(_scale);
     }
 
-    /// <summary>
-    /// Верх плашек громкости и раскладки в DIP от верхнего края монитора. Если открыта
-    /// панель верхней полосы (Wi-Fi, Bluetooth, «Центр управления», календарь, результаты
-    /// поиска), плашка встаёт под ней: иначе она оказывалась за окном панели. Иначе —
-    /// сразу под полосой.
-    /// </summary>
-    private double ToastTopDips()
+    private const double PopupGap = 8;
+    private double _nextPopupTopDips = BarHeight + PopupGap;
+
+    private int NextPopupTop()
     {
-        const double gap = 8;
-
-        var bottom = 0.0;
-
-        if (ViewModel.HasResults || ViewModel.QuickSettings.IsOpen || ViewModel.Calendar.IsOpen)
-        {
-            bottom = (AppWindow.Position.Y + AppWindow.Size.Height - _screenTop) / _scale;
-        }
-
-        bottom = Math.Max(bottom, PanelBottomDips(_networkPanel));
-        bottom = Math.Max(bottom, PanelBottomDips(_bluetoothPanel));
-
-        if (bottom > 0)
-        {
-            return bottom + gap;
-        }
-
-        // Полоса убрана за край экрана: плашка живёт ближе к кромке и не висит в воздухе.
-        return IsRevealed ? BarHeight + 6 : 8;
+        _ = LayoutPopupStack();
+        return _screenTop - _lastHidden + (int)Math.Round(_nextPopupTopDips * _scale);
     }
 
-    /// <summary>Нижняя кромка открытой панели Wi-Fi или Bluetooth в DIP от края монитора.</summary>
-    private double PanelBottomDips(NetworkPanelWindow? panel) =>
-        panel is { IsPresented: true }
-            ? (panel.AppWindow.Position.Y + panel.AppWindow.Size.Height - _screenTop) / _scale
-            : 0;
+    private double ToastTopDips(RectInt32? current) =>
+        current is { } bounds ? (bounds.Y - _screenTop) / _scale : _nextPopupTopDips - _lastHidden / _scale;
 
-    private double PanelBottomDips(BluetoothPanelWindow? panel) =>
-        panel is { IsPresented: true }
-            ? (panel.AppWindow.Position.Y + panel.AppWindow.Size.Height - _screenTop) / _scale
-            : 0;
+    private double LayoutPopupStack()
+    {
+        var active = _activePopups;
+        active.Clear();
+        if (_overviewVisible) active.Add(OverviewDesktopPanel);
+        if (ViewModel.HasResults) active.Add(ResultsPanel);
+        if (ViewModel.QuickSettings.IsOpen) active.Add(QuickSettingsPanel);
+        if (ViewModel.Calendar.IsOpen) active.Add(CalendarPanel);
+        if (_networkPanel is { IsPresented: true } network) active.Add(network);
+        if (_bluetoothPanel is { IsPresented: true } bluetooth) active.Add(bluetooth);
+        if (_volumeToast is { PopupBounds: not null } volume) active.Add(volume);
+        if (_languageToast is { PopupBounds: not null } language) active.Add(language);
+        foreach (var toast in _deviceToasts.Values)
+        {
+            if (toast.PopupBounds is not null) active.Add(toast);
+        }
+
+        for (var i = _popupOrder.Count - 1; i >= 0; i--)
+        {
+            var popup = _popupOrder[i];
+            if (active.Contains(popup))
+            {
+                continue;
+            }
+
+            if (popup is FrameworkElement inline && !_themes.ReduceMotion)
+            {
+                if (_closingInlinePanels.Add(inline))
+                {
+                    inline.IsHitTestVisible = false;
+                    TopBarPopupMotion.Hide(inline, false, () =>
+                    {
+                        _closingInlinePanels.Remove(inline);
+                        _popupOrder.Remove(inline);
+                        inline.Visibility = Visibility.Collapsed;
+                        if (inline == OverviewDesktopPanel)
+                        {
+                            _desktopPanelClosingAt = 0;
+                            SetSharedDesktopSurface(false);
+                        }
+                        QueueOverlayBoundsUpdate();
+                    });
+                }
+                continue;
+            }
+
+            if (popup is FrameworkElement hidden) hidden.Visibility = Visibility.Collapsed;
+            if (ReferenceEquals(popup, OverviewDesktopPanel)) SetSharedDesktopSurface(false);
+            _popupOrder.RemoveAt(i);
+        }
+
+        foreach (var popup in active)
+        {
+            if (!_popupOrder.Contains(popup))
+            {
+                _popupOrder.Add(popup);
+            }
+            else if (popup is not FrameworkElement panel || !_closingInlinePanels.Remove(panel))
+            {
+                continue;
+            }
+
+            if (popup is FrameworkElement inline)
+            {
+                _popupMeasurements.Remove(inline);
+                if (inline == OverviewDesktopPanel) SetSharedDesktopSurface(true);
+                inline.Visibility = Visibility.Visible;
+                inline.IsHitTestVisible = true;
+                TopBarPopupMotion.Show(inline, _themes.ReduceMotion);
+            }
+        }
+        if (_overviewVisible && _popupOrder.Count > 0 && !ReferenceEquals(_popupOrder[0], OverviewDesktopPanel))
+        {
+            _popupOrder.Remove(OverviewDesktopPanel);
+            _popupOrder.Insert(0, OverviewDesktopPanel);
+        }
+
+        double top = ReferenceEquals(_popupOrder.FirstOrDefault(), OverviewDesktopPanel) ? BarHeight - 4 : BarHeight + PopupGap;
+        double inlineBottom = BarHeight;
+        foreach (var popup in _popupOrder)
+        {
+            if (popup is FrameworkElement panel)
+            {
+                var margin = panel.Margin;
+                if (margin.Top != top)
+                {
+                    panel.Margin = new Thickness(margin.Left, top, margin.Right, margin.Bottom);
+                }
+
+                var width = panel == OverviewDesktopPanel
+                    ? Math.Clamp(_screenWidth / _scale - 24, 140, 980)
+                    : panel == ResultsPanel ? 440 : panel == CalendarPanel ? CalendarWidth : QuickSettingsWidth;
+                if (panel == OverviewDesktopPanel && panel.MaxWidth != width) panel.MaxWidth = width;
+                if (!_popupMeasurements.TryGetValue(panel, out var measurement) || measurement.Width != width)
+                {
+                    measurement = (width, Math.Max(0, MeasurePanelHeight(panel, width) - top));
+                    _popupMeasurements[panel] = measurement;
+                }
+                inlineBottom = top + measurement.ContentHeight;
+                top = inlineBottom + PopupGap;
+                continue;
+            }
+
+            var desiredY = _screenTop - _lastHidden + (int)Math.Round(top * _scale);
+            var height = popup switch
+            {
+                NetworkPanelWindow window => PlacePopup(window.AppWindow.Position.Y, window.AppWindow.Size.Height, window.ShiftBy, desiredY),
+                BluetoothPanelWindow window => PlacePopup(window.AppWindow.Position.Y, window.AppWindow.Size.Height, window.ShiftBy, desiredY),
+                VolumeToastWindow window when window.PopupBounds is { } bounds => PlacePopup(bounds.Y, bounds.Height, window.ShiftBy, desiredY),
+                LanguageToastWindow window when window.PopupBounds is { } bounds => PlacePopup(bounds.Y, bounds.Height, window.ShiftBy, desiredY),
+                DeviceToastWindow window when window.PopupBounds is { } bounds => PlacePopup(bounds.Y, bounds.Height, window.ShiftBy, desiredY),
+                _ => 0,
+            };
+            top += height / _scale + PopupGap;
+        }
+
+        _nextPopupTopDips = top;
+        return inlineBottom;
+    }
+
+    private static int PlacePopup(int currentY, int height, Action<int> shift, int desiredY)
+    {
+        if (currentY != desiredY) shift(desiredY - currentY);
+        return height;
+    }
 
     /// <summary>Центр индикатора по X в физических пикселях экрана.</summary>
     private int GetIconCenterX(FrameworkElement icon)
     {
         var position = icon.TransformToVisual(null).TransformPoint(new Point(icon.ActualWidth / 2, 0));
         return _screenLeft + (int)Math.Round(position.X * _scale);
-    }
-
-    /// <summary>Нижняя граница индикатора по Y в физических пикселях экрана.</summary>
-    private int GetIconTop(FrameworkElement icon)
-    {
-        var position = icon.TransformToVisual(null).TransformPoint(new Point(0, icon.ActualHeight));
-        return _screenTop + (int)Math.Round(position.Y * _scale);
     }
 
     private void OnOpenSoundSettings(object sender, RoutedEventArgs e) => ShellTargets.Open("ms-settings:sound");
@@ -1551,16 +2011,11 @@ public sealed partial class TopBarWindow : Window
     {
         if (e.PropertyName is nameof(TopBarViewModel.HasResults) or nameof(TopBarViewModel.HasQuery))
         {
-            _ = DispatcherQueue.TryEnqueue(RefreshGlassText);
-            if (ViewModel.HasResults || ViewModel.HasQuery)
+            if (ViewModel.HasQuery)
             {
                 HoldRevealed();
-                _ = DispatcherQueue.TryEnqueue(() => UpdateOverlayBounds());
             }
-            else
-            {
-                _ = DispatcherQueue.TryEnqueue(() => UpdateOverlayBounds());
-            }
+            QueueOverlayBoundsUpdate();
         }
     }
 
@@ -1573,9 +2028,6 @@ public sealed partial class TopBarWindow : Window
         {
             if (ViewModel.QuickSettings.IsOpen)
             {
-                DismissToasts();
-                _networkPanel?.ClosePanel();
-                _bluetoothPanel?.ClosePanel();
                 HoldRevealed();
             }
             else
@@ -1655,9 +2107,6 @@ public sealed partial class TopBarWindow : Window
         {
             if (ViewModel.Calendar.IsOpen)
             {
-                DismissToasts();
-                _networkPanel?.ClosePanel();
-                _bluetoothPanel?.ClosePanel();
                 HoldRevealed();
             }
             else
@@ -1736,6 +2185,13 @@ public sealed partial class TopBarWindow : Window
         }
 
         OverlayWindow.SetNonActivating(_hwnd, true);
+
+        if (OverlayWindow.TryGetForegroundWindow(out var active, out _) &&
+            (active == (_networkPanel is { IsPresented: true } network ? WinRT.Interop.WindowNative.GetWindowHandle(network) : 0) ||
+             active == (_bluetoothPanel is { IsPresented: true } bluetooth ? WinRT.Interop.WindowNative.GetWindowHandle(bluetooth) : 0)))
+        {
+            return;
+        }
 
         // Клик по рабочему столу или другому приложению — это «light dismiss»: поиск,
         // «Центр управления» и календарь закрываются вместе со своими панелями.
