@@ -33,14 +33,31 @@ internal static class VirtualDesktopEditor
 
     internal static bool TrySwitch(Guid id) => WithManager(manager =>
     {
+        var current = manager.GetCurrentDesktop();
+        try
+        {
+            if (current.GetId() == id)
+            {
+                return true;
+            }
+        }
+        finally
+        {
+            _ = Marshal.ReleaseComObject(current);
+        }
+
         var desktop = manager.FindDesktop(ref id);
+        var indicator = DesktopSwitchIndicator.Hide();
+        var switched = false;
         try
         {
             manager.SwitchDesktop(desktop);
+            switched = true;
             return true;
         }
         finally
         {
+            DesktopSwitchIndicator.Release(indicator, switched);
             _ = Marshal.ReleaseComObject(desktop);
         }
     }, false);

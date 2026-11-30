@@ -229,24 +229,19 @@ public sealed class QuickSettingsViewModel : INotifyPropertyChanged
 
         // Пока идёт перетаскивание, ползунок уже показывает это значение: перезаписывать
         // его тем же числом не нужно, иначе курсор «дёргался» бы.
-        if (Math.Abs(percent - _volumePercent) > 0.5)
+        var volumeChanged = Math.Abs(percent - _volumePercent) > 0.5;
+        if (volumeChanged)
         {
             _volumePercent = percent;
             OnPropertyChanged(nameof(VolumePercent));
             OnPropertyChanged(nameof(VolumeLabel));
             OnPropertyChanged(nameof(VolumeCountText));
 
-            // Первое чтение — это исходное состояние, а не изменение: индикатор
-            // не должен всплывать при запуске оболочки.
-            if (_volumeInitialized && _trackVolumeAlways && !_isOpen)
-            {
-                VolumeChangedExternally?.Invoke(this, EventArgs.Empty);
-            }
         }
 
         var wasMuted = _isMuted;
         IsMuted = muted;
-        if (_volumeInitialized && _trackVolumeAlways && !_isOpen && wasMuted != muted)
+        if (_volumeInitialized && _trackVolumeAlways && !_isOpen && (volumeChanged || wasMuted != muted))
         {
             VolumeChangedExternally?.Invoke(this, EventArgs.Empty);
         }

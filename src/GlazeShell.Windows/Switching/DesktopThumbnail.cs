@@ -8,6 +8,7 @@ public sealed class DesktopThumbnail : IDisposable
 {
     private nint _handle;
     private Size _sourceSize;
+    private (PixelRect Full, PixelRect Visible, byte Opacity)? _lastUpdate;
 
     private DesktopThumbnail(nint handle) => _handle = handle;
 
@@ -66,6 +67,12 @@ public sealed class DesktopThumbnail : IDisposable
             return false;
         }
 
+        var next = (full, visible, opacity);
+        if (_lastUpdate == next || (opacity == 0 && _lastUpdate is { Opacity: 0 }))
+        {
+            return true;
+        }
+
         var left = (visible.X - full.X) * (double)_sourceSize.Width / full.Width;
         var top = (visible.Y - full.Y) * (double)_sourceSize.Height / full.Height;
         var right = (visible.X + visible.Width - full.X) * (double)_sourceSize.Width / full.Width;
@@ -79,7 +86,13 @@ public sealed class DesktopThumbnail : IDisposable
             Opacity = opacity,
         };
 
-        return DwmUpdateThumbnailProperties(_handle, in properties) >= 0;
+        if (DwmUpdateThumbnailProperties(_handle, in properties) < 0)
+        {
+            return false;
+        }
+
+        _lastUpdate = next;
+        return true;
     }
 
     public void Dispose()

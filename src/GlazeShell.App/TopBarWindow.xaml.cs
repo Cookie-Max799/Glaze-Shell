@@ -360,6 +360,8 @@ public sealed partial class TopBarWindow : Window
     private PixelRect? _appliedBarRegion;
     private int _appliedBarRadius;
     private readonly HashSet<FrameworkElement> _closingInlinePanels = [];
+    private PointInt32? _lastStatusHoverPoint;
+    private long _nextStatusHoverRefresh;
 
     internal void BeginPanelSwitch() => _windowSwitch.Begin();
 
@@ -856,6 +858,9 @@ public sealed partial class TopBarWindow : Window
     private int _lastHidden;
 
     /// <summary>Запускает таймер слежения за курсором.</summary>
+    private static readonly TimeSpan InteractiveRevealInterval = TimeSpan.FromMilliseconds(16);
+    private static readonly TimeSpan IdleRevealInterval = TimeSpan.FromMilliseconds(50);
+
     private void StartRevealWatch()
     {
         if (_revealWatch.IsEnabled)
@@ -863,7 +868,7 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
-        _revealWatch.Interval = TimeSpan.FromMilliseconds(16);
+        _revealWatch.Interval = IdleRevealInterval;
         _revealWatch.Tick -= OnRevealWatchTick;
         _revealWatch.Tick += OnRevealWatchTick;
         _revealWatch.Start();
@@ -899,6 +904,7 @@ public sealed partial class TopBarWindow : Window
         }
 
         UpdateForegroundState();
+        var overHotZone = IsCursorOverHotZone();
 
         // Окно в режиме без активации не получает нажатий в элементы, поэтому клик
         // по строке поиска распознаётся по глобальному состоянию кнопки мыши.
@@ -911,13 +917,12 @@ public sealed partial class TopBarWindow : Window
         {
             UpdateOverviewDesktopInput();
         }
-        else if (!_windowSwitch.Pending && !_windowSwitch.Closing)
+        else if (overHotZone && !_windowSwitch.Pending && !_windowSwitch.Closing)
         {
-            UpdateVolumeHover();
-            UpdateDeviceHover();
+            UpdateStatusHover();
         }
 
-        if (Math.Round(LayoutPopupStack() * _scale) != _windowHeightPx)
+        if (HasPopupLayoutWork() && Math.Round(LayoutPopupStack() * _scale) != _windowHeightPx)
         {
             QueueOverlayBoundsUpdate();
         }
@@ -928,10 +933,9 @@ public sealed partial class TopBarWindow : Window
 
         if (_windowSwitch.Pending)
         {
+            SetRevealWatchInterval(interactive: false);
             return;
         }
-
-        var overHotZone = IsCursorOverHotZone();
         var closing = _windowSwitch.ShouldStayHidden(_windowSwitch.Closing && IsCursorOverHotZone(edgeOnly: true));
         if (!_overviewVisible && !closing && OverviewDesktops.Visibility == Visibility.Collapsed)
         {
@@ -992,6 +996,9 @@ public sealed partial class TopBarWindow : Window
             _lastAppliedReveal = _reveal;
             ApplyPlacement();
         }
+
+        SetRevealWatchInterval(_overviewVisible || _desktopPanelClosingAt != 0 || overHotZone ||
+            Math.Abs(_reveal - (closing || _suppressed && !_overviewVisible ? 0 : target)) > 0.001);
 
         // Полностью убранная полоса не должна удерживать клавиатуру: иначе после ухода
         // в чужое приложение фокус оставался бы у скрытого окна. Открытый popover — другое
@@ -1139,10 +1146,27 @@ public sealed partial class TopBarWindow : Window
     /// уровня: окно неактивирующее и события указателя в элементы не приходят, поэтому
     /// область значка проверяется раз в кадр по экранным координатам курсора.
     /// </summary>
-    private bool IsCursorOverVolumeIcon()
+    private void UpdateStatusHover()
     {
-        return OverlayWindow.TryGetCursorPosition(_hwnd, out var x, out var y) &&
-            IsCursorOverElement(VolumeIndicator, x, y);
+        if (_reveal <= 0.5 || !OverlayWindow.TryGetCursorPosition(_hwnd, out var x, out var y))
+        {
+            return;
+        }
+
+        var point = new PointInt32(x, y);
+        var now = Environment.TickCount64;
+        if (_lastStatusHoverPoint == point && now < _nextStatusHoverRefresh)
+        {
+            return;
+        }
+
+        _lastStatusHoverPoint = point;
+        _nextStatusHoverRefresh = now + 125;
+        if (IsCursorOverElement(VolumeIndicator, x, y))
+        {
+            ShowVolumeToast();
+        }
+        UpdateDeviceHover(x, y);
     }
 
     /// <summary>
@@ -1188,13 +1212,9 @@ public sealed partial class TopBarWindow : Window
         return toast;
     }
 
-    private void UpdateDeviceHover()
+    private void UpdateDeviceHover(int x, int y)
     {
-        if (_closed ||
-            _reveal <= 0.5 ||
-            !ViewModel.HasDevices ||
-            _monitorTarget.Target is not { } monitor ||
-            !OverlayWindow.TryGetCursorPosition(_hwnd, out var x, out var y))
+        if (!ViewModel.HasDevices || _monitorTarget.Target is not { } monitor)
         {
             return;
         }
@@ -1246,20 +1266,6 @@ public sealed partial class TopBarWindow : Window
         return null;
     }
 
-    /// <summary>
-    /// Наведение на значок громкости показывает уровень. Пока курсор остаётся на значке,
-    /// удержание продлевается каждый кадр — плашка не угасает под ним и исчезает через
-    /// обычную паузу после ухода.
-    /// </summary>
-    private void UpdateVolumeHover()
-    {
-        if (_closed || _reveal <= 0.5 || !IsCursorOverVolumeIcon())
-        {
-            return;
-        }
-
-        ShowVolumeToast();
-    }
 
     /// <summary>
     /// Поиск или открытый popover удерживают панель раскрытой. Пока у окна есть ввод,
@@ -1818,6 +1824,35 @@ public sealed partial class TopBarWindow : Window
     private double ToastTopDips(RectInt32? current) =>
         current is { } bounds ? (bounds.Y - _screenTop) / _scale : _nextPopupTopDips - _lastHidden / _scale;
 
+    private void SetRevealWatchInterval(bool interactive)
+    {
+        var interval = interactive ? InteractiveRevealInterval : IdleRevealInterval;
+        if (_revealWatch.Interval != interval)
+        {
+            _revealWatch.Interval = interval;
+        }
+    }
+
+    private bool HasPopupLayoutWork()
+    {
+        if (_popupOrder.Count != 0 || _overviewVisible || ViewModel.HasResults ||
+            ViewModel.QuickSettings.IsOpen || ViewModel.Calendar.IsOpen ||
+            _networkPanel?.IsPresented == true || _bluetoothPanel?.IsPresented == true ||
+            _volumeToast?.PopupBounds is not null || _languageToast?.PopupBounds is not null)
+        {
+            return true;
+        }
+
+        foreach (var toast in _deviceToasts.Values)
+        {
+            if (toast.PopupBounds is not null)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private double LayoutPopupStack()
     {
         var active = _activePopups;
@@ -2009,6 +2044,18 @@ public sealed partial class TopBarWindow : Window
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(TopBarViewModel.Devices))
+        {
+            var active = ViewModel.Devices.Select(device => device.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var id in _deviceToasts.Keys.Where(id => id.Length != 0 && !active.Contains(id)).ToArray())
+            {
+                var toast = _deviceToasts[id];
+                _deviceToasts.Remove(id);
+                toast.Close();
+            }
+            QueueOverlayBoundsUpdate();
+        }
+
         if (e.PropertyName is nameof(TopBarViewModel.HasResults) or nameof(TopBarViewModel.HasQuery))
         {
             if (ViewModel.HasQuery)

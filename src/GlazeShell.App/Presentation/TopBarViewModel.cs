@@ -142,6 +142,8 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
     /// <summary>Все подключённые устройства с зарядом, отсортированные по имени.</summary>
     public IReadOnlyList<DeviceRowViewModel> Devices { get; private set; } =
         Array.Empty<DeviceRowViewModel>();
+    private IReadOnlyList<WirelessDeviceInfo> _lastDevices = [];
+    private bool _disposed;
 
     /// <summary>
     /// Значки устройств, которые помещаются в строку верхней панели: первые
@@ -218,10 +220,17 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             var devices = await Task.Run(DeviceBatteryProvider.GetDevices);
+            if (_disposed || _lastDevices.SequenceEqual(devices))
+            {
+                return;
+            }
+
+            _lastDevices = devices;
             Devices = devices
                 .Select(device => new DeviceRowViewModel(device))
                 .ToList();
             RebuildDeviceRows();
+            OnPropertyChanged(nameof(Devices));
         }
         catch
         {
@@ -275,11 +284,7 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
 
         _timer = _dispatcher.CreateTimer();
         _timer.Interval = RefreshInterval;
-        _timer.Tick += (_, _) =>
-        {
-            RefreshClockAndStatus();
-            QuickSettings.RefreshVolume();
-        };
+        _timer.Tick += (_, _) => RefreshClockAndStatus();
 
         _timer.Start();
 
@@ -767,7 +772,8 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
                     _ = _dispatcher.TryEnqueue(() =>
                     {
                         _pendingResultIcons.Remove(request);
-                        if (ShowAppIcons && request.Size == GetResultIconSize() && pixels is not null && IconBitmap.Create(pixels) is { } source)
+                        if (!_disposed && ShowAppIcons && request.Size == GetResultIconSize() &&
+                            pixels is not null && IconBitmap.Create(pixels) is { } source)
                         {
                             _resultIconCache[request.Path] = source;
                             foreach (var result in Results.Where(result => string.Equals(result.IconPath, request.Path, StringComparison.OrdinalIgnoreCase)))
@@ -821,6 +827,7 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         _searchGeneration++;
         _timer.Stop();
         _volumeTimer.Stop();

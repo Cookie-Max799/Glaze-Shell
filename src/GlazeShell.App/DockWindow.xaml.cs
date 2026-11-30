@@ -92,7 +92,11 @@ public sealed partial class DockWindow : Window
     // Магнификация не может опираться только на PointerMoved: окно показано без активации
     // (WS_EX_NOACTIVATE), и WinUI не всегда доставляет ему события ввода. Поэтому позиция
     // курсора читается глобально таймером и переводится в координаты ленты плиток.
-    private readonly DispatcherTimer _cursorWatch = new() { Interval = TimeSpan.FromMilliseconds(33) };
+    private static readonly TimeSpan IdleCursorInterval = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan ActiveCursorInterval = TimeSpan.FromMilliseconds(33);
+    private readonly DispatcherTimer _cursorWatch = new() { Interval = IdleCursorInterval };
+    private int? _lastCursorX;
+    private double _deviceScale = 1;
 
     private nint _hwnd;
     private double _windowLeft;
@@ -198,6 +202,7 @@ public sealed partial class DockWindow : Window
         ViewModel = new DockViewModel(applications, launcher, windows, settings, events, DispatcherQueue);
 
         InitializeComponent();
+        DockScroll.ViewChanged += (_, _) => _lastCursorX = null;
         AppWindow.IsShownInSwitchers = false;
         Title = "Glaze Shell — Dock";
 
@@ -400,6 +405,8 @@ public sealed partial class DockWindow : Window
         var target = _monitorTarget.Target;
         var scale = target?.ScaleFactor ?? OverlayWindow.GetScaleFactor(_hwnd);
 
+        _deviceScale = scale > 0 ? scale : 1;
+        _lastCursorX = null;
         var screen = DisplayArea.Primary.OuterBounds;
         var screenWidth = target?.Bounds.Width ?? screen.Width;
         var screenHeight = target?.Bounds.Height ?? screen.Height;
@@ -997,40 +1004,37 @@ public sealed partial class DockWindow : Window
         UpdateForegroundState();
         UpdateReveal();
 
-        if (!OverlayWindow.TryGetCursorPosition(_hwnd, out var clientX, out var clientY))
-        {
-            return;
-        }
+        var inside = OverlayWindow.TryGetCursorScreenPosition(out var screenX, out var screenY) &&
+            screenX >= _appliedPlacement.X && screenX < _appliedPlacement.X + _appliedPlacement.Width &&
+            screenY >= _appliedPlacement.Y && screenY < _appliedPlacement.Y + _appliedPlacement.Height;
 
-        if (!OverlayWindow.TryGetClientSize(_hwnd, out var clientWidth, out var clientHeight))
+        var interval = inside || _revealWatchRunning ? ActiveCursorInterval : IdleCursorInterval;
+        if (_cursorWatch.Interval != interval)
         {
-            return;
+            _cursorWatch.Interval = interval;
         }
-
-        var inside = clientX >= 0 && clientY >= 0 && clientX < clientWidth && clientY < clientHeight;
 
         if (!inside)
         {
             if (_cursorInside)
             {
                 _cursorInside = false;
+                _lastCursorX = null;
                 ResetTiles();
             }
-
             return;
         }
 
         _cursorInside = true;
+        var clientX = screenX - _appliedPlacement.X;
+        if (clientX == _lastCursorX && !_centersDirty)
+        {
+            return;
+        }
 
-        var scale = OverlayWindow.GetScaleFactor(_hwnd);
-        var dipScale = scale <= 0 ? 1.0 : scale;
-
-        // Координаты курсора приходят в физических пикселях окна, а центры плиток хранятся
-        // в координатах ItemsControl: без пересчёта магнификация считалась бы со сдвигом
-        // на боковой отступ панели и увеличивала бы не ту плитку.
-        var rootX = clientX / dipScale;
+        _lastCursorX = clientX;
         var tilesOrigin = Tiles.TransformToVisual(Root).TransformPoint(new Point(0, 0));
-        ApplyMagnification(rootX - tilesOrigin.X);
+        ApplyMagnification(clientX / _deviceScale - tilesOrigin.X);
     }
 
     /// <summary>

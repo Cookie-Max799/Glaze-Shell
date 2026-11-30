@@ -24,6 +24,7 @@ namespace GlazeShell.App.Presentation;
 public sealed class GlanceSearchCatalog
 {
     private const int MaxWindowCount = 60;
+    private const int WindowSnapshotMilliseconds = 300;
 
     private readonly IApplicationManager _applications;
     private readonly IWindowManager _windows;
@@ -31,6 +32,9 @@ public sealed class GlanceSearchCatalog
 
     private Task? _loadTask;
     private volatile IReadOnlyList<GlanceResult>? _applicationResults;
+    private readonly Lock _windowSnapshotGate = new();
+    private IReadOnlyList<GlanceResult> _windowSnapshot = [];
+    private long _windowSnapshotExpires;
 
     public GlanceSearchCatalog(IApplicationManager applications, IWindowManager windows)
     {
@@ -44,16 +48,17 @@ public sealed class GlanceSearchCatalog
     /// <summary>Сканирует приложения один раз (повторные вызовы ждут тот же проход).</summary>
     public Task EnsureApplicationsAsync()
     {
-        _loadTask ??= LoadApplicationsAsync();
+        if (_loadTask is null || _loadTask.IsFaulted || _loadTask.IsCanceled)
+        {
+            _loadTask = LoadApplicationsAsync();
+        }
         return _loadTask;
     }
 
-    /// <summary>Сбрасывает кэш приложений и сканирует заново.</summary>
+    /// <summary>Обновляет каталог, сохраняя предыдущий снимок до завершения.</summary>
     public Task RefreshApplicationsAsync()
     {
-        _applicationResults = null;
-        _loadTask = LoadApplicationsAsync();
-        return _loadTask;
+        return _loadTask is { IsCompleted: false } pending ? pending : _loadTask = LoadApplicationsAsync();
     }
 
     /// <summary>Собирает полный список кандидатов для ранжирования.</summary>
@@ -66,11 +71,25 @@ public sealed class GlanceSearchCatalog
             candidates.AddRange(applications);
         }
 
-        candidates.AddRange(BuildWindowResults());
+        candidates.AddRange(GetWindowSnapshot());
         candidates.AddRange(Settings);
         candidates.AddRange(Commands);
 
         return candidates;
+    }
+
+    private IReadOnlyList<GlanceResult> GetWindowSnapshot()
+    {
+        lock (_windowSnapshotGate)
+        {
+            if (Environment.TickCount64 >= _windowSnapshotExpires)
+            {
+                _windowSnapshot = BuildWindowResults();
+                _windowSnapshotExpires = Environment.TickCount64 + WindowSnapshotMilliseconds;
+            }
+
+            return _windowSnapshot;
+        }
     }
 
     private async Task LoadApplicationsAsync()

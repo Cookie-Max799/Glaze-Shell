@@ -57,6 +57,7 @@ internal sealed class AppSwitcherWindow : Window
     private readonly Dictionary<string, BitmapImage> _desktopWallpapers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Task<IconPixels?>> _desktopIconRequests = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<PreviewTile> _tiles = [];
+    private readonly List<PixelRect> _thumbnailFragments = new(8);
     private readonly DispatcherQueueTimer _pointerTimer;
     private readonly nint _hwnd;
     private IReadOnlyList<SwitchableWindow> _windows = [];
@@ -1496,12 +1497,15 @@ internal sealed class AppSwitcherWindow : Window
         var bounds = tile.Bounds;
         var full = thumbnail.GetFittedBounds(new PixelRect(Pixels(bounds.X + 6),
             Pixels(CardTop + bounds.Y + 6), Pixels(bounds.Width - 12), Pixels(bounds.Height - TitleHeight - 8)));
-        var fragments = new List<PixelRect> { full };
+        var fragments = _thumbnailFragments;
+        fragments.Clear();
+        fragments.Add(full);
 
         // DWM thumbnails are drawn above XAML. Cut out the entire higher card so its
         // title and fallback content stay visible as well as its live preview.
         foreach (var higher in _tiles)
         {
+            if (fragments.Count == 0) break;
             if (higher.ZIndex < tile.ZIndex || (higher.ZIndex == tile.ZIndex && higher.Index <= tile.Index))
             {
                 continue;
