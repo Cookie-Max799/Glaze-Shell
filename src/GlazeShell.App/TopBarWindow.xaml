@@ -416,6 +416,7 @@
                                 Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
                                 Glyph="{x:Bind ViewModel.BatteryGlyph, Mode=OneWay}" />
                             <TextBlock
+                                Width="32"
                                 VerticalAlignment="Center"
                                 FontSize="11"
                                 Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
@@ -424,26 +425,29 @@
 
                         <TextBlock
                             x:Name="CpuBlock"
-                            MinWidth="34"
+                            Width="50"
                             VerticalAlignment="Center"
                             AutomationProperties.Name="{x:Bind ViewModel.CpuText, Mode=OneWay}"
                             FontSize="11"
                             Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
                             Text="{x:Bind ViewModel.CpuText, Mode=OneWay}"
-                            TextAlignment="Left"
+                            TextAlignment="Right"
+                            Typography.NumeralAlignment="Tabular"
                             ToolTipService.ToolTip="Загрузка процессора" />
 
-                        <TextBlock
-                            x:Name="GpuBlock"
-                            MinWidth="34"
-                            VerticalAlignment="Center"
-                            AutomationProperties.Name="{x:Bind ViewModel.GpuText, Mode=OneWay}"
-                            FontSize="11"
-                            Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
-                            Text="{x:Bind ViewModel.GpuText, Mode=OneWay}"
-                            TextAlignment="Left"
-                            ToolTipService.ToolTip="Загрузка графического процессора"
-                            Visibility="{x:Bind ViewModel.HasGpu, Mode=OneWay}" />
+                        <Grid Width="50">
+                            <TextBlock
+                                x:Name="GpuBlock"
+                                VerticalAlignment="Center"
+                                AutomationProperties.Name="{x:Bind ViewModel.GpuText, Mode=OneWay}"
+                                FontSize="11"
+                                Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
+                                Text="{x:Bind ViewModel.GpuText, Mode=OneWay}"
+                                TextAlignment="Right"
+                                ToolTipService.ToolTip="Загрузка графического процессора"
+                                Typography.NumeralAlignment="Tabular"
+                                Visibility="{x:Bind ViewModel.HasGpu, Mode=OneWay}" />
+                        </Grid>
                     </StackPanel>
                 </Border>
 
