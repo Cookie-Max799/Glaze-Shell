@@ -183,7 +183,7 @@ public sealed class SettingsCatalogTests
             byTitle,
             "Search must match the page title case-insensitively.");
         Assert.IsTrue(
-            byKeyword.Any(definition => definition.Id == "dockReplacesTaskbar"),
+            byKeyword.Any(definition => definition.Id == "dockEnabled"),
             "Search must match English keywords such as 'taskbar'.");
     }
 

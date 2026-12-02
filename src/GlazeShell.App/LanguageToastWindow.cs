@@ -146,7 +146,7 @@ internal sealed class LanguageToastWindow : Window
 
     public void ShowDesktop(Guid id, string name, MonitorInfo monitor, double topOffsetDips)
     {
-        VirtualDesktopStrip.PlaceOverviewOnDesktop(_hwnd, id);
+        _ = VirtualDesktopStrip.PlaceWindowOnDesktop(_hwnd, id);
         ShowStatus(string.Empty, name, monitor, topOffsetDips, centered: true);
     }
 

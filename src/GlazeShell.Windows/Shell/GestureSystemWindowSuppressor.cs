@@ -3,22 +3,10 @@ using GlazeShell.Windows.Win32;
 
 namespace GlazeShell.Windows.Shell;
 
-/// <summary>
-/// Упреждающее подавление системных окон, открываемых жестом тачпада (поиск,
-/// меню «Пуск», Widgets): окно скрывается в момент показа, до первой отрисовки,
-/// поэтому на экране не остаётся вспышки.
-/// </summary>
-/// <remarks>
-/// Реактивная схема (закрытие по смене переднего плана) видит окно уже после
-/// показа — кадр успевает отрисоваться. Хук <c>EVENT_OBJECT_SHOW</c> доставляется
-/// синхронно в момент показа окна, и <c>ShowWindowAsync(SW_HIDE)</c> из колбэка
-/// убирает окно до того, как оно станет видимым. Хук держится на выделенном
-/// потоке с циклом сообщений (требование WinEvent) и живёт, пока оболочка
-/// заменяет панель задач.
-/// </remarks>
 public sealed class GestureSystemWindowSuppressor : IDisposable
 {
     private const uint ObjectIdWindow = 0;
+    private const long ChildWindowStyle = 0x40000000;
 
     private readonly FileLogger _logger;
     private readonly WinEventProc _callback;
@@ -28,7 +16,10 @@ public sealed class GestureSystemWindowSuppressor : IDisposable
     private Thread? _thread;
     private volatile uint _threadId;
     private int _started;
-    private bool _enabled;
+    private volatile bool _enabled;
+    private volatile bool _replaceWidgets;
+
+    public event Action<nint, uint>? SystemWindowShown;
 
     public GestureSystemWindowSuppressor(FileLogger logger)
     {
@@ -62,10 +53,15 @@ public sealed class GestureSystemWindowSuppressor : IDisposable
     }
 
     /// <summary>Включает или выключает скрытие окон без пересоздания хука.</summary>
-    public void SetEnabled(bool enabled) => _enabled = enabled;
+    public void SetEnabled(bool enabled, bool replaceWidgets)
+    {
+        _replaceWidgets = replaceWidgets;
+        _enabled = enabled;
+    }
 
     public void Dispose()
     {
+        _enabled = false;
         if (Interlocked.Exchange(ref _started, 0) == 0)
         {
             return;
@@ -86,10 +82,10 @@ public sealed class GestureSystemWindowSuppressor : IDisposable
         {
             _threadId = Kernel32.GetCurrentThreadId();
 
-            // Показ и создание: оба события нужны, потому что часть системных окон
-            // создаётся заранее скрытыми и вспыхивает именно в EVENT_OBJECT_SHOW.
             var flags = User32.WineventOutOfContext | User32.WineventSkipOwnProcess;
-            InstallHook(User32.EventObjectCreate, User32.EventObjectShow, flags);
+            InstallHook(User32.EventObjectShow, User32.EventObjectShow, flags);
+            InstallHook(User32.EventObjectUncloaked, User32.EventObjectUncloaked, flags);
+            InstallHook(User32.EventSystemForeground, User32.EventSystemForeground, flags);
 
             ready.Set();
 
@@ -139,7 +135,10 @@ public sealed class GestureSystemWindowSuppressor : IDisposable
     {
         try
         {
-            HideSystemWindow(hwnd, objectId);
+            if (objectId == ObjectIdWindow && childId == 0)
+            {
+                HideSystemWindow(hwnd, winEvent);
+            }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -149,28 +148,23 @@ public sealed class GestureSystemWindowSuppressor : IDisposable
         }
     }
 
-    private void HideSystemWindow(nint hwnd, uint objectId)
+    private void HideSystemWindow(nint hwnd, uint winEvent)
     {
-        if (!_enabled || hwnd == 0 || objectId != ObjectIdWindow)
+        if (!_enabled || !User32.IsWindowVisible(hwnd) ||
+            (User32.GetWindowLongPtr(hwnd, User32.GwlStyle).ToInt64() & ChildWindowStyle) != 0 ||
+            User32.GetWindowThreadProcessId(hwnd, out var processId) == 0 ||
+            !ShellForeground.IsGestureSystemUi(processId, _replaceWidgets))
         {
             return;
         }
 
-        if (User32.GetWindowThreadProcessId(hwnd, out var processId) == 0)
+        if (winEvent == User32.EventObjectShow &&
+            Dwmapi.DwmGetWindowAttribute(hwnd, Dwmapi.DwmwaCloaked, out var cloak, sizeof(int)) >= 0 && cloak != 0)
         {
             return;
         }
 
-        if (!ShellForeground.IsGestureSystemUi(processId))
-        {
-            return;
-        }
-
-        // Скрытие прямо из колбэка: событие приходит до того, как окно успевает
-        // отрисоваться, поэтому окно не появляется на экране ни на один кадр.
         _ = User32.ShowWindowAsync(hwnd, User32.SwHide);
-        _ = User32.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
-            User32.SwpHideWindow | User32.SwpNoActivate | User32.SwpNoMove |
-            User32.SwpNoSize | User32.SwpNoZOrder | User32.SwpAsyncWindowPos);
+        SystemWindowShown?.Invoke(hwnd, processId);
     }
 }

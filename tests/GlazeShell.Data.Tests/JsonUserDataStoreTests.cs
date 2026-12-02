@@ -1,6 +1,7 @@
 using GlazeShell.Core.Switching;
 using System.Text.Json.Nodes;
 using GlazeShell.Core.Configuration;
+using GlazeShell.Core.Display;
 using GlazeShell.Core.Models;
 using GlazeShell.Core.Persistence;
 using GlazeShell.Data.Persistence;
@@ -11,6 +12,34 @@ namespace GlazeShell.Data.Tests;
 [TestClass]
 public sealed class JsonUserDataStoreTests
 {
+    [TestMethod]
+    public void DesktopGridPersistsPreferencesAndPositions()
+    {
+        using var data = new TempUserData();
+        var store = data.CreateStore();
+        var position = new DesktopGridPlacement("file:report.txt", 117.5, 236);
+        Assert.IsTrue(store.LoadDesktopGrid().AutoArrange);
+        store.SaveDesktopGrid(new DesktopGridPreferences
+        {
+            AutoArrange = false,
+            Snap = false,
+            ShowIcons = false,
+            IconSize = 68,
+            Spacing = 16,
+            Sort = DesktopGridSort.Modified,
+            Placements = [position, position with { X = 10 }, new("invalid", double.NaN, 0)],
+        });
+
+        var restored = data.CreateStore().LoadDesktopGrid();
+        Assert.IsFalse(restored.AutoArrange);
+        Assert.IsFalse(restored.Snap);
+        Assert.IsFalse(restored.ShowIcons);
+        Assert.AreEqual(68, restored.IconSize);
+        Assert.AreEqual(16, restored.Spacing);
+        Assert.AreEqual(DesktopGridSort.Modified, restored.Sort);
+        CollectionAssert.AreEqual(new[] { position }, restored.Placements);
+    }
+
     [TestMethod]
     public void OverviewPlacementsSurviveNewStoreAndCanBeReset()
     {
@@ -65,7 +94,8 @@ public sealed class JsonUserDataStoreTests
         using var data = new TempUserData();
         var store = data.CreateStore();
         var expected = GlazeShell.Core.Settings.UserSettingsEditor.With(
-            TempUserData.CreateSettings(), dockSizePercent: 145, dockMaxWidthPercent: 90);
+            TempUserData.CreateSettings(), dockSizePercent: 145, dockMaxWidthPercent: 90,
+            startMenuPosition: new StartMenuPosition(@"\\.\DISPLAY2", 0.25, 0.75));
 
         store.SaveSettings(expected);
 
@@ -73,6 +103,22 @@ public sealed class JsonUserDataStoreTests
 
         Assert.AreEqual(PersistenceStatus.Loaded, loaded.Status);
         Assert.AreEqual(expected, loaded.Value);
+    }
+
+    [TestMethod]
+    public void ResetStartMenuPositionPersistsWithoutChangingOtherSettings()
+    {
+        using var data = new TempUserData();
+        var source = TempUserData.CreateSettings();
+        var positioned = GlazeShell.Core.Settings.UserSettingsEditor.With(source,
+            startMenuPosition: new StartMenuPosition(@"\\.\DISPLAY2", 0.25, 0.75));
+        var store = data.CreateStore();
+        store.SaveSettings(positioned);
+        var reset = GlazeShell.Core.Settings.UserSettingsEditor.With(store.LoadSettings().Value,
+            clearStartMenuPosition: true);
+        store.SaveSettings(reset);
+
+        Assert.AreEqual(source, data.CreateStore().LoadSettings().Value);
     }
 
     [TestMethod]

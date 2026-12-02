@@ -99,8 +99,6 @@ public sealed partial class MainWindow : Window
 
     public event EventHandler? RestoreGlazeRequested;
 
-    public void SetGlazeRestoreAvailable(bool available) => RestoreGlazeButton.IsEnabled = available;
-
     private AppWindow? _appWindow;
     private bool _allowClose;
     private bool _closingWithAnimation;

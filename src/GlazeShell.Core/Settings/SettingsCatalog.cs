@@ -247,17 +247,6 @@ public static class SettingsCatalog
             Unit: "%",
             IsEnabledBy: "dockEnabled"),
 
-        new(
-            "dockReplacesTaskbar",
-            DockPageId,
-            "Заменять панель задач",
-            "Системная панель задач скрывается, пока работает dock.",
-            ["панель задач", "taskbar", "замена", "скрыть"],
-            SettingKind.Toggle,
-            settings => settings.DockReplacesTaskbar,
-            (settings, value) => UserSettingsEditor.With(settings, dockReplacesTaskbar: AsBool(value)),
-            []),
-
         // Верхняя панель.
         new(
             "topBarEnabled",

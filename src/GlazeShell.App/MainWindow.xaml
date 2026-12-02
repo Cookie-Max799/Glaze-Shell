@@ -98,24 +98,23 @@
 
                     <Button
                         Style="{StaticResource GlazeToolbarButtonStyle}"
-                        AutomationProperties.Name="Восстановить интерфейс"
+                        AutomationProperties.Name="Переключиться на интерфейс Windows"
                         Click="OnRecoveryClick"
-                        ToolTipService.ToolTip="Восстановить интерфейс Windows (I2)">
+                        ToolTipService.ToolTip="Включить безопасный режим и отключить панели и перехват жестов Glaze">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <FontIcon FontSize="14" Glyph="&#xE90F;" />
-                            <TextBlock FontSize="12" Text="Восстановить UI" />
+                            <TextBlock FontSize="12" Text="Переключиться на Windows" />
                         </StackPanel>
                     </Button>
 
                     <Button
-                        x:Name="RestoreGlazeButton"
                         Style="{StaticResource GlazeToolbarButtonStyle}"
-                        AutomationProperties.Name="Вернуть UI Glaze Shell"
+                        AutomationProperties.Name="Включить интерфейс Glaze Shell"
                         Click="OnRestoreGlazeClick"
-                        ToolTipService.ToolTip="Вернуть панели Glaze Shell без перезапуска">
+                        ToolTipService.ToolTip="Включить панели и перехват жестов Glaze без перезапуска">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <FontIcon FontSize="14" Glyph="&#xE71E;" />
-                            <TextBlock FontSize="12" Text="Вернуть UI Glaze Shell" />
+                            <TextBlock FontSize="12" Text="Включить Glaze Shell" />
                         </StackPanel>
                     </Button>
 

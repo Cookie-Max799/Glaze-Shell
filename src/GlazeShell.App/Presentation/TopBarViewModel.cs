@@ -840,7 +840,16 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
     {
         // Событие приходит с потока трекера окон: обновление состояния панели
         // переносится на поток интерфейса.
-        _ = _dispatcher.TryEnqueue(() => ApplyForeground(changed.Window));
+        _ = _dispatcher.TryEnqueue(() =>
+        {
+            if (Microsoft.UI.Xaml.Application.Current is App app &&
+                (changed.Window is { } window ? app.IsReplacedSystemMenu((uint)window.ProcessId) : app.IsStartMenuOpen))
+            {
+                return;
+            }
+
+            ApplyForeground(changed.Window);
+        });
     }
 
     /// <summary>

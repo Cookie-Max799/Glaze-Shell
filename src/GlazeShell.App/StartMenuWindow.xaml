@@ -7,17 +7,17 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
 
-    <!--
-        Меню «Пуск»: панель, выезжающая из левого края экрана. Открывается одиночным
-        нажатием клавиши Windows, повторное нажатие, Esc или потеря фокуса скрывают её.
-    -->
     <Grid x:Name="Root" KeyDown="OnKeyDown" UseLayoutRounding="True">
         <Border
             x:Name="Panel"
             Background="{StaticResource GlazeStartMenuGlassBrush}"
             BorderBrush="{StaticResource GlazeBorderBrush}"
-            BorderThickness="0">
-            <Grid x:Name="PanelContent" Padding="28,26,26,20">
+            BorderThickness="1"
+            CornerRadius="8">
+            <Grid x:Name="PanelContent" Padding="22,20,22,18" RenderTransformOrigin="0.5,1">
+                <Grid.RenderTransform>
+                    <ScaleTransform x:Name="ContentScale" />
+                </Grid.RenderTransform>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
@@ -26,42 +26,54 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <!--  Заголовок: знак Glaze Shell и подпись.  -->
-                <StackPanel
-                    Grid.Row="0"
-                    Orientation="Horizontal"
-                    Spacing="12"
-                    Margin="0,0,0,24">
-                    <Border
-                        Width="38"
-                        Height="38"
-                        CornerRadius="12"
-                        Background="{StaticResource GlazeBrandGradientBrush}">
+                <Grid Margin="0,0,0,18" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel
+                        x:Name="MenuDragHandle"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Center"
+                        Orientation="Horizontal"
+                        Background="Transparent"
+                        Spacing="8"
+                        ToolTipService.ToolTip="Перетащите, чтобы переместить меню"
+                        PointerPressed="OnDragPressed"
+                        PointerMoved="OnDragMoved"
+                        PointerReleased="OnDragReleased"
+                        PointerCanceled="OnDragCaptureLost"
+                        PointerCaptureLost="OnDragCaptureLost">
+                        <FontIcon FontSize="14" Glyph="&#xE76F;"
+                            Foreground="{StaticResource GlazePanelTextSecondaryBrush}" />
                         <TextBlock
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center"
-                            FontSize="18"
-                            FontWeight="SemiBold"
-                            Foreground="{StaticResource GlazeWhiteBrush}"
-                            Text="G" />
-                    </Border>
-                    <StackPanel VerticalAlignment="Center" Spacing="1">
-                        <TextBlock
-                            FontSize="15"
+                            FontSize="26"
                             FontWeight="SemiBold"
                             Foreground="{StaticResource GlazePanelTextPrimaryBrush}"
-                            Text="Glaze Shell" />
-                        <TextBlock
-                            FontSize="11"
-                            Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
-                            Text="Меню приложений" />
+                            Text="Приложения" />
                     </StackPanel>
-                </StackPanel>
+                    <Button Grid.Column="1" VerticalAlignment="Center"
+                        Click="OnResetPositionClick"
+                        AutomationProperties.Name="Вернуть меню на исходное место"
+                        ToolTipService.ToolTip="Вернуть меню на исходное место">
+                        <FontIcon FontSize="14" Glyph="&#xE72B;" />
+                    </Button>
+                    <ToggleButton
+                        Grid.Column="2"
+                        x:Name="PinnedButton"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center"
+                        Content="Закреплённые"
+                        Checked="OnPinnedFilterChanged"
+                        Unchecked="OnPinnedFilterChanged"
+                        ToolTipService.ToolTip="Приложения, закреплённые в Dock" />
+                </Grid>
 
                 <!--  Поиск: рамка с иконкой и полем без собственной рамки.  -->
                 <Border
                     Grid.Row="1"
-                    Margin="0,0,0,22"
+                    Margin="0,0,0,12"
                     Padding="12,4,12,4"
                     CornerRadius="12"
                     Background="{StaticResource GlazeGlassBrush}"
@@ -87,7 +99,9 @@
                             Foreground="{StaticResource GlazePanelTextPrimaryBrush}"
                             IsSpellCheckEnabled="False"
                             PlaceholderForeground="{StaticResource GlazePanelTextSecondaryBrush}"
-                            PlaceholderText="Поиск приложений"
+                            PlaceholderText="Найти приложение"
+                            AutomationProperties.Name="Поиск приложений"
+                            KeyDown="OnSearchKeyDown"
                             TextChanged="OnSearchTextChanged"
                             UseSystemFocusVisuals="False">
                             <TextBox.Resources>
@@ -103,12 +117,11 @@
                 </Border>
 
                 <TextBlock
+                    x:Name="ResultsLabel"
                     Grid.Row="2"
-                    Margin="4,0,0,10"
-                    FontSize="11"
-                    FontWeight="SemiBold"
-                    Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
-                    Text="ПРИЛОЖЕНИЯ" />
+                    Margin="0,0,0,8"
+                    FontSize="12"
+                    Foreground="{StaticResource GlazePanelTextSecondaryBrush}" />
 
                 <Grid Grid.Row="3">
                     <GridView
@@ -127,7 +140,9 @@
                             <GridView.ItemTemplate>
                                 <DataTemplate>
                                     <StackPanel
-                                        Width="108"
+                                        Width="94"
+                                        AutomationProperties.Name="{Binding Name}"
+                                        ToolTipService.ToolTip="{Binding Name}"
                                         Padding="6,8,6,8"
                                         Spacing="8">
                                         <Border
@@ -137,11 +152,16 @@
                                             Background="{StaticResource GlazeGlassBrush}"
                                             BorderBrush="{StaticResource GlazeBorderBrush}"
                                             BorderThickness="1">
-                                            <Image
-                                                Width="32"
-                                                Height="32"
-                                                Source="{Binding Icon}"
-                                                Stretch="Uniform" />
+                                            <Grid>
+                                                <FontIcon FontSize="19" Glyph="&#xE71D;"
+                                                    Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
+                                                    Visibility="{Binding PlaceholderVisibility}" />
+                                                <Image
+                                                    Width="32"
+                                                    Height="32"
+                                                    Source="{Binding Icon}"
+                                                    Stretch="Uniform" />
+                                            </Grid>
                                         </Border>
                                         <TextBlock
                                             FontSize="11"
@@ -149,6 +169,7 @@
                                             MaxLines="2"
                                             Text="{Binding Name}"
                                             TextAlignment="Center"
+                                            TextWrapping="WrapWholeWords"
                                             TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                 </DataTemplate>
@@ -166,48 +187,48 @@
                         Visibility="Collapsed" />
                 </Grid>
 
-                <!--  Нижний ряд: главное окно, настройки и проводник.  -->
-                <Grid
-                    Grid.Row="4"
-                    Margin="0,16,0,0"
-                    ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <Button
-                        Grid.Column="0"
-                        HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Left"
-                        Click="OnMainWindowClick"
-                        ToolTipService.ToolTip="Открыть главное окно Glaze Shell">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon FontSize="14" Glyph="&#xE8A7;" />
-                            <TextBlock FontSize="11.5" Text="Glaze Shell" />
+                <Border Grid.Row="4" Margin="0,10,0,0" Padding="0,12,0,0"
+                    BorderBrush="{StaticResource GlazeBorderBrush}" BorderThickness="0,1,0,0">
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Button Click="OnMainWindowClick" Content="Glaze Shell"
+                            HorizontalAlignment="Left" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                            <Button Click="OnExplorerClick" AutomationProperties.Name="Проводник"
+                                ToolTipService.ToolTip="Проводник">
+                                <FontIcon FontSize="16" Glyph="&#xE8B7;" />
+                            </Button>
+                            <Button AutomationProperties.Name="Быстрые папки" ToolTipService.ToolTip="Быстрые папки">
+                                <FontIcon FontSize="16" Glyph="&#xE8B9;" />
+                                <Button.Flyout>
+                                    <MenuFlyout Placement="Top" Opened="OnFlyoutOpened" Closed="OnFlyoutClosed">
+                                        <MenuFlyoutItem Text="Загрузки" Tag="shell:Downloads" Click="OnFolderClick" />
+                                        <MenuFlyoutItem Text="Документы" Tag="shell:Personal" Click="OnFolderClick" />
+                                        <MenuFlyoutItem Text="Изображения" Tag="shell:My Pictures" Click="OnFolderClick" />
+                                    </MenuFlyout>
+                                </Button.Flyout>
+                            </Button>
+                            <Button Click="OnSettingsClick" AutomationProperties.Name="Параметры"
+                                ToolTipService.ToolTip="Параметры">
+                                <FontIcon FontSize="16" Glyph="&#xE713;" />
+                            </Button>
+                            <Button AutomationProperties.Name="Питание" ToolTipService.ToolTip="Питание">
+                                <FontIcon FontSize="16" Glyph="&#xE7E8;" />
+                                <Button.Flyout>
+                                    <MenuFlyout Placement="Top" Opened="OnFlyoutOpened" Closed="OnFlyoutClosed">
+                                        <MenuFlyoutItem Text="Заблокировать" Click="OnLockClick" />
+                                        <MenuFlyoutSeparator />
+                                        <MenuFlyoutItem Text="Перезагрузить" Tag="/r" Click="OnPowerClick" />
+                                        <MenuFlyoutItem Text="Завершить работу" Tag="/s" Click="OnPowerClick" />
+                                    </MenuFlyout>
+                                </Button.Flyout>
+                            </Button>
                         </StackPanel>
-                    </Button>
-                    <Button
-                        Grid.Column="1"
-                        HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Left"
-                        Click="OnSettingsClick">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon FontSize="14" Glyph="&#xE713;" />
-                            <TextBlock FontSize="11.5" Text="Параметры" />
-                        </StackPanel>
-                    </Button>
-                    <Button
-                        Grid.Column="2"
-                        HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Left"
-                        Click="OnExplorerClick">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon FontSize="14" Glyph="&#xE8B7;" />
-                            <TextBlock FontSize="11.5" Text="Проводник" />
-                        </StackPanel>
-                    </Button>
-                </Grid>
+                    </Grid>
+                </Border>
             </Grid>
         </Border>
     </Grid>

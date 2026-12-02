@@ -338,68 +338,42 @@ public sealed class AppSwitcherController : IDisposable
             return;
         }
 
-        _showTimer.Stop();
         _committingSession = session;
-        var origin = _panelRevealed ? _window?.GetSelectionBounds(session.SelectedIndex) : null;
         var selected = session.Selected;
-        var restore = _panelRevealed || (selected is not null && _hidden.Contains(selected));
-        restore |= restoreMinimized || _settings.GetSettings().AltTabRestoreMinimized;
+        var restore = _panelRevealed || (selected is not null && _hidden.Contains(selected)) ||
+            restoreMinimized || _settings.GetSettings().AltTabRestoreMinimized;
         var foreground = _sourceForeground;
-
-        var activated = false;
-        try
+        var version = _activationVersion;
+        _showTimer.Stop();
+        if (selected is not null && !_themes.ReduceMotion && PlayWindowTransition is { } play)
         {
-            if (keyboard && !OverlayWindow.IsAltKeyDown())
-            {
-                ApplicationActivationService.CloseKeyboardMenu(foreground);
-            }
-
-            if (selected is not null && !_themes.ReduceMotion && PlayWindowTransition is { } play)
-            {
-                _window?.PauseOverviewInput();
-                await play((nint)selected.Handle, origin,
-                    origin is null ? WindowTransitionKind.OpenQuick : WindowTransitionKind.OpenFromOverview);
-            }
-
-            if (_session != session)
-            {
-                return;
-            }
-
-            activated = selected is not null && (ApplicationActivationService.IsForeground(selected) ||
-                ((!keyboard || !OverlayWindow.IsAltKeyDown()) &&
-                 ApplicationActivationService.Activate(selected, restore, retry: true)));
-            if (!activated && selected is not null && origin is not null)
-            {
-                for (var attempt = 0; attempt < 2 && !activated; attempt++)
-                {
-                    await Task.Delay(35);
-                    if (_session != session) return;
-                    if (!keyboard || !OverlayWindow.IsAltKeyDown())
-                    {
-                        if (attempt == 0) _window?.AcquireFocusForHandoff();
-                        activated = ApplicationActivationService.Activate(selected, restore, retry: true);
-                    }
-                }
-            }
+            var origin = _panelRevealed ? _window?.GetSelectionBounds(session.SelectedIndex) : null;
+            var transition = play((nint)selected.Handle, origin,
+                origin is null ? WindowTransitionKind.OpenQuick : WindowTransitionKind.OpenFromOverview);
+            if (origin is not null && !transition.IsCompleted) _window?.BeginCommitTransition();
+            await transition;
+            if (_session != session || version != _activationVersion) return;
         }
-        finally
-        {
-            if (_session == session) EndSession(selected, resetHook);
-        }
-
-        if (selected is null)
+        EndSession(selected, resetHook);
+        if (selected is null || version != _activationVersion)
         {
             return;
         }
 
-        if (activated)
+        var canActivate = !keyboard || !OverlayWindow.IsAltKeyDown();
+        if (keyboard && canActivate)
+        {
+            ApplicationActivationService.CloseKeyboardMenu(foreground);
+        }
+
+        if (ApplicationActivationService.IsForeground(selected) ||
+            (canActivate && ApplicationActivationService.Activate(selected, restore, retry: true)))
         {
             _recent.Touch(selected.Handle);
         }
         else
         {
-            _ = RetryActivationAsync(selected, restore, foreground, _activationVersion, attempt: 0, keyboard);
+            _ = RetryActivationAsync(selected, restore, foreground, version, attempt: 0, keyboard);
         }
     }
 
@@ -483,7 +457,7 @@ public sealed class AppSwitcherController : IDisposable
             _panelRevealed = false;
             try
             {
-                _window?.HideOverview();
+                _window?.HideOverview(animate: selected is null);
             }
             finally
             {
@@ -502,11 +476,19 @@ public sealed class AppSwitcherController : IDisposable
         _hidden.Clear();
     }
 
-    private void CloseSelected()
+    private void CloseSelected() => _ = CloseSelectedAsync();
+
+    private async Task CloseSelectedAsync()
     {
         if (_session is not { Selected: { } selected } session)
         {
             return;
+        }
+
+        if (_panelRevealed && !_themes.ReduceMotion && PlayWindowTransition is { } play)
+        {
+            await play((nint)selected.Handle, null, WindowTransitionKind.Close);
+            if (_session != session) return;
         }
 
         if (!ApplicationActivationService.Close(selected))
@@ -631,15 +613,7 @@ public sealed class AppSwitcherController : IDisposable
         {
             if (!_themes.ReduceMotion)
             {
-                var start = Environment.TickCount64;
-                double progress;
-                do
-                {
-                    progress = Math.Clamp((Environment.TickCount64 - start) / 210.0, 0, 1);
-                    window.SetDesktopSwitchProgress(0.85 * (1 - Math.Cos(Math.PI * progress)) / 2);
-                    if (progress < 1) await Task.Delay(16, cancellation.Token);
-                }
-                while (progress < 1);
+                await window.AnimateDesktopSwitchAsync(cancellation.Token);
             }
 
             var switched = false;

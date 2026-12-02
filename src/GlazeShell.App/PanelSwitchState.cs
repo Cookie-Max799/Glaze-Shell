@@ -7,7 +7,6 @@ internal sealed class PanelSwitchState
     internal const int CloseMilliseconds = 280;
     private const int FocusSettleMilliseconds = 1200;
     private long _closingAt;
-    private double _initialReveal;
     private bool _leftHotZone;
     private nint? _settledForeground;
 
@@ -16,13 +15,12 @@ internal sealed class PanelSwitchState
 
     internal void Begin() => Pending = true;
 
-    internal void End(bool dismiss, double reveal)
+    internal void End(bool dismiss)
     {
         Pending = false;
         if (dismiss)
         {
             _closingAt = Environment.TickCount64;
-            _initialReveal = reveal;
             _leftHotZone = false;
             _settledForeground = null;
         }
@@ -69,7 +67,4 @@ internal sealed class PanelSwitchState
         return true;
     }
 
-    internal double ClosingReveal =>
-        _initialReveal * (1 + Math.Cos(Math.PI *
-            Math.Clamp((Environment.TickCount64 - _closingAt) / (double)CloseMilliseconds, 0, 1))) / 2;
 }

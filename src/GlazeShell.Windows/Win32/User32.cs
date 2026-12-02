@@ -176,8 +176,24 @@ internal static class User32
     internal const long WsExTopmost = 0x0000_0008;
     internal const long WsExNoActivate = 0x0800_0000;
     internal const long WsExWindowEdge = 0x0000_0100;
+    internal const long WsExClientEdge = 0x0000_0200;
+    internal const long WsExStaticEdge = 0x0002_0000;
     internal const long WsExDlgModalFrame = 0x0000_0001;
     internal const long WsExNoRedirectionBitmap = 0x0020_0000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct IconInfo
+    {
+        internal int IsIcon;
+        internal uint HotspotX;
+        internal uint HotspotY;
+        internal nint MaskBitmap;
+        internal nint ColorBitmap;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetIconInfo(nint icon, out IconInfo info);
 
     internal const nint HwndTop = 0;
     internal const nint HwndBottom = 1;
@@ -394,11 +410,14 @@ internal static class User32
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool GetCursorPos(out Point point);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    internal static extern long GetWindowLongPtr(nint hwnd, long index);
+    [DllImport("user32.dll", ExactSpelling = true)]
+    internal static extern uint GetDoubleClickTime();
 
-    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", CharSet = CharSet.Unicode)]
-    internal static extern nint SetWindowLongPtr(nint hwnd, long index, nint value);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", ExactSpelling = true, SetLastError = true)]
+    internal static extern nint GetWindowLongPtr(nint hwnd, int index);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", ExactSpelling = true, SetLastError = true)]
+    internal static extern nint SetWindowLongPtr(nint hwnd, int index, nint value);
 
     /// <summary>
     /// Задаёт региональную маску окна: за её пределами система не рисует содержимое.

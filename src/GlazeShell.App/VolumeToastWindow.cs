@@ -3,7 +3,6 @@ using GlazeShell.App.Theming;
 using GlazeShell.Core.Display;
 using MonitorInfo = GlazeShell.Core.Models.MonitorInfo;
 using GlazeShell.Windows.WindowManagement;
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -56,14 +55,13 @@ internal sealed class VolumeToastWindow : Window
     /// <summary>Скорость, с которой ползунок догоняет новое значение (доля за кадр).</summary>
     private const double BarEasing = 0.35;
 
-    private static readonly TimeSpan ScreenRefresh = TimeSpan.FromMilliseconds(16);
 
     private readonly Border _root;
     private readonly FontIcon _icon;
     private readonly ProgressBar _bar;
     private readonly TextBlock _value;
     private readonly ThemeApplicator _themes;
-    private readonly DispatcherQueueTimer _timer;
+    private readonly UiFrameLoop _timer;
     private readonly Stopwatch _watch = new();
     private readonly nint _hwnd;
 
@@ -157,15 +155,12 @@ internal sealed class VolumeToastWindow : Window
         var backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar) as PanelBackdrop;
         SystemBackdrop = backdrop;
 
-        _timer = DispatcherQueue.CreateTimer();
-        _timer.Interval = ScreenRefresh;
-        _timer.Tick += OnTick;
+        _timer = new UiFrameLoop(DispatcherQueue, RenderFrame);
 
         Closed += (_, _) =>
         {
             _closed = true;
             _timer.Stop();
-            _timer.Tick -= OnTick;
             backdrop?.Dispose();
         };
     }
@@ -290,7 +285,7 @@ internal sealed class VolumeToastWindow : Window
         return new RectInt32(right - width, top, width, height);
     }
 
-    private void OnTick(DispatcherQueueTimer sender, object args)
+    private void RenderFrame()
     {
         if (_closed)
         {
@@ -329,7 +324,7 @@ internal sealed class VolumeToastWindow : Window
         {
             // Уход: плашка гаснет и одновременно опускается, повторяя появление.
             var fadeProgress = Math.Clamp(-remaining / FadeMilliseconds, 0, 1);
-            var easedFade = (1 - Math.Cos(Math.PI * fadeProgress)) / 2;
+            var easedFade = UiFrameLoop.Ease(fadeProgress);
             _root.Opacity = 1 - easedFade;
             PlaceAt(easedFade);
 
@@ -343,7 +338,7 @@ internal sealed class VolumeToastWindow : Window
 
         // Появление: плашка поднимается снизу и проявляется за доли секунды.
         var showProgress = Math.Clamp(_watch.Elapsed.TotalMilliseconds / ShowMilliseconds, 0, 1);
-        var easedShow = (1 - Math.Cos(Math.PI * showProgress)) / 2;
+        var easedShow = UiFrameLoop.Ease(showProgress);
         _root.Opacity = easedShow;
         PlaceAt(1 - easedShow);
     }

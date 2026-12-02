@@ -53,7 +53,7 @@ public static class ApplicationActivationService
 
         if (!IsForeground(window))
         {
-            _ = OverlayWindow.ActivateForInput(hwnd, attachTarget: true, raise: retry);
+            _ = OverlayWindow.ActivateForInput(hwnd, attachTarget: true, raise: retry, focusTarget: false);
         }
 
         if (!IsForeground(window))

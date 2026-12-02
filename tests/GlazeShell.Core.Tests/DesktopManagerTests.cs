@@ -387,6 +387,22 @@ public sealed class DesktopManagerTests
     }
 
     [TestMethod]
+    public void RenameApplicationPreservesIdentityAndOrder()
+    {
+        var manager = CreateManager(out _);
+        var tab = manager.CreateTab("Home");
+        Assert.IsTrue(manager.AddApplication(tab.Id, new DesktopItem("first", "app-1")));
+        Assert.IsTrue(manager.AddApplication(tab.Id, new DesktopItem("second", "app-2")));
+
+        Assert.IsFalse(manager.RenameApplication(tab.Id, "missing", "Shortcut"));
+        Assert.IsTrue(manager.RenameApplication(tab.Id, "second", "Shortcut"));
+
+        var items = manager.GetLayout().Tabs[0].Categories[0].Items;
+        Assert.AreEqual(new DesktopItem("first", "app-1"), items[0]);
+        Assert.AreEqual(new DesktopItem("second", "app-2", 1, "Shortcut"), items[1]);
+    }
+
+    [TestMethod]
     public void AddApplicationCreatesDefaultCategoryOnce()
     {
         var manager = CreateManager(out _);

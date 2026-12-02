@@ -80,11 +80,15 @@ public sealed partial class TopBarWindow : Window
     private int _windowHeightPx;
     private double _scale = 1.0;
     private double _reveal;
-    private double _lastAppliedReveal = -1;
+    private readonly UiFrameLoop _revealMotion;
+    private double _revealTarget;
+    private double _revealFrom;
+    private long _revealStarted;
     private DateTimeOffset _collapseAt = DateTimeOffset.UtcNow + CollapseDelay;
     private readonly int _ownProcessId = Environment.ProcessId;
     private nint _foregroundHwnd;
     private bool _foreignForeground;
+    private bool _desktopForeground;
 
     /// <summary>Активно окно Glaze Shell: панель убирается, если включена настройка.</summary>
     private bool _ownForeground;
@@ -157,6 +161,7 @@ public sealed partial class TopBarWindow : Window
         ViewModel.DeviceRowLimit = settings.GetSettings().TopBarDeviceRowLimit;
 
         InitializeComponent();
+        _revealMotion = new UiFrameLoop(DispatcherQueue, RenderReveal);
         OverviewDesktopPanel.SizeChanged += (_, _) =>
         {
             QueueOverlayBoundsUpdate();
@@ -223,6 +228,7 @@ public sealed partial class TopBarWindow : Window
 
         Closed += (_, _) =>
         {
+            _revealMotion.Stop();
             _closed = true;
             _desktopToast?.Close();
             _desktopToast = null;
@@ -363,12 +369,20 @@ public sealed partial class TopBarWindow : Window
     private PointInt32? _lastStatusHoverPoint;
     private long _nextStatusHoverRefresh;
 
-    internal void BeginPanelSwitch() => _windowSwitch.Begin();
+    internal void BeginPanelSwitch()
+    {
+        _windowSwitch.Begin();
+        _revealMotion.Stop();
+    }
 
     internal void EndPanelSwitch(bool dismiss)
     {
-        _windowSwitch.End(dismiss, _reveal);
-        if (dismiss) _collapseAt = DateTimeOffset.MinValue;
+        _windowSwitch.End(dismiss);
+        if (dismiss)
+        {
+            _collapseAt = DateTimeOffset.MinValue;
+            SetRevealTarget(0);
+        }
     }
 
     public void SetOverviewVisible(bool visible)
@@ -389,12 +403,15 @@ public sealed partial class TopBarWindow : Window
         }
         else
         {
-            _desktopPanelClosingAt = _themes.ReduceMotion ? 0 : Environment.TickCount64;
+            _desktopPanelClosingAt = _themes.ReduceMotion ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
+            if (_desktopPanelClosingAt != 0) _revealMotion.Start();
             TopBarPopupMotion.Hide(OverviewDesktops, _themes.ReduceMotion, () =>
             {
                 if (!_overviewVisible && !_closed)
                 {
+                    _desktopPanelClosingAt = 0;
                     OverviewDesktops.Visibility = Visibility.Collapsed;
+                    QueueOverlayBoundsUpdate();
                     if (!_windowSwitch.Closing)
                     {
                         SearchHit.Visibility = Visibility.Visible;
@@ -414,9 +431,7 @@ public sealed partial class TopBarWindow : Window
         ViewModel.ClearSearch();
         RefreshOverviewDesktops();
         QueueOverlayBoundsUpdate();
-        _reveal = 1;
-        _lastAppliedReveal = 1;
-        ApplyPlacement();
+        SetRevealTarget(1);
         OverlayWindow.RaiseTopMost(_hwnd);
     }
 
@@ -826,8 +841,8 @@ public sealed partial class TopBarWindow : Window
         // или активно окно Glaze Shell (настройка этапа 4), панель убирается полностью.
         // Пока открыто меню «Пуск» на рабочем столе, полоса остаётся на месте: меню
         // её не перекрывает.
-        var fullyHidden = _windowSwitch.Closing || !_heldOpen &&
-            (_suppressed || _foreignForeground || (_ownForeground && _hideInOwnProcess));
+        var fullyHidden = !_desktopForeground && (_windowSwitch.Closing || !_heldOpen &&
+            (_suppressed || _foreignForeground || (_ownForeground && _hideInOwnProcess)));
 
         // Окно поднимается ровно на ход полосы: открытый popover едет вместе с ней, но
         // остаётся на экране. Уезжать на высоту всего окна нельзя — тогда исчезал бы и
@@ -842,8 +857,11 @@ public sealed partial class TopBarWindow : Window
             // вверх за край экрана, поэтому панели сдвигаются на ту же величину вверх.
             var shift = _lastHidden - hidden;
             _lastHidden = hidden;
+            if (placement.Width == _placement.Width && placement.Height == _placement.Height)
+                AppWindow.Move(new PointInt32(placement.X, placement.Y));
+            else
+                AppWindow.MoveAndResize(placement);
             _placement = placement;
-            AppWindow.MoveAndResize(placement);
             if (shift != 0)
             {
                 _networkPanel?.ShiftBy(shift);
@@ -926,11 +944,6 @@ public sealed partial class TopBarWindow : Window
         {
             QueueOverlayBoundsUpdate();
         }
-        if (_desktopPanelClosingAt != 0)
-        {
-            UpdateWindowRegion();
-        }
-
         if (_windowSwitch.Pending)
         {
             SetRevealWatchInterval(interactive: false);
@@ -974,31 +987,11 @@ public sealed partial class TopBarWindow : Window
         if (closing)
         {
             _collapseAt = DateTimeOffset.MinValue;
-            _reveal = _themes.ReduceMotion ? 0 : _windowSwitch.ClosingReveal;
         }
-        else if (_themes.ReduceMotion)
-        {
-            _reveal = !_overviewVisible && _suppressed ? 0 : target;
-        }
-        else
-        {
-            target = !_overviewVisible && _suppressed ? 0 : target;
-            _reveal += (target - _reveal) * 0.28;
+        SetRevealTarget(_desktopForeground ? 1 : closing || !_overviewVisible && _suppressed ? 0 : target);
+        ApplyPlacement();
 
-            if (Math.Abs(target - _reveal) < 0.002)
-            {
-                _reveal = target;
-            }
-        }
-
-        if (Math.Abs(_reveal - _lastAppliedReveal) > 0.0005)
-        {
-            _lastAppliedReveal = _reveal;
-            ApplyPlacement();
-        }
-
-        SetRevealWatchInterval(_overviewVisible || _desktopPanelClosingAt != 0 || overHotZone ||
-            Math.Abs(_reveal - (closing || _suppressed && !_overviewVisible ? 0 : target)) > 0.001);
+        SetRevealWatchInterval(_overviewVisible || overHotZone);
 
         // Полностью убранная полоса не должна удерживать клавиатуру: иначе после ухода
         // в чужое приложение фокус оставался бы у скрытого окна. Открытый popover — другое
@@ -1024,10 +1017,17 @@ public sealed partial class TopBarWindow : Window
     /// возврат в Glaze Shell по событиям не виден: смена активного окна читается напрямую.
     /// Сравнение дешёвое (один вызов Win32), полное чтение окна выполняется только при смене.
     /// </summary>
+    private static bool IsStartMenuOpen => (Application.Current as App)?.IsStartMenuOpen == true;
+
     private void UpdateForegroundState()
     {
         if (!OverlayWindow.TryGetForegroundWindow(out var hwnd, out var processId))
         {
+            if (_desktopForeground || IsStartMenuOpen)
+            {
+                return;
+            }
+
             _foregroundHwnd = 0;
             // Во время свайпа или переключения задач активного окна может не быть вовсе.
             // Это не рабочий стол: панель убирается, иначе она висит поверх представления
@@ -1036,21 +1036,24 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
-        if (hwnd == _foregroundHwnd || (Application.Current as App)?.IsStartMenuWindow(hwnd) == true)
-        {
-            return;
-        }
-
-        if (processId != _ownProcessId && (Application.Current as App)?.IsReplacedSystemMenu(processId) == true)
+        if (hwnd == _foregroundHwnd)
         {
             return;
         }
 
         _foregroundHwnd = hwnd;
+        if (Application.Current is App app && (app.IsStartMenuWindow(hwnd) ||
+            (_desktopForeground && processId == _ownProcessId && app.IsPanelWindow(hwnd)) ||
+            (processId != _ownProcessId && app.IsReplacedSystemMenu(processId))))
+        {
+            return;
+        }
+
         ViewModel.RefreshForeground();
 
-        var own = processId == _ownProcessId;
-        var foreign = !own && !ShellForeground.IsDesktopOrShellUi(hwnd, processId);
+        _desktopForeground = (Application.Current as App)?.IsDesktopWindow(hwnd, processId) == true;
+        var own = !_desktopForeground && processId == _ownProcessId;
+        var foreign = !_desktopForeground && !own && !ShellForeground.IsDesktopOrShellUi(hwnd, processId);
 
         ApplyForegroundState(own, foreign);
     }
@@ -1089,7 +1092,7 @@ public sealed partial class TopBarWindow : Window
 
         // Высота «кромки» в покое зависит от режима, поэтому положение пересчитывается,
         // даже если прогресс выезда не менялся.
-        _lastAppliedReveal = -1;
+        ApplyPlacement();
     }
 
     /// <summary>
@@ -1287,10 +1290,42 @@ public sealed partial class TopBarWindow : Window
     /// <summary>Мгновенно раскрывает панель.</summary>
     private void RevealImmediately()
     {
+        _revealMotion.Stop();
         _reveal = 1;
-        _lastAppliedReveal = 1;
+        _revealTarget = 1;
         _collapseAt = DateTimeOffset.UtcNow + CollapseDelay;
         ApplyPlacement();
+    }
+
+    private void SetRevealTarget(double target)
+    {
+        if (_themes.ReduceMotion)
+        {
+            _revealMotion.Stop();
+            _reveal = _revealTarget = target;
+            ApplyPlacement();
+            return;
+        }
+        if (_revealMotion.IsRunning && _revealTarget == target) return;
+        _revealTarget = target;
+        if (_reveal == target) return;
+        _revealFrom = _reveal;
+        _revealStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        _revealMotion.Start();
+    }
+
+    private void RenderReveal()
+    {
+        if (_reveal != _revealTarget)
+        {
+            var duration = _revealTarget > _revealFrom ? 300 : PanelSwitchState.CloseMilliseconds;
+            var progress = _themes.ReduceMotion ? 1 : UiFrameLoop.Progress(_revealStarted, duration);
+            _reveal = progress >= 1 ? _revealTarget :
+                _revealFrom + (_revealTarget - _revealFrom) * UiFrameLoop.Ease(progress);
+            ApplyPlacement();
+        }
+        if (_desktopPanelClosingAt != 0) UpdateWindowRegion();
+        if (_reveal == _revealTarget && _desktopPanelClosingAt == 0) _revealMotion.Stop();
     }
 
     private void HoldRevealed() => _collapseAt = DateTimeOffset.UtcNow + CollapseDelay;
@@ -1385,9 +1420,8 @@ public sealed partial class TopBarWindow : Window
             var height = (int)Math.Round(elementBounds.Height * scale);
             if (element == OverviewDesktopPanel && _desktopPanelClosingAt != 0)
             {
-                var progress = Math.Clamp((Environment.TickCount64 - _desktopPanelClosingAt) /
-                    TopBarPopupMotion.HideMilliseconds, 0, 1);
-                height = (int)Math.Round(height * (0.5 + Math.Cos(Math.PI * progress) / 2));
+                var progress = UiFrameLoop.Progress(_desktopPanelClosingAt, TopBarPopupMotion.HideMilliseconds);
+                height = (int)Math.Round(height * (1 - UiFrameLoop.Ease(progress)));
                 if (height <= 0) return;
             }
 
@@ -2276,7 +2310,6 @@ public sealed partial class TopBarWindow : Window
         ViewModel.ShowVolumeCount = changed.Settings.TopBarVolumePercent;
         ViewModel.ShowAppIcons = changed.Settings.GlanceAppIcons;
         ViewModel.DeviceRowLimit = changed.Settings.TopBarDeviceRowLimit;
-        _lastAppliedReveal = -1;
         _ = DispatcherQueue.TryEnqueue(() => UpdateOverlayBounds());
     }
 

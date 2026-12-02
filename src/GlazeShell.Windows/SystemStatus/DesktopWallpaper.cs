@@ -15,7 +15,7 @@ namespace GlazeShell.Windows.SystemStatus;
 /// уменьшенная миниатюра через оболочку. Результат кэшируется по пути и времени
 /// изменения файла, поэтому повторные применения темы ничего не стоят.
 /// </remarks>
-public static class DesktopWallpaper
+public static partial class DesktopWallpaper
 {
     private const string ColorsKey = @"HKEY_CURRENT_USER\Control Panel\Colors";
 

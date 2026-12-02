@@ -84,10 +84,15 @@ public static class ShellForeground
     /// Системная поверхность, которую Glaze Shell закрывает по жесту «три пальца»:
     /// поиск Windows и панель Widgets.
     /// </summary>
-    public static bool IsGestureSystemUi(uint processId)
+    public static bool IsSystemStartUi(uint processId) =>
+        string.Equals(GetProcessName(processId), "StartMenuExperienceHost", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsStartOrSearchUi(uint processId) => IsGestureSystemUi(processId, includeWidgets: false);
+
+    public static bool IsGestureSystemUi(uint processId, bool includeWidgets = true)
     {
         var name = GetProcessName(processId);
-        return name is not null && (SearchProcessNames.Contains(name) || WidgetsProcessNames.Contains(name) ||
+        return name is not null && (SearchProcessNames.Contains(name) || (includeWidgets && WidgetsProcessNames.Contains(name)) ||
             string.Equals(name, "StartMenuExperienceHost", StringComparison.OrdinalIgnoreCase));
     }
 

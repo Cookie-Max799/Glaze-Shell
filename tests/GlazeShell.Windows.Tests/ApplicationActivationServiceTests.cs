@@ -53,8 +53,10 @@ public sealed class ApplicationActivationServiceTests
     {
         using var window = new Win32TestWindow("Activation restore test");
         Assert.IsTrue(OverlayWindow.TryGetWindowBounds(window.Handle, out var initialBounds));
+        Assert.IsTrue(DesktopThumbnail.CanUseLiveSource(window.Handle));
         Assert.IsTrue(User32.ShowWindowAsync(window.Handle, User32.SwMinimize));
         Assert.IsTrue(SpinWait.SpinUntil(() => User32.IsIconic(window.Handle), TimeSpan.FromSeconds(2)));
+        Assert.IsFalse(DesktopThumbnail.CanUseLiveSource(window.Handle));
         Assert.IsTrue(OverlayWindow.TryGetRestoreBounds(window.Handle, out var restoreBounds));
         Assert.AreEqual(initialBounds, restoreBounds);
 
@@ -63,6 +65,20 @@ public sealed class ApplicationActivationServiceTests
             restoreMinimized: true, retry: true);
 
         Assert.IsTrue(SpinWait.SpinUntil(() => !User32.IsIconic(window.Handle), TimeSpan.FromSeconds(2)));
+        Assert.IsTrue(DesktopThumbnail.CanUseLiveSource(window.Handle));
+    }
+
+    [TestMethod]
+    public void HiddenWindowIsNotALiveThumbnailSource()
+    {
+        using var window = new Win32TestWindow("Thumbnail source test");
+        Assert.IsTrue(DesktopThumbnail.CanUseLiveSource(window.Handle));
+
+        OverlayWindow.HideWithoutActivation(window.Handle);
+        Assert.IsFalse(DesktopThumbnail.CanUseLiveSource(window.Handle));
+
+        OverlayWindow.ShowWithoutActivation(window.Handle);
+        Assert.IsTrue(DesktopThumbnail.CanUseLiveSource(window.Handle));
     }
 
     private static bool IsAbove(nint expected, nint window)

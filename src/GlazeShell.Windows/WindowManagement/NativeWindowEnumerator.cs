@@ -89,7 +89,7 @@ internal static class NativeWindowEnumerator
 
     private static bool IsListed(nint hwnd)
     {
-        if (!User32.IsWindowVisible(hwnd))
+        if (OverlayWindow.IsDesktopLayer(hwnd) || !User32.IsWindowVisible(hwnd))
         {
             return false;
         }

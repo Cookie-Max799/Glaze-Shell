@@ -11,6 +11,17 @@ namespace GlazeShell.Core.Settings;
 /// </summary>
 public static class UserSettingsEditor
 {
+    public static UserSettings ResumeGlazeUi(UserSettings source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (source.TopBarEnabled || source.DockEnabled)
+        {
+            return source.SafeModeEnabled ? With(source, safeModeEnabled: false) : source;
+        }
+
+        return With(source, safeModeEnabled: false, topBarEnabled: true, dockEnabled: true);
+    }
+
     public static UserSettings With(
         UserSettings source,
         bool? startWithWindows = null,
@@ -52,7 +63,9 @@ public static class UserSettingsEditor
         IReadOnlyList<string>? dockPinnedApps = null,
         IReadOnlyList<string>? explorerFavorites = null,
         int? dockSizePercent = null,
-        int? dockMaxWidthPercent = null)
+        int? dockMaxWidthPercent = null,
+        StartMenuPosition? startMenuPosition = null,
+        bool clearStartMenuPosition = false)
     {
         ArgumentNullException.ThrowIfNull(source);
 
@@ -94,6 +107,7 @@ public static class UserSettingsEditor
             altTabPanelDelayMs: altTabPanelDelayMs ?? source.AltTabPanelDelayMs,
             altTabRestoreMinimized: altTabRestoreMinimized ?? source.AltTabRestoreMinimized,
             dockSizePercent: dockSizePercent ?? source.DockSizePercent,
-            dockMaxWidthPercent: dockMaxWidthPercent ?? source.DockMaxWidthPercent);
+            dockMaxWidthPercent: dockMaxWidthPercent ?? source.DockMaxWidthPercent,
+            startMenuPosition: clearStartMenuPosition ? null : startMenuPosition ?? source.StartMenuPosition);
     }
 }

@@ -8,6 +8,37 @@ namespace GlazeShell.Core.Tests;
 public sealed class UserSettingsTests
 {
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ResumingGlazeShowsPanelsWhenBothWereTurnedOff(bool safeMode)
+    {
+        var source = new UserSettings(
+            topBarEnabled: false, dockEnabled: false, dockReplacesTaskbar: false,
+            safeModeEnabled: safeMode, altTabSwitcherEnabled: false, glazeDesktopLayerEnabled: true);
+
+        var resumed = UserSettingsEditor.ResumeGlazeUi(source);
+
+        Assert.IsTrue(resumed.TopBarEnabled);
+        Assert.IsTrue(resumed.DockEnabled);
+        Assert.IsFalse(resumed.SafeModeEnabled);
+        Assert.IsFalse(resumed.DockReplacesTaskbar);
+        Assert.IsFalse(resumed.AltTabSwitcherEnabled);
+        Assert.IsTrue(resumed.GlazeDesktopLayerEnabled);
+    }
+
+    [TestMethod]
+    public void ResumingGlazePreservesAnExistingSinglePanelConfiguration()
+    {
+        var source = new UserSettings(topBarEnabled: true, dockEnabled: false, safeModeEnabled: true);
+
+        var resumed = UserSettingsEditor.ResumeGlazeUi(source);
+
+        Assert.IsTrue(resumed.TopBarEnabled);
+        Assert.IsFalse(resumed.DockEnabled);
+        Assert.IsFalse(resumed.SafeModeEnabled);
+    }
+
+    [TestMethod]
     public void DefaultSettingsHaveNoMonitorNames()
     {
         var settings = UserSettings.CreateDefault();

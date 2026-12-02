@@ -24,6 +24,12 @@ public readonly record struct PixelRegion(PixelRect Bounds, int CornerRadius);
 /// </summary>
 public static class OverlayWindow
 {
+    private const string DesktopLayerProperty = "GlazeShell.DesktopLayer";
+
+    internal static bool IsDesktopLayer(nint hwnd) => User32.GetPropW(hwnd, DesktopLayerProperty) != 0;
+
+    public static uint DoubleClickTime => User32.GetDoubleClickTime();
+
     /// <summary>
     /// Помечает окно как topmost tool-window: оно не появляется в панели задач и в Alt+Tab,
     /// всегда остаётся поверх остальных и не перекрашивается при переключении. Убираются флаги,
@@ -136,46 +142,44 @@ public static class OverlayWindow
             return;
         }
 
-        var style = (nint)User32.GetWindowLongPtr(hwnd, User32.GwlExStyle);
-        style &= (nint)~(User32.WsExWindowEdge | User32.WsExDlgModalFrame | User32.WsExTopmost);
-        style |= (nint)User32.WsExToolWindow;
+        _ = User32.SetPropW(hwnd, DesktopLayerProperty, 1);
+        var style = (nint)DesktopLayerExtendedStyle(User32.GetWindowLongPtr(hwnd, User32.GwlExStyle));
         User32.SetWindowLongPtr(hwnd, User32.GwlExStyle, style);
 
-        var frame = (nint)User32.GetWindowLongPtr(hwnd, User32.GwlStyle);
-        frame &= (nint)~(User32.WsCaption | User32.WsThickFrame);
+        var frame = (nint)DesktopLayerFrameStyle(User32.GetWindowLongPtr(hwnd, User32.GwlStyle));
         User32.SetWindowLongPtr(hwnd, User32.GwlStyle, frame);
+        UseSquareCorners(hwnd);
+        var borderColor = Dwmapi.DwmColorNone;
+        _ = Dwmapi.DwmSetWindowAttribute(hwnd, Dwmapi.DwmwaBorderColor, ref borderColor, sizeof(int));
 
         User32.SetWindowPos(
             hwnd,
-            User32.HwndBottom,
             0,
             0,
             0,
             0,
-            User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate);
+            0,
+            User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate |
+            User32.SwpNoZOrder | User32.SwpFrameChanged);
     }
 
-    /// <summary>
-    /// Возвращает окно на уровень рабочего стола. Вызывается после операций, которые
-    /// поднимают окно в Z-порядке: <c>AppWindow.MoveAndResize</c> и показ окна ставят
-    /// его выше слоя обоев вместе с остальными окнами.
-    /// </summary>
-    public static void SendToDesktopLevel(nint hwnd)
+    internal static long DesktopLayerExtendedStyle(long style) =>
+        (style & ~(User32.WsExAppWindow | User32.WsExWindowEdge | User32.WsExDlgModalFrame
+            | User32.WsExTopmost | User32.WsExClientEdge | User32.WsExStaticEdge))
+            | User32.WsExToolWindow;
+
+    internal static long DesktopLayerFrameStyle(long style) => style & ~(User32.WsCaption | User32.WsThickFrame);
+
+    public static void EnsureDesktopLayerStyles(nint hwnd)
     {
-        if (hwnd == 0)
-        {
-            return;
-        }
-
-        User32.SetWindowPos(
-            hwnd,
-            User32.HwndBottom,
-            0,
-            0,
-            0,
-            0,
-            User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate);
+        if (hwnd == 0) return;
+        var style = User32.GetWindowLongPtr(hwnd, User32.GwlExStyle);
+        var frame = User32.GetWindowLongPtr(hwnd, User32.GwlStyle);
+        if (style != DesktopLayerExtendedStyle(style) || frame != DesktopLayerFrameStyle(frame))
+            MakeDesktopLevelToolWindow(hwnd);
     }
+
+    internal static void UnmarkDesktopLayer(nint hwnd) => _ = User32.RemovePropW(hwnd, DesktopLayerProperty);
 
     public static bool TryGetWindowBounds(nint hwnd, out PixelRect bounds)
     {
@@ -228,7 +232,7 @@ public static class OverlayWindow
     /// не получает клавиатуру и символы не набираются.
     /// </summary>
     /// <returns><see langword="true"/>, если окно действительно стало активным.</returns>
-    public static bool ActivateForInput(nint hwnd, bool attachTarget = false, bool raise = false)
+    public static bool ActivateForInput(nint hwnd, bool attachTarget = false, bool raise = false, bool focusTarget = true)
     {
         if (hwnd == 0)
         {
@@ -258,7 +262,10 @@ public static class OverlayWindow
                     User32.SwpNoMove | User32.SwpNoSize | User32.SwpShowWindow);
             }
             _ = User32.SetForegroundWindow(hwnd);
-            _ = User32.SetFocus(hwnd);
+            if (focusTarget)
+            {
+                _ = User32.SetFocus(hwnd);
+            }
             return User32.GetForegroundWindow() == hwnd;
         }
         finally
@@ -332,6 +339,10 @@ public static class OverlayWindow
 
         User32.ShowWindow(hwnd, User32.SwShowNoActivate);
     }
+
+    public static void HideWithoutActivation(nint hwnd) =>
+        _ = User32.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+            User32.SwpHideWindow | User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoZOrder | User32.SwpNoActivate);
 
     /// <summary>
     /// Масштаб монитора окна (1.0 при 96 DPI). Окно верхней панели задаётся в физических

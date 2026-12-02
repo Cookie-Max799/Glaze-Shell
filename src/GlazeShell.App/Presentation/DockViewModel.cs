@@ -463,20 +463,6 @@ public sealed class DockViewModel : IDisposable
         try
         {
             await _launcher.LaunchAsync(applicationId);
-            if (animate is not null && item.ExecutablePath is { Length: > 0 } path)
-            {
-                for (var attempt = 0; attempt < 20; attempt++)
-                {
-                    if (_windows.GetForegroundWindow() is { } active &&
-                        string.Equals(active.ExecutablePath, path, StringComparison.OrdinalIgnoreCase))
-                    {
-                        await animate(active.Id, WindowTransitionKind.OpenFromIcon);
-                        break;
-                    }
-
-                    await Task.Delay(50);
-                }
-            }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {

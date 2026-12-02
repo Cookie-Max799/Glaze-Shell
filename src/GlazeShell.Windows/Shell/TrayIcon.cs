@@ -33,6 +33,8 @@ public sealed class TrayIcon : IDisposable
     /// видимое окно, если главное свёрнуто в трей, и просит работающий экземпляр показать его.
     /// </summary>
     internal const string ActivationMessageName = "GlazeShell.ShowMainWindow";
+    private const string RecoveryMessageName = "GlazeShell.RestoreWindowsUi";
+    private const string RecoveryReceiverProperty = "GlazeShell.UiRecoveryReceiver";
 
     private const string WindowClassNamePrefix = "GlazeShellTray";
 
@@ -57,6 +59,7 @@ public sealed class TrayIcon : IDisposable
     private nint _icon;
     private uint _threadId;
     private uint _activationMessage;
+    private uint _recoveryMessage;
     private uint _taskbarCreatedMessage;
     private bool _registered;
     private bool _ownsIcon;
@@ -77,6 +80,21 @@ public sealed class TrayIcon : IDisposable
 
     /// <summary>Просьба завершить приложение (пункт меню «Выход»).</summary>
     public event EventHandler? ExitRequested;
+    public event EventHandler? UiRecoveryRequested;
+
+    public static bool TryRequestUiRecovery()
+    {
+        var message = User32.RegisterWindowMessage(RecoveryMessageName);
+        if (message == 0) return false;
+        var sent = false;
+        User32.EnumWindows((hwnd, _) =>
+        {
+            if (User32.GetPropW(hwnd, RecoveryReceiverProperty) == 0) return true;
+            sent = User32.PostMessage(hwnd, message, 0, 0);
+            return !sent;
+        }, 0);
+        return sent;
+    }
 
     /// <summary>
     /// Создаёт значок трея. Возвращает <see langword="null"/>, если систему уведомлений
@@ -143,6 +161,7 @@ public sealed class TrayIcon : IDisposable
         {
             _threadId = Kernel32.GetCurrentThreadId();
             _activationMessage = User32.RegisterWindowMessage(ActivationMessageName);
+            _recoveryMessage = User32.RegisterWindowMessage(RecoveryMessageName);
             _taskbarCreatedMessage = User32.RegisterWindowMessage("TaskbarCreated");
 
             if (!RegisterClass())
@@ -169,6 +188,7 @@ public sealed class TrayIcon : IDisposable
             {
                 _icon = LoadApplicationIcon();
                 added = Volatile.Read(ref _disposed) == 0 && AddIcon();
+                if (added && _recoveryMessage != 0) _ = User32.SetPropW(_window, RecoveryReceiverProperty, 1);
             }
 
             _registered = added;
@@ -195,6 +215,7 @@ public sealed class TrayIcon : IDisposable
             _registered = false;
             if (_window != 0)
             {
+                _ = User32.RemovePropW(_window, RecoveryReceiverProperty);
                 RemoveIcon();
                 _ = User32.DestroyWindow(_window);
             }
@@ -221,6 +242,12 @@ public sealed class TrayIcon : IDisposable
         if (_activationMessage != 0 && message == _activationMessage)
         {
             Raise(OpenRequested);
+            return 0;
+        }
+
+        if (_recoveryMessage != 0 && message == _recoveryMessage)
+        {
+            Raise(UiRecoveryRequested);
             return 0;
         }
 

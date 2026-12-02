@@ -47,6 +47,9 @@ public sealed partial class SettingsWindow : Window
 
     private void OnResetPageClick(object sender, RoutedEventArgs e) => ViewModel.ResetSelectedPage();
 
+    private void OnTouchpadSettingsClick(object sender, RoutedEventArgs e) =>
+        ShellTargets.Open("ms-settings:devices-touchpad");
+
     private void OnClosed(object sender, WindowEventArgs args)
     {
         _settingsChanged.Dispose();

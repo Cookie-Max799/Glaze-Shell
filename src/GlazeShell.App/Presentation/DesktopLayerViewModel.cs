@@ -6,6 +6,7 @@ using GlazeShell.Core.Events;
 using GlazeShell.Core.Interfaces;
 using GlazeShell.Core.Models;
 using GlazeShell.Windows.Applications;
+using GlazeShell.Windows.Shell;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -31,15 +32,13 @@ public sealed class DesktopIconViewModel : INotifyPropertyChanged
         string tabId,
         string name,
         string? path,
-        double x,
-        double y)
+        bool isDesktopFile = false)
     {
         Id = id;
         TabId = tabId;
         _name = name;
         Path = path;
-        X = x;
-        Y = y;
+        IsDesktopFile = isDesktopFile;
         FallbackBrush = CreateFallbackBrush(id);
     }
 
@@ -90,11 +89,24 @@ public sealed class DesktopIconViewModel : INotifyPropertyChanged
     }
 
     public bool HasExecutablePath => _executablePath is { Length: > 0 };
+    internal string? ApplicationUserModelId { get; set; }
 
-    /// <summary>Позиция в DIP относительно левого верхнего угла рабочей области.</summary>
-    public double X { get; }
+    private double _iconSlotSize = 58;
+    public double IconSlotSize
+    {
+        get => _iconSlotSize;
+        set
+        {
+            if (_iconSlotSize != value)
+            {
+                _iconSlotSize = value;
+                OnPropertyChanged();
+            }
+        }
+    }
 
-    public double Y { get; }
+    public bool IsDesktopFile { get; }
+    internal bool HasCustomLabel { get; init; }
 
     public string Initial =>
         string.IsNullOrEmpty(Name) ? "?" : char.ToUpperInvariant(Name[0]).ToString();
@@ -103,6 +115,8 @@ public sealed class DesktopIconViewModel : INotifyPropertyChanged
     public Brush FallbackBrush { get; }
 
     public bool HasIcon => Icon is not null;
+    internal bool IconRequested { get; set; }
+    internal int IconRevision { get; set; }
 
     /// <summary>Показывает букву-заполнителю, пока иконка не загружена.</summary>
     public bool ShowPlaceholder => !HasIcon;
@@ -146,8 +160,8 @@ public sealed class DesktopIconViewModel : INotifyPropertyChanged
         }
 
         var hue = (hash % 360 + 360) % 360;
-        var from = ColorFromHsv(hue, 0.45, 0.62);
-        var to = ColorFromHsv(hue + 24, 0.55, 0.48);
+        var from = ColorFromHsv(hue, 0.45, 0.52);
+        var to = ColorFromHsv(hue + 24, 0.55, 0.42);
 
         var brush = new LinearGradientBrush
         {
@@ -186,19 +200,12 @@ public sealed class DesktopIconViewModel : INotifyPropertyChanged
 
 /// <summary>
 /// Представление безопасного слоя рабочего стола Glaze. Читает активную вкладку
-/// <see cref="IDesktopManager"/> и показывает её приложения значками; перестраивается по
-/// событию <see cref="DesktopChanged"/>. Позиции вычисляются сеткой сверху вниз слева
-/// направо; подпись и путь подставляются после асинхронного поиска приложения.
+/// <see cref="IDesktopManager"/> и показывает её приложения рядом с файлами рабочего
+/// стола. Сетка размещает значки по доступной ширине, а образы загружаются по мере показа.
 /// </summary>
 public sealed class DesktopLayerViewModel
 {
-    /// <summary>Размер ячейки сетки в DIP.</summary>
-    private const double CellWidth = 96;
-    private const double CellHeight = 112;
-    private const double OriginX = 16;
-    private const double OriginY = 16;
-    private const int MaxRows = 6;
-    private const int IconSize = 48;
+    private const int IconSize = 96;
 
     private readonly IDesktopManager _desktopManager;
     private readonly IApplicationManager _applications;
@@ -207,6 +214,16 @@ public sealed class DesktopLayerViewModel
     private readonly IDisposable _layoutSubscription;
     private bool _initialized;
     private bool _disposed;
+    private readonly string[] _desktopFolders =
+    [
+        Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory),
+    ];
+    private readonly List<FileSystemWatcher> _fileWatchers = [];
+    private readonly DispatcherQueueTimer _fileRefresh;
+    private IReadOnlyList<DesktopIconViewModel> _desktopFiles = [];
+    private int _fileRefreshQueued;
+    private int _fileScanGeneration;
 
     /// <summary>
     /// Поколение набора значков. Перестройка увеличивает его, а асинхронная загрузка иконки
@@ -228,6 +245,10 @@ public sealed class DesktopLayerViewModel
         ArgumentNullException.ThrowIfNull(events);
 
         _layoutSubscription = events.Subscribe<DesktopChanged>(OnDesktopChanged);
+        _fileRefresh = dispatcher.CreateTimer();
+        _fileRefresh.IsRepeating = false;
+        _fileRefresh.Interval = TimeSpan.FromMilliseconds(180);
+        _fileRefresh.Tick += (_, _) => _ = RefreshFilesAsync();
     }
 
     public ObservableCollection<DesktopIconViewModel> Icons { get; } = [];
@@ -244,6 +265,8 @@ public sealed class DesktopLayerViewModel
         }
 
         _initialized = true;
+        StartFileWatchers();
+        var files = RefreshFilesAsync();
 
         try
         {
@@ -254,12 +277,12 @@ public sealed class DesktopLayerViewModel
             Trace.WriteLine($"GlazeShell.DesktopLayer: application discovery failed. {exception}");
         }
 
+        await files;
         Rebuild();
     }
 
     /// <summary>
-    /// Открывает значок через <see cref="IApplicationLauncher.LaunchAsync"/>: слой
-    /// показывает приложения Glaze, а не файлы рабочего стола пользователя.
+    /// Открывает приложение Glaze или объект рабочего стола через оболочку Windows.
     /// </summary>
     public async Task ActivateAsync(DesktopIconViewModel icon)
     {
@@ -267,6 +290,12 @@ public sealed class DesktopLayerViewModel
 
         if (icon.Path is not { Length: > 0 } target)
         {
+            return;
+        }
+
+        if (icon.IsDesktopFile)
+        {
+            ShellTargets.Open(target);
             return;
         }
 
@@ -288,6 +317,8 @@ public sealed class DesktopLayerViewModel
     {
         ArgumentNullException.ThrowIfNull(icon);
 
+        if (icon.IsDesktopFile) return false;
+
         if (_desktopManager.RemoveApplication(icon.TabId, icon.Id))
         {
             return true;
@@ -297,61 +328,52 @@ public sealed class DesktopLayerViewModel
         return false;
     }
 
-    /// <summary>Загружает иконки для значков без изображения. Вызывается окном один раз.</summary>
-    public void LoadIcons()
+    internal void LoadIcon(DesktopIconViewModel icon)
     {
-        var generation = Volatile.Read(ref _generation);
-
-        // Снимок: перестройка набора идёт на этом же потоке, но загрузка ниже — асинхронная,
-        // и перебирать ObservableCollection, пока её меняют, нельзя.
-        foreach (var icon in Icons.ToList())
-        {
-            if (icon.HasIcon || icon.Path is not { Length: > 0 })
-            {
-                continue;
-            }
-
-            var captured = icon;
-
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    var path = await ResolveIconPathAsync(captured);
-                    var pixels = path is { Length: > 0 }
-                        ? ShellIconProvider.TryGetIcon(path, IconSize)
-                        : null;
-
-                    if (pixels is null)
-                    {
-                        return;
-                    }
-
-                    // Изображение создаётся на потоке интерфейса: WriteableBitmap к другому
-                    // потоку привязан нельзя.
-                    _ = _dispatcher.TryEnqueue(() => ApplyIcon(captured, pixels, generation));
-                }
-                catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
-                {
-                    Trace.WriteLine($"GlazeShell.DesktopLayer: icon for '{captured.Name}' failed. {exception}");
-                }
-            });
-        }
-    }
-
-    private void ApplyIcon(DesktopIconViewModel icon, IconPixels pixels, int generation)
-    {
-        if (_disposed || generation != Volatile.Read(ref _generation))
+        if (_disposed || icon.IconRequested)
         {
             return;
         }
+        icon.IconRequested = true;
+        var revision = ++icon.IconRevision;
 
-        var bitmap = IconBitmap.Create(pixels);
-
-        if (bitmap is not null)
+        _ = Task.Run(async () =>
         {
-            icon.Icon = bitmap;
-        }
+            IconPixels? pixels = null;
+            try
+            {
+                pixels = await ReadIconAsync(icon).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+            {
+                Trace.WriteLine($"GlazeShell.DesktopLayer: icon for '{icon.Id}' failed. {exception}");
+            }
+
+            _ = _dispatcher.TryEnqueue(() =>
+            {
+                if (!_disposed && revision == icon.IconRevision && Icons.Contains(icon) &&
+                    pixels is not null && IconBitmap.Create(pixels) is { } bitmap)
+                {
+                    icon.Icon = bitmap;
+                }
+            });
+        });
+    }
+
+    internal bool Rename(DesktopIconViewModel icon, string label) =>
+        !icon.IsDesktopFile && _desktopManager.RenameApplication(icon.TabId, icon.Id, label);
+
+    internal async Task<string?> FindApplicationIdAsync(DesktopIconViewModel icon)
+    {
+        if (!icon.IsDesktopFile || icon.Path is not { } path) return icon.Path;
+        var link = Path.GetExtension(path).Equals(".lnk", StringComparison.OrdinalIgnoreCase)
+            ? await Task.Run(() => ShellLinkResolver.TryResolve(path, out var target, out _) ? target : null)
+            : null;
+        var targetPath = link?.Path ?? path;
+        var applications = await _applications.DiscoverAsync();
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        return applications.FirstOrDefault(app => comparer.Equals(app.ExecutablePath, targetPath) &&
+            comparer.Equals(app.Arguments ?? "", link?.Arguments ?? ""))?.Id;
     }
 
     public void Dispose()
@@ -362,7 +384,114 @@ public sealed class DesktopLayerViewModel
         }
 
         _disposed = true;
+        _fileRefresh.Stop();
+        foreach (var watcher in _fileWatchers)
+        {
+            watcher.Dispose();
+        }
         _layoutSubscription.Dispose();
+    }
+
+    private void StartFileWatchers()
+    {
+        foreach (var folder in _desktopFolders.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!Directory.Exists(folder))
+            {
+                continue;
+            }
+
+            FileSystemWatcher? watcher = null;
+            try
+            {
+                watcher = new FileSystemWatcher(folder) { NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.Attributes };
+                watcher.Created += (_, _) => QueueFileRefresh();
+                watcher.Deleted += (_, _) => QueueFileRefresh();
+                watcher.Renamed += (_, _) => QueueFileRefresh();
+                watcher.Changed += (_, _) => QueueFileRefresh();
+                watcher.Error += (_, _) => QueueFileRefresh();
+                watcher.EnableRaisingEvents = true;
+                _fileWatchers.Add(watcher);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                watcher?.Dispose();
+                Trace.WriteLine($"GlazeShell.DesktopLayer: desktop changes cannot be watched. {exception}");
+            }
+        }
+    }
+
+    private void QueueFileRefresh()
+    {
+        if (Interlocked.Exchange(ref _fileRefreshQueued, 1) == 0 && !_dispatcher.TryEnqueue(() =>
+        {
+            Interlocked.Exchange(ref _fileRefreshQueued, 0);
+            if (!_disposed)
+            {
+                _fileRefresh.Stop();
+                _fileRefresh.Start();
+            }
+        }))
+        {
+            Interlocked.Exchange(ref _fileRefreshQueued, 0);
+        }
+    }
+
+    public async Task RefreshFilesAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var generation = ++_fileScanGeneration;
+        var paths = await Task.Run(ReadDesktopFiles);
+        if (_disposed || generation != _fileScanGeneration ||
+            _desktopFiles.Select(icon => icon.Path).SequenceEqual(paths, StringComparer.Ordinal))
+        {
+            return;
+        }
+
+        var previous = _desktopFiles.ToDictionary(icon => icon.Id, StringComparer.Ordinal);
+        var current = paths.ToHashSet(StringComparer.Ordinal);
+        foreach (var file in _desktopFiles.Where(file => !current.Contains(file.Id)))
+        {
+            Icons.Remove(file);
+        }
+
+        _desktopFiles = paths.Select(path => previous.TryGetValue(path, out var existing)
+            ? existing : new DesktopIconViewModel(path, string.Empty,
+                Path.GetExtension(path).Equals(".lnk", StringComparison.OrdinalIgnoreCase)
+                    ? Path.GetFileNameWithoutExtension(path) : Path.GetFileName(path), path, isDesktopFile: true)).ToArray();
+        foreach (var file in _desktopFiles.Where(file => !previous.ContainsKey(file.Id)))
+        {
+            Icons.Add(file);
+        }
+    }
+
+    private string[] ReadDesktopFiles()
+    {
+        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System };
+        foreach (var folder in _desktopFolders)
+        {
+            if (string.IsNullOrWhiteSpace(folder))
+            {
+                continue;
+            }
+
+            try
+            {
+                files.UnionWith(Directory.EnumerateFileSystemEntries(folder, "*", options));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                Trace.WriteLine($"GlazeShell.DesktopLayer: desktop folder could not be read. {exception}");
+            }
+        }
+
+        return files.OrderBy(Path.GetFileName, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     private void OnDesktopChanged(DesktopChanged message)
@@ -396,36 +525,21 @@ public sealed class DesktopLayerViewModel
                 string.Equals(candidate.Id, layout.ActiveTabId, StringComparison.Ordinal))
             ?? (layout.Tabs.Count > 0 ? layout.Tabs[0] : null);
 
-        if (tab is null)
+        if (tab is not null)
         {
-            return;
-        }
-
-        var row = 0;
-        var column = 0;
-
-        foreach (var category in tab.Categories)
-        {
-            foreach (var item in category.Items)
+            foreach (var category in tab.Categories)
             {
-                // Пока приложение не найдено, подписью служит ярлык или идентификатор;
-                // EnrichAsync подставит настоящее имя и загрузит иконку.
-                Icons.Add(new DesktopIconViewModel(
-                    item.Id,
-                    tab.Id,
-                    item.Label ?? item.ApplicationId,
-                    item.ApplicationId,
-                    OriginX + column * CellWidth,
-                    OriginY + row * CellHeight));
-
-                column++;
-
-                if (column >= MaxRows)
+                foreach (var item in category.Items)
                 {
-                    column = 0;
-                    row++;
+                    Icons.Add(new DesktopIconViewModel(item.Id, tab.Id,
+                        item.Label ?? item.ApplicationId, item.ApplicationId) { HasCustomLabel = item.Label is not null });
                 }
             }
+        }
+
+        foreach (var file in _desktopFiles)
+        {
+            Icons.Add(file);
         }
 
         _ = EnrichAsync(generation);
@@ -445,7 +559,7 @@ public sealed class DesktopLayerViewModel
                 return;
             }
 
-            if (icon.Path is not { Length: > 0 } applicationId)
+            if (icon.IsDesktopFile || icon.Path is not { Length: > 0 } applicationId)
             {
                 continue;
             }
@@ -454,13 +568,19 @@ public sealed class DesktopLayerViewModel
             {
                 var application = await _applications.GetAsync(applicationId);
 
+                if (_disposed || generation != _generation)
+                {
+                    return;
+                }
+
                 if (application is null)
                 {
                     continue;
                 }
 
-                icon.Name = application.Name;
+                if (!icon.HasCustomLabel) icon.Name = application.Name;
                 icon.ExecutablePath = application.ExecutablePath;
+                icon.ApplicationUserModelId = application.ApplicationUserModelId;
             }
             catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
             {
@@ -468,28 +588,38 @@ public sealed class DesktopLayerViewModel
             }
         }
 
-        if (!_disposed && generation == _generation)
-        {
-            LoadIcons();
-        }
     }
 
-    private async Task<string?> ResolveIconPathAsync(DesktopIconViewModel icon)
+    private async Task<IconPixels?> ReadIconAsync(DesktopIconViewModel icon)
     {
         if (icon.Path is not { Length: > 0 } applicationId)
         {
             return null;
         }
 
-        try
+        if (icon.IsDesktopFile)
         {
-            var application = await _applications.GetAsync(applicationId);
-            return application?.IconPath ?? application?.ExecutablePath;
+            var extension = Path.GetExtension(applicationId);
+            if (extension.Equals(".url", StringComparison.OrdinalIgnoreCase) &&
+                ShellIconProvider.TryReadInternetShortcutIcon(applicationId, IconSize) is { } internetIcon)
+                return internetIcon;
+            if (extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) &&
+                ShellLinkResolver.TryResolve(applicationId, out var link, out _) && link is not null)
+            {
+                return ShellIconProvider.TryReadResourceIcon(link.IconPath, link.IconIndex)
+                    ?? ShellIconProvider.TryGetIcon(applicationId, IconSize)
+                    ?? ShellIconProvider.TryGetIcon(link.Path, IconSize)
+                    ?? ShellIconProvider.TryReadResourceIcon(link.Path, 0);
+            }
+            return ShellIconProvider.TryGetIcon(applicationId, IconSize)
+                ?? ShellIconProvider.TryReadResourceIcon(applicationId, 0);
         }
-        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
-        {
-            Trace.WriteLine($"GlazeShell.DesktopLayer: icon path for '{applicationId}' failed. {exception}");
-            return null;
-        }
+
+        var application = await _applications.GetAsync(applicationId).ConfigureAwait(false);
+        return ShellIconProvider.TryGetApplicationIcon(application?.ApplicationUserModelId, IconSize)
+            ?? ShellIconProvider.TryReadResourceIcon(application?.IconPath, application?.IconIndex ?? 0)
+            ?? ShellIconProvider.TryGetIcon(application?.IconPath, IconSize)
+            ?? ShellIconProvider.TryGetIcon(application?.ExecutablePath, IconSize)
+            ?? ShellIconProvider.TryReadResourceIcon(application?.ExecutablePath, 0);
     }
 }

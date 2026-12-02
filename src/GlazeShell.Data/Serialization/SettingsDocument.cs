@@ -79,6 +79,8 @@ public sealed class SettingsDocument
     /// <summary>Прозрачность меню «Пуск» в процентах (0–90).</summary>
     public int? StartMenuTransparency { get; set; }
 
+    public StartMenuPosition? StartMenuPosition { get; set; }
+
     /// <summary>
     /// Скрывать панели, пока активно окно Glaze Shell. Отсутствие значения в старом
     /// документе означает включённое поведение.
@@ -175,6 +177,7 @@ public sealed class SettingsDocument
             DockSizePercent = settings.DockSizePercent,
             DockMaxWidthPercent = settings.DockMaxWidthPercent,
             StartMenuTransparency = settings.StartMenuTransparency,
+            StartMenuPosition = settings.StartMenuPosition,
             HidePanelsInGlazeShell = settings.HidePanelsInGlazeShell,
             TopBarHidesWithQuickSettings = settings.TopBarHidesWithQuickSettings,
             TopBarVolumePercent = settings.TopBarVolumePercent,
@@ -316,7 +319,8 @@ public static class SettingsDocumentMapper
             document.AltTabPanelDelayMs ?? UserSettings.DefaultAltTabPanelDelayMs,
             document.AltTabRestoreMinimized ?? false,
             document.DockSizePercent ?? UserSettings.DefaultDockSizePercent,
-            document.DockMaxWidthPercent ?? UserSettings.DefaultDockMaxWidthPercent);
+            document.DockMaxWidthPercent ?? UserSettings.DefaultDockMaxWidthPercent,
+            document.StartMenuPosition);
         diagnostics = Array.Empty<string>();
         return true;
     }

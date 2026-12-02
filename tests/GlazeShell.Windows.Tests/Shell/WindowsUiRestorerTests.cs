@@ -1,11 +1,40 @@
 using GlazeShell.Windows.Shell;
+using GlazeShell.Windows.Switching;
 using GlazeShell.Windows.Win32;
+using GlazeShell.Windows.WindowManagement;
 
 namespace GlazeShell.Windows.Tests.Shell;
 
 [TestClass]
 public sealed class WindowsUiRestorerTests
 {
+    [TestMethod]
+    public void DesktopLayerKeepsToolWindowStyleWhenThePresenterChangesIt()
+    {
+        var window = User32.CreateWindowExW(0, "Static", "Test desktop layer", 0, 0, 0, 100, 100,
+            0, 0, 0, 0);
+        Assert.AreNotEqual(nint.Zero, window);
+        try
+        {
+            using var registration = new DesktopLayerRegistration(window, () => { });
+            _ = User32.SetWindowLongPtr(window, User32.GwlExStyle, (nint)(User32.WsExAppWindow | User32.WsExClientEdge));
+            _ = User32.SetWindowLongPtr(window, User32.GwlStyle, (nint)(User32.WsCaption | User32.WsThickFrame));
+            OverlayWindow.EnsureDesktopLayerStyles(window);
+
+            var style = User32.GetWindowLongPtr(window, User32.GwlExStyle);
+            var frame = User32.GetWindowLongPtr(window, User32.GwlStyle);
+            Assert.AreEqual(User32.WsExToolWindow, style & User32.WsExToolWindow);
+            Assert.AreEqual(0L, style & (User32.WsExAppWindow | User32.WsExClientEdge));
+            Assert.AreEqual(0L, frame & (User32.WsCaption | User32.WsThickFrame));
+            Assert.IsTrue(OverlayWindow.IsDesktopLayer(window));
+            Assert.IsFalse(SwitchableApplicationProvider.TryGetGroupId(window, out _));
+        }
+        finally
+        {
+            _ = User32.DestroyWindow(window);
+        }
+    }
+
     [TestMethod]
     public void WindowBehindTheMonitorEdgeIsOutside()
     {
@@ -33,6 +62,30 @@ public sealed class WindowsUiRestorerTests
         var window = new Rect { Left = 2000, Top = 100, Right = 3000, Bottom = 400 };
 
         Assert.IsFalse(WindowsUiRestorer.IsOutsideMonitor(window, monitor));
+    }
+
+    [TestMethod]
+    public void DesktopLayerIsInsertedAboveItsHost()
+    {
+        var host = User32.CreateWindowExW(0, "Static", "Test desktop host", 0, 0, 0, 100, 100,
+            0, 0, 0, 0);
+        var layer = User32.CreateWindowExW(0, "Static", "Test desktop layer", 0, 0, 0, 100, 100,
+            0, 0, 0, 0);
+        try
+        {
+            Assert.AreNotEqual(nint.Zero, host);
+            Assert.AreNotEqual(nint.Zero, layer);
+            Assert.IsTrue(User32.SetWindowPos(layer, User32.HwndBottom, 0, 0, 0, 0,
+                User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate));
+            Assert.IsTrue(WindowsUiRestorer.PositionAboveDesktopHost(layer, host));
+            Assert.AreEqual(layer, User32.GetWindow(host, User32.GwPreviousWindow));
+            Assert.IsTrue(WindowsUiRestorer.PositionAboveDesktopHost(layer, host));
+        }
+        finally
+        {
+            if (layer != 0) _ = User32.DestroyWindow(layer);
+            if (host != 0) _ = User32.DestroyWindow(host);
+        }
     }
 
     [TestMethod]

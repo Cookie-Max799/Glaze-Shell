@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace GlazeShell.App.Presentation;
@@ -25,6 +26,8 @@ public sealed class StartMenuItemViewModel : INotifyPropertyChanged
     public string? ExecutablePath { get; }
 
     /// <summary>Значок; приходит из фона позже и обновляет плитку по уведомлению.</summary>
+    public Visibility PlaceholderVisibility => Icon is null ? Visibility.Visible : Visibility.Collapsed;
+
     public WriteableBitmap? Icon
     {
         get => _icon;
@@ -37,6 +40,7 @@ public sealed class StartMenuItemViewModel : INotifyPropertyChanged
 
             _icon = value;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Icon)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PlaceholderVisibility)));
         }
     }
 

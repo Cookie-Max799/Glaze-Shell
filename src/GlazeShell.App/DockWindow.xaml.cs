@@ -112,6 +112,7 @@ public sealed partial class DockWindow : Window
     /// <summary>Активное окно и признак «чужая программа» — от него зависит видимость док-панели.</summary>
     private nint _foregroundHwnd;
     private bool _foreignForeground;
+    private bool _desktopForeground;
 
     /// <summary>Активно окно Glaze Shell: при включённой настройке dock убирается.</summary>
     private bool _ownForeground;
@@ -138,15 +139,13 @@ public sealed partial class DockWindow : Window
 
     /// <summary>Откуда начался текущий выезд/уход и когда он стартовал.</summary>
     private double _revealFrom = 1.0;
-    private DateTimeOffset _revealStepStart = DateTimeOffset.UtcNow;
+    private long _revealStepStart;
 
     /// <summary>
-    /// Отдельный таймер собственно движения панели (≈60 кадров/с). Он работает только пока
+    /// Цикл отрисовки движения панели. Он работает только пока
     /// выезд или уход не завершён, поэтому в покое dock не будит поток интерфейса лишний раз.
     /// </summary>
-    private readonly DispatcherTimer _revealWatch = new() { Interval = TimeSpan.FromMilliseconds(16) };
-
-    private bool _revealWatchRunning;
+    private readonly UiFrameLoop _revealWatch;
 
     private int _dockLeft;
     private int _dockTop;
@@ -202,6 +201,7 @@ public sealed partial class DockWindow : Window
         ViewModel = new DockViewModel(applications, launcher, windows, settings, events, DispatcherQueue);
 
         InitializeComponent();
+        _revealWatch = new UiFrameLoop(DispatcherQueue, RenderReveal);
         DockScroll.ViewChanged += (_, _) => _lastCursorX = null;
         AppWindow.IsShownInSwitchers = false;
         Title = "Glaze Shell — Dock";
@@ -220,7 +220,6 @@ public sealed partial class DockWindow : Window
         _displayChanged = events.Subscribe<DisplayChanged>(OnDisplayChanged);
 
         _cursorWatch.Tick += OnCursorWatchTick;
-        _revealWatch.Tick += OnRevealWatchTick;
 
         Activated += OnActivated;
 
@@ -232,7 +231,6 @@ public sealed partial class DockWindow : Window
             _cursorWatch.Stop();
             _cursorWatch.Tick -= OnCursorWatchTick;
             _revealWatch.Stop();
-            _revealWatch.Tick -= OnRevealWatchTick;
             Activated -= OnActivated;
             ViewModel.StartRequested -= OnStartRequested;
             ViewModel.Items.CollectionChanged -= OnItemsChanged;
@@ -289,7 +287,7 @@ public sealed partial class DockWindow : Window
 
     internal void EndPanelSwitch(bool dismiss)
     {
-        _windowSwitch.End(dismiss, _reveal);
+        _windowSwitch.End(dismiss);
         if (dismiss)
         {
             _revealUntil = DateTimeOffset.MinValue;
@@ -506,7 +504,10 @@ public sealed partial class DockWindow : Window
             return;
         }
 
-        AppWindow.MoveAndResize(placement);
+        if (placement.Width == _appliedPlacement.Width && placement.Height == _appliedPlacement.Height)
+            AppWindow.Move(new PointInt32(placement.X, placement.Y));
+        else
+            AppWindow.MoveAndResize(placement);
         _appliedPlacement = placement;
     }
 
@@ -624,6 +625,20 @@ public sealed partial class DockWindow : Window
         storyboard.Begin();
     }
 
+    internal bool IsPointerOverStartTile()
+    {
+        if (_hwnd == 0 || !AppWindow.IsVisible || TileAt(0) is not { DataContext: DockItemViewModel { IsStart: true } } tile ||
+            !OverlayWindow.TryGetCursorPosition(_hwnd, out var x, out var y))
+        {
+            return false;
+        }
+
+        var cursor = new Point(x / _deviceScale, y / _deviceScale);
+        var bounds = tile.TransformToVisual(Root).TransformBounds(new Rect(0, 0, tile.ActualWidth, tile.ActualHeight));
+        return cursor.X >= 0 && cursor.Y >= 0 && cursor.X < Root.ActualWidth && cursor.Y < Root.ActualHeight &&
+            bounds.Contains(cursor);
+    }
+
     private void OnStartRequested(object? sender, EventArgs e) =>
         StartRequested?.Invoke(this, EventArgs.Empty);
 
@@ -715,26 +730,33 @@ public sealed partial class DockWindow : Window
     {
         if (!OverlayWindow.TryGetForegroundWindow(out var hwnd, out var processId))
         {
+            if (_desktopForeground || Application.Current is App { IsStartMenuOpen: true })
+            {
+                return;
+            }
+
             _foregroundHwnd = 0;
             // Нет активного окна (свайп, Task View): dock убирается, иначе висит над списком.
             ApplyForegroundState(own: false, foreign: true);
             return;
         }
 
-        if (hwnd == _foregroundHwnd || (Application.Current as App)?.IsStartMenuWindow(hwnd) == true)
-        {
-            return;
-        }
-
-        if (processId != _ownProcessId && (Application.Current as App)?.IsReplacedSystemMenu(processId) == true)
+        if (hwnd == _foregroundHwnd)
         {
             return;
         }
 
         _foregroundHwnd = hwnd;
+        if (Application.Current is App app && (app.IsStartMenuWindow(hwnd) ||
+            (_desktopForeground && processId == _ownProcessId && app.IsPanelWindow(hwnd)) ||
+            (processId != _ownProcessId && app.IsReplacedSystemMenu(processId))))
+        {
+            return;
+        }
 
-        var own = processId == _ownProcessId;
-        var foreign = !own && !ShellForeground.IsDesktopOrShellUi(hwnd, processId);
+        _desktopForeground = (Application.Current as App)?.IsDesktopWindow(hwnd, processId) == true;
+        var own = !_desktopForeground && processId == _ownProcessId;
+        var foreign = !_desktopForeground && !own && !ShellForeground.IsDesktopOrShellUi(hwnd, processId);
 
         ApplyForegroundState(own, foreign);
     }
@@ -765,11 +787,17 @@ public sealed partial class DockWindow : Window
     /// Видимость панели. На рабочем столе dock виден всегда; в чужом приложении уезжает
     /// за нижний край и вызывается клавишей Windows или касанием нижней кромки экрана.
     /// Пока курсор над панелью, она остаётся раскрытой, чтобы не исчезать под рукой.
-    /// Здесь считается только цель: движение выполняет <see cref="OnRevealWatchTick"/>,
+    /// Здесь считается только цель: движение выполняет <see cref="RenderReveal"/>,
     /// чтобы шаг анимации не зависел от частоты таймера курсора.
     /// </summary>
     private void UpdateReveal()
     {
+        if (_desktopForeground)
+        {
+            SetRevealTarget(1);
+            return;
+        }
+
         if (_windowSwitch.Pending)
         {
             return;
@@ -859,7 +887,7 @@ public sealed partial class DockWindow : Window
         var changed = Math.Abs(_revealTarget - target) > 0.001;
         _revealTarget = target;
 
-        if (!changed && _revealWatchRunning)
+        if (!changed && _revealWatch.IsRunning)
         {
             return;
         }
@@ -871,31 +899,12 @@ public sealed partial class DockWindow : Window
             return;
         }
 
-        if (_revealWatchRunning)
-        {
-            // Цель сменилась на полпути (курсор вернулся во время ухода): движение
-            // продолжается от текущего места, а не прыгает к прежнему отсчёту.
-            _revealFrom = _reveal;
-            _revealStepStart = DateTimeOffset.UtcNow;
-            return;
-        }
-
-        _revealWatchRunning = true;
         _revealFrom = _reveal;
-        _revealStepStart = DateTimeOffset.UtcNow;
+        _revealStepStart = System.Diagnostics.Stopwatch.GetTimestamp();
         _revealWatch.Start();
     }
 
-    private void StopRevealWatch()
-    {
-        if (!_revealWatchRunning)
-        {
-            return;
-        }
-
-        _revealWatch.Stop();
-        _revealWatchRunning = false;
-    }
+    private void StopRevealWatch() => _revealWatch.Stop();
 
     /// <summary>
     /// Шаг анимации выезда: прогресс идёт от стартового значения к цели за фиксированное
@@ -903,16 +912,14 @@ public sealed partial class DockWindow : Window
     /// постоянные 0.25 за кадр таймера курсора (30 кадров/с), из-за чего панель дёргалась:
     /// первые кадры двигали её на четверть пути, последние — на доли пикселя.
     /// </summary>
-    private void OnRevealWatchTick(object? sender, object e)
+    private void RenderReveal()
     {
         if (_hwnd == 0)
         {
             _revealWatch.Stop();
-            _revealWatchRunning = false;
             return;
         }
 
-        var now = DateTimeOffset.UtcNow;
         var target = _revealTarget;
 
         // Доступность (I5): при «уменьшить движение» панель перескакивает к цели.
@@ -921,19 +928,16 @@ public sealed partial class DockWindow : Window
             _reveal = target;
             ApplyDockPlacement();
             _revealWatch.Stop();
-            _revealWatchRunning = false;
             return;
         }
 
         var duration = target >= _revealFrom ? RevealOpenDuration :
             _windowSwitch.Closing ? TimeSpan.FromMilliseconds(PanelSwitchState.CloseMilliseconds) : RevealCloseDuration;
-        var progress = duration > TimeSpan.Zero
-            ? Math.Clamp((now - _revealStepStart).TotalMilliseconds / duration.TotalMilliseconds, 0.0, 1.0)
-            : 1.0;
+        var progress = UiFrameLoop.Progress(_revealStepStart, duration.TotalMilliseconds);
 
         // Синусоидальный ease-in-out: нулевая скорость на обоих концах, поэтому панель
         // не стартует рывком и не «щёлкает» об кромку в конце.
-        var eased = 0.5 - (Math.Cos(Math.PI * progress) / 2.0);
+        var eased = UiFrameLoop.Ease(progress);
         _reveal = _revealFrom + ((target - _revealFrom) * eased);
 
         if (progress >= 1.0)
@@ -946,7 +950,6 @@ public sealed partial class DockWindow : Window
         if (progress >= 1.0)
         {
             _revealWatch.Stop();
-            _revealWatchRunning = false;
         }
     }
 
@@ -1008,7 +1011,7 @@ public sealed partial class DockWindow : Window
             screenX >= _appliedPlacement.X && screenX < _appliedPlacement.X + _appliedPlacement.Width &&
             screenY >= _appliedPlacement.Y && screenY < _appliedPlacement.Y + _appliedPlacement.Height;
 
-        var interval = inside || _revealWatchRunning ? ActiveCursorInterval : IdleCursorInterval;
+        var interval = inside ? ActiveCursorInterval : IdleCursorInterval;
         if (_cursorWatch.Interval != interval)
         {
             _cursorWatch.Interval = interval;

@@ -327,6 +327,26 @@ public sealed class DesktopManager : IDesktopManager
         });
     }
 
+    public bool RenameApplication(string tabId, string itemId, string label)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tabId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(itemId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(label);
+        return Mutate(layout =>
+        {
+            var tabIndex = FindTab(layout, tabId);
+            if (tabIndex < 0) return null;
+            var tab = layout.Tabs[tabIndex];
+            var categoryIndex = FindCategoryByItem(tab, itemId);
+            if (categoryIndex < 0) return null;
+            var categories = tab.Categories.ToArray();
+            var category = categories[categoryIndex];
+            categories[categoryIndex] = category.With(items: category.Items.Select(item => SameId(item.Id, itemId)
+                ? new DesktopItem(item.Id, item.ApplicationId, item.Order, label) : item).ToArray());
+            return ReplaceTab(layout, tabIndex, tab.With(categories: categories));
+        });
+    }
+
     public bool MoveApplication(string tabId, string itemId, string? targetCategoryId = null, int newOrder = 0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tabId);

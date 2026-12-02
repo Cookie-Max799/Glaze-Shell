@@ -118,7 +118,8 @@ public sealed record UserSettings
         int altTabPanelDelayMs = DefaultAltTabPanelDelayMs,
         bool altTabRestoreMinimized = false,
         int dockSizePercent = DefaultDockSizePercent,
-        int dockMaxWidthPercent = DefaultDockMaxWidthPercent)
+        int dockMaxWidthPercent = DefaultDockMaxWidthPercent,
+        StartMenuPosition? startMenuPosition = null)
     {
         Language = ModelValidation.Required(language, nameof(language));
         ActiveThemeId = ModelValidation.Optional(activeThemeId, nameof(activeThemeId));
@@ -143,6 +144,7 @@ public sealed record UserSettings
         TopBarTransparency = NormalizeTransparency(topBarTransparency);
         DockTransparency = NormalizeTransparency(dockTransparency);
         StartMenuTransparency = NormalizeTransparency(startMenuTransparency);
+        StartMenuPosition = startMenuPosition;
         HidePanelsInGlazeShell = hidePanelsInGlazeShell;
         TopBarHidesWithQuickSettings = topBarHidesWithQuickSettings;
         TopBarVolumePercent = topBarVolumePercent;
@@ -286,6 +288,8 @@ public sealed record UserSettings
     /// что это большая панель посреди экрана, а не полоса у кромки.
     /// </summary>
     public int StartMenuTransparency { get; }
+
+    public StartMenuPosition? StartMenuPosition { get; }
 
     /// <summary>
     /// Скрывать верхнюю и нижнюю панели, пока активно окно Glaze Shell. Когда фокус уходит

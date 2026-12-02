@@ -30,6 +30,8 @@ public interface IDesktopManager
 
     bool RemoveApplication(string tabId, string itemId);
 
+    bool RenameApplication(string tabId, string itemId, string label);
+
     bool MoveApplication(string tabId, string itemId, string? targetCategoryId = null, int newOrder = 0);
 
     bool AssignTabToMonitor(string tabId, string? monitorId);

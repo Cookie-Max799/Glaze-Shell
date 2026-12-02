@@ -100,14 +100,27 @@ public static class VirtualDesktopStrip
         return result;
     }
 
-    public static void PlaceOverviewOnDesktop(nint window, Guid desktop) =>
+    public static bool PlaceWindowOnDesktop(nint window, Guid desktop)
+    {
+        var placed = false;
         UseWindowDesktopManager(manager =>
         {
             if (!manager.IsWindowOnCurrentVirtualDesktop(window))
             {
                 manager.MoveWindowToDesktop(window, ref desktop);
             }
+            placed = true;
         });
+        return placed;
+    }
+
+    public static bool EnsureWindowOnCurrentDesktop(nint window)
+    {
+        if (Dwmapi.DwmGetWindowAttribute(window, Dwmapi.DwmwaCloaked, out var cloak, sizeof(int)) < 0 ||
+            (cloak & 2) == 0) return true;
+        var current = Read().FirstOrDefault(slot => slot.IsCurrent)?.Id;
+        return current is { } desktop && PlaceWindowOnDesktop(window, desktop);
+    }
 
     private static void UseWindowDesktopManager(Action<IWindowDesktopManager> run)
     {

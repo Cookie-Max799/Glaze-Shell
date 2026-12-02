@@ -19,7 +19,8 @@ internal static class TopBarPopupMotion
     {
         var opacity = element.Opacity;
         var previousOffset = (element.RenderTransform as TranslateTransform)?.Y ?? 0;
-        if (Running.TryGetValue(element, out var previous))
+        var reversing = Running.TryGetValue(element, out var previous);
+        if (previous is not null)
         {
             previous.Stop();
             Running.Remove(element);
@@ -28,19 +29,21 @@ internal static class TopBarPopupMotion
         if (reduceMotion)
         {
             element.Opacity = 1;
+            element.RenderTransform = null;
             completed?.Invoke();
             return;
         }
 
-        if (showing) element.Opacity = 1;
-
-        var translation = new TranslateTransform();
+        var fromOpacity = showing && !reversing ? 0 : opacity;
+        var fromOffset = showing && !reversing ? -8 : previousOffset;
+        element.Opacity = fromOpacity;
+        var translation = new TranslateTransform { Y = fromOffset };
         element.RenderTransform = translation;
         var time = TimeSpan.FromMilliseconds(showing ? 300 : HideMilliseconds);
         var storyboard = new Storyboard();
         var slide = new DoubleAnimation
         {
-            From = showing ? -8 : previousOffset,
+            From = fromOffset,
             To = showing ? 0 : -6,
             Duration = time,
             EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
@@ -51,7 +54,7 @@ internal static class TopBarPopupMotion
 
         var fade = new DoubleAnimation
         {
-            From = showing ? 0 : opacity,
+            From = fromOpacity,
             To = showing ? 1 : 0,
             Duration = time,
             EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
@@ -69,8 +72,10 @@ internal static class TopBarPopupMotion
             }
 
             Running.Remove(element);
-            completed?.Invoke();
+            element.Opacity = showing ? 1 : 0;
+            translation.Y = showing ? 0 : -6;
             storyboard.Stop();
+            completed?.Invoke();
         };
         storyboard.Begin();
     }

@@ -100,7 +100,7 @@ public sealed class SwitchableApplicationProvider
     {
         groupId = string.Empty;
 
-        if (hwnd == 0 || !User32.IsWindow(hwnd))
+        if (hwnd == 0 || !User32.IsWindow(hwnd) || OverlayWindow.IsDesktopLayer(hwnd))
         {
             return false;
         }
@@ -232,7 +232,8 @@ public sealed class SwitchableApplicationProvider
     private static bool IsSwitchable(nint hwnd, string title, bool includeOtherDesktops = false)
     {
         var cloak = CloakFlags(hwnd);
-        if (!User32.IsWindowVisible(hwnd) || (cloak != 0 && !(includeOtherDesktops && cloak == CloakedByShell)))
+        if (OverlayWindow.IsDesktopLayer(hwnd) || !User32.IsWindowVisible(hwnd) ||
+            (cloak != 0 && !(includeOtherDesktops && cloak == CloakedByShell)))
         {
             return false;
         }

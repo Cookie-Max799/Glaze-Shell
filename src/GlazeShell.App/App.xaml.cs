@@ -33,6 +33,9 @@ namespace GlazeShell.App;
 #pragma warning disable CA1001 // App не IDisposable, ресурсы высвобождаются в Shutdown()
 public partial class App : Application
 {
+    private const long StartGestureDebounceMilliseconds = 280;
+    private long? _lastStartGesture;
+
     /// <summary>
     /// Пауза перед повторным закрытием поиска Windows: во время анимации открытия окно
     /// игнорирует <c>WM_CLOSE</c>, и первое сообщение пропадает.
@@ -44,15 +47,6 @@ public partial class App : Application
     /// и может появиться снова, если процесс пересоздал его после первого закрытия.
     /// </summary>
     private const int SystemSearchDismissAttempts = 5;
-
-    /// <summary>
-    /// Интервал дедупликации резервных событий системного окна.
-    /// </summary>
-    private const long GestureDebounceMilliseconds = 200;
-
-    /// <summary>Момент последней обработки жеста (мс с запуска системы).</summary>
-    private long? _lastGestureTick;
-    private bool _lastGestureWasFallback;
 
     private readonly FileLogger _logger;
     private readonly RecoveryCommandLineOptions _commandLine;
@@ -90,14 +84,15 @@ public partial class App : Application
     private SettingsWindow? _settingsWindow;
 
     /// <summary>
-    /// Скрытие системной панели задач, пока dock её заменяет (A1). Состояние живёт
-    /// в настройке <see cref="GlazeShell.Core.Models.UserSettings.DockReplacesTaskbar"/>.
+    /// Скрытие системной панели задач, пока активен интерфейс Glaze Shell.
     /// </summary>
     private TaskbarHider? _taskbarHider;
+    private bool _replaceTaskbar;
+    private bool _startMenuOpen;
 
     /// <summary>
     /// Упреждающее скрытие системных окон (поиск, «Пуск», Widgets), открываемых жестом
-    /// тачпада: окна скрываются в момент показа, до отрисовки, без вспышки на экране.
+    /// тачпада: скрытие запрашивается при показе или активации системного окна.
     /// </summary>
     private GestureSystemWindowSuppressor? _gestureSuppressor;
 
@@ -123,6 +118,8 @@ public partial class App : Application
     /// </summary>
     private GlobalHotkey? _hotkey;
     private GlobalHotkey? _gestureHotkey;
+    private GlobalHotkey? _desktopGestureHotkey;
+    private bool _desktopTransitionActive;
 
     /// <summary>
     /// Редкая горячая клавиша восстановления интерфейса Windows (I2). Регистрируется всегда,
@@ -194,7 +191,7 @@ public partial class App : Application
     /// </summary>
     private Action? _applyUiMode;
 
-    private Core.Models.UserSettings? _settingsBeforeUiRecovery;
+    private bool _eventSourcesStarted;
 
     private IDisposable? _settingsChangedSubscription;
 
@@ -202,7 +199,6 @@ public partial class App : Application
     /// Подписка на смену активного окна: системный поиск, открытый жестом в обход хука,
     /// закрывается, а вместо него показывается интерфейс Glaze Shell.
     /// </summary>
-    private IDisposable? _foregroundSubscription;
 
     /// <summary>
     /// Повторное закрытие поиска Windows после анимации открытия. Таймер хранится
@@ -357,10 +353,6 @@ public partial class App : Application
             themeApplicator);
         _window = window;
 
-        // Системный поиск, открытый жестом тачпада в обход клавиатурного хука, закрывается
-        // и заменяется интерфейсом Glaze Shell. Подписка живёт столько же, сколько окно.
-        _foregroundSubscription = eventManager.Subscribe<ForegroundWindowChanged>(OnSystemSearchOpened);
-
         // Проводник Glaze Shell (E1/E2): создаётся лениво и переиспользуется — повторное
         // открытие показывает уже существующее окно и, если передана папка, переходит в неё.
         void OpenExplorer(string? path)
@@ -427,9 +419,6 @@ public partial class App : Application
         // Кнопка «Восстановить UI» в главном окне возвращает системный интерфейс на место.
         window.RecoveryRequested += (_, _) => RestoreWindowsUi("the main window");
         window.RestoreGlazeRequested += (_, _) => RestoreGlazeShellUi();
-
-        // Кнопка доступна и в безопасном режиме: именно ею из него и выходят.
-        window.SetGlazeRestoreAvailable(true);
 
         // Верхняя панель создаётся до активации главного окна: панель показывается без
         // перехвата фокуса, поэтому фокус остаётся у главного окна.
@@ -539,28 +528,12 @@ public partial class App : Application
                     discovery,
                     launcher,
                     eventManager,
-                    monitorManager);
-                _desktopLayer.AnimateLaunch = async (icon, origin) =>
-                {
-                    if (themeApplicator.ReduceMotion || icon.ExecutablePath is not { Length: > 0 } path)
-                    {
-                        return;
-                    }
-
-                    for (var attempt = 0; attempt < 20; attempt++)
-                    {
-                        if (windowManager.GetForegroundWindow() is { } active &&
-                            string.Equals(active.ExecutablePath, path, StringComparison.OrdinalIgnoreCase) &&
-                            long.TryParse(active.Id, System.Globalization.NumberStyles.HexNumber,
-                                System.Globalization.CultureInfo.InvariantCulture, out var handle))
-                        {
-                            await PlayWindowTransitionAsync((nint)handle, origin, WindowTransitionKind.OpenFromIcon);
-                            return;
-                        }
-
-                        await Task.Delay(50);
-                    }
-                };
+                    monitorManager,
+                    themeApplicator,
+                    store,
+                    _logger);
+                _desktopLayer.OpenGlazeSettings = OpenSettings;
+                _desktopLayer.PinToDock = TryPinToDock;
             }
             else
             {
@@ -612,7 +585,11 @@ public partial class App : Application
                 _topBar?.EndPanelSwitch(dismiss);
                 _dock?.EndPanelSwitch(dismiss);
             };
-            controller.DesktopChanged += (id, name) => _topBar?.ShowDesktopChanged(id, name);
+            controller.DesktopChanged += (id, name) =>
+            {
+                _desktopLayer?.RefreshDesktopPlacement();
+                _topBar?.ShowDesktopChanged(id, name);
+            };
 
             if (controller.Start())
             {
@@ -624,27 +601,47 @@ public partial class App : Application
             }
         }
 
+        void ToggleDesktopRequested(object? sender, EventArgs args) =>
+            RunOnUiThread(() => _ = ToggleDesktopAsync(themeApplicator));
+
         void ApplyStartMenu(bool enabled)
         {
             if (!enabled)
             {
                 _gestureHotkey?.Dispose();
                 _gestureHotkey = null;
+                _desktopGestureHotkey?.Dispose();
+                _desktopGestureHotkey = null;
                 _searchDismissTimer?.Stop();
-                _startMenu?.HideMenu();
-                _lastGestureTick = null;
+                _startMenu?.Close();
+                _startMenu = null;
+                _lastStartGesture = null;
                 return;
             }
 
             if (_startMenu is null)
             {
-                _startMenu = new StartMenuWindow(themeApplicator, monitorManager, settingsManager, eventManager);
+                _startMenu = new StartMenuWindow(themeApplicator, monitorManager, settingsManager, eventManager,
+                    () => _dock?.IsPointerOverStartTile() == true);
+                _startMenu.MenuVisibilityChanged += (_, visible) => _startMenuOpen = visible;
                 _startMenu.ItemActivated += OnStartMenuItemActivated;
                 _startMenu.PinToggleRequested += OnStartMenuPinToggleRequested;
                 _startMenu.SettingsRequested += (_, _) => OpenSettings();
                 _startMenu.ExplorerRequested += (_, _) => OpenExplorer(null);
                 _startMenu.MainWindowRequested += (_, _) => window.ShowFromTray();
                 _ = LoadStartMenuItemsAsync();
+            }
+
+            if (_desktopGestureHotkey is null)
+            {
+                _desktopGestureHotkey = GlobalHotkey.TryRegister(
+                    GlobalHotkey.Modifier.Control | GlobalHotkey.Modifier.Alt | GlobalHotkey.Modifier.NoRepeat,
+                    (uint)'D',
+                    exception => _logger.Write(GlazeLogLevel.Error, "Gesture", "The desktop hotkey handler failed.", exception));
+                if (_desktopGestureHotkey is not null)
+                {
+                    _desktopGestureHotkey.Pressed += ToggleDesktopRequested;
+                }
             }
 
             if (_gestureHotkey is null)
@@ -669,54 +666,63 @@ public partial class App : Application
         // перезапуска Explorer; при выходе панель возвращается на место.
         void ApplyTaskbarReplacement(bool enabled)
         {
-            if (enabled)
+            if (_replaceTaskbar != enabled)
             {
-                _taskbarHider ??= new TaskbarHider();
-                _taskbarHider.Hide();
+                _replaceTaskbar = enabled;
+                UpdateTaskbarVisibility();
+            }
+        }
 
-                // Пока системная панель задач скрыта, штатное меню «Пуск» не нужно:
-                // клавиша Windows перехватывается и показывает панели Glaze Shell,
-                // а меню приложений открывается левой плиткой dock.
-                if (_winKeyInterceptor is null)
+        void ApplySystemMenuReplacement(bool enabled, bool taskbarReplaced)
+        {
+            if (!enabled)
+            {
+                _winKeyInterceptor?.Dispose();
+                _winKeyInterceptor = null;
+                _gestureSuppressor?.Dispose();
+                _gestureSuppressor = null;
+                _searchDismissTimer?.Stop();
+                _searchDismissTimer = null;
+                return;
+            }
+
+            if (_winKeyInterceptor is null)
+            {
+                var interceptor = new WindowsKeyInterceptor(
+                    exception => _logger.Write(GlazeLogLevel.Error, "WinKey", "The Windows key handler failed.", exception));
+                interceptor.Pressed += OnWindowsKeyPressed;
+                interceptor.GesturePressed += OnWindowsKeyGesture;
+                interceptor.DesktopTogglePressed += ToggleDesktopRequested;
+                if (interceptor.Start())
                 {
-                    _winKeyInterceptor = new WindowsKeyInterceptor(
-                        exception => _logger.Write(GlazeLogLevel.Error, "WinKey", "The Windows key handler failed.", exception));
-                    _winKeyInterceptor.Pressed += OnWindowsKeyPressed;
-                    _winKeyInterceptor.GesturePressed += OnWindowsKeyGesture;
-
-                    if (_winKeyInterceptor.Start())
-                    {
-                        _winKeyInterceptor.SetEnabled(true);
-                    }
-                    else
-                    {
-                        _logger.Write(GlazeLogLevel.Warning, "WinKey", "The low-level keyboard hook was not installed; the Start menu opens as usual.");
-                        _winKeyInterceptor.Dispose();
-                        _winKeyInterceptor = null;
-                    }
+                    _winKeyInterceptor = interceptor;
                 }
                 else
                 {
-                    _winKeyInterceptor.SetEnabled(true);
+                    _logger.Write(GlazeLogLevel.Warning, "WinKey", "The low-level keyboard hook was not installed.");
+                    interceptor.Dispose();
                 }
+            }
 
-                // Упреждающий подавитель: скрывает окна поиска, «Пуска» и Widgets в момент
-                // показа, поэтому жест тачпада не оставляет на экране вспышки системного окна.
-                if (_gestureSuppressor is null)
-                {
-                    _gestureSuppressor = new GestureSystemWindowSuppressor(_logger);
-                    _gestureSuppressor.Start();
-                }
-
-                _gestureSuppressor.SetEnabled(true);
+            _winKeyInterceptor?.SetEnabled(true, taskbarReplaced);
+            if (_gestureSuppressor is null)
+            {
+                var suppressor = new GestureSystemWindowSuppressor(_logger);
+                _gestureSuppressor = suppressor;
+                suppressor.SystemWindowShown += (hwnd, processId) =>
+                    RunOnUiThread(() =>
+                    {
+                        if (ReferenceEquals(_gestureSuppressor, suppressor))
+                        {
+                            OnSystemSearchOpened(hwnd, processId);
+                        }
+                    });
+                suppressor.SetEnabled(true, taskbarReplaced);
+                suppressor.Start();
             }
             else
             {
-                _winKeyInterceptor?.SetEnabled(false);
-                _gestureSuppressor?.SetEnabled(false);
-                _searchDismissTimer?.Stop();
-                _taskbarHider?.Dispose();
-                _taskbarHider = null;
+                _gestureSuppressor.SetEnabled(true, taskbarReplaced);
             }
         }
 
@@ -730,45 +736,28 @@ public partial class App : Application
         void ApplyUiMode()
         {
             var current = settingsManager.GetSettings();
+            if (_safeMode)
+            {
+                ApplyAppSwitcher(false);
+                _windowTransition?.Close();
+                _windowTransition = null;
+            }
             ApplyTopBar(!_safeMode && current.TopBarEnabled);
             ApplyDock(!_safeMode && current.DockEnabled);
             ApplyStartMenu(!_safeMode && (current.TopBarEnabled || current.DockEnabled));
-            ApplyTaskbarReplacement(
-                !_safeMode &&
-                current.DockEnabled &&
-                current.DockReplacesTaskbar);
+            ApplyTaskbarReplacement(IsShellUiActive);
+            ApplySystemMenuReplacement(IsShellUiActive, _replaceTaskbar);
             ApplyDesktopLayer(!_safeMode && current.GlazeDesktopLayerEnabled);
-            ApplyAppSwitcher(!_safeMode && current.AltTabSwitcherEnabled);
+            _desktopLayer?.UpdateAppearance(current.TopBarEnabled, current.DockEnabled, current.DockSizePercent);
+            if (_desktopLayer is { } layer)
+                layer.DockReplacesTaskbar = _replaceTaskbar;
+            if (!_safeMode) ApplyAppSwitcher(current.AltTabSwitcherEnabled);
+            UpdateSearchHotkey();
         }
 
         _applyUiMode = ApplyUiMode;
         ApplyUiMode();
         ApplySystemAppearance();
-
-        // Автонастройка жеста «тап тремя пальцами» (Windows 11): выполняется один раз
-        // до регистрации горячих клавиш, чтобы жест сразу открывал меню Glaze Shell
-        // вместо системного поиска. Безопасный режим ничего не меняет в системе.
-        if (!_safeMode)
-        {
-            new PrecisionTouchpadConfigurator(_logger).ConfigureIfNeeded();
-        }
-
-        _hotkey = GlobalHotkey.TryRegister(
-            GlobalHotkey.Modifier.Control,
-            (uint)'K',
-            exception => _logger.Write(GlazeLogLevel.Error, "Hotkey", "The Ctrl K handler failed.", exception));
-
-        if (_hotkey is not null)
-        {
-            _hotkey.Pressed += OnHotkeyPressed;
-        }
-        else
-        {
-            _logger.Write(
-                GlazeLogLevel.Warning,
-                "Hotkey",
-                "The Ctrl K shortcut is unavailable; it is probably taken by another application.");
-        }
 
         // Редкая клавиша восстановления (I2) и сторож: оба работают и в безопасном режиме,
         // потому что это единственный путь вернуть системный интерфейс.
@@ -796,7 +785,7 @@ public partial class App : Application
             // поэтому ни одно событие не теряется между подпиской и первым проходом источника.
             try
             {
-                ReportEventStatus(eventSources.Start());
+                StartEventSources(eventSources);
             }
             catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException)
             {
@@ -824,6 +813,7 @@ public partial class App : Application
             _trayIcon.OpenRequested += (_, _) => window.ShowFromTray();
             _trayIcon.SettingsRequested += (_, _) => window.DispatcherQueue.TryEnqueue(OpenSettings);
             _trayIcon.ExitRequested += (_, _) => window.CloseForExit();
+            _trayIcon.UiRecoveryRequested += (_, _) => RestoreWindowsUi("the command line");
 
             _logger.Write(GlazeLogLevel.Information, "Tray", "The tray icon was successfully created.");
         }
@@ -1002,6 +992,11 @@ public partial class App : Application
     {
         try
         {
+            if (TrayIcon.TryRequestUiRecovery())
+            {
+                Environment.Exit(0);
+                return;
+            }
             var result = WindowsUiRestorer.Restore();
             RestoreSystemAppearanceFromDisk();
 
@@ -1159,19 +1154,14 @@ public partial class App : Application
 
         try
         {
+            _safeMode = true;
+            _applyUiMode?.Invoke();
             if (_settingsManager is not null)
             {
-                _settingsBeforeUiRecovery ??= _settingsManager.GetSettings();
-                _settingsManager.SetSettings(Core.Settings.UserSettingsEditor.With(
-                    _settingsManager.GetSettings(),
-                    topBarEnabled: false,
-                    dockEnabled: false,
-                    dockReplacesTaskbar: false));
+                var current = _settingsManager.GetSettings();
+                if (!current.SafeModeEnabled)
+                    _settingsManager.SetSettings(Core.Settings.UserSettingsEditor.With(current, safeModeEnabled: true));
             }
-
-            _taskbarHider?.Dispose();
-            _taskbarHider = null;
-
             var result = WindowsUiRestorer.Restore();
 
             // Оформление Windows тоже возвращается к исходному: «Восстановить UI»
@@ -1182,9 +1172,7 @@ public partial class App : Application
             _logger.Write(
                 GlazeLogLevel.Information,
                 "Recovery",
-                result.HasChanges
-                    ? $"The Windows interface was restored from {source}. {string.Join(" ", result.Notes)}"
-                    : $"The Windows interface was requested from {source}, but nothing had to be changed.");
+                $"Glaze shell integrations were disabled from {source}. {string.Join(" ", result.Notes)}");
         }
         catch (Exception exception)
         {
@@ -1204,7 +1192,6 @@ public partial class App : Application
         if (_safeMode)
         {
             _safeMode = false;
-            _window?.DispatcherQueue.TryEnqueue(() => (_window as MainWindow)?.SetGlazeRestoreAvailable(true));
 
             // История падений сбрасывается: иначе следующий запуск снова уйдёт в безопасный
             // режим, хотя пользователь явно вернул интерфейс.
@@ -1222,7 +1209,7 @@ public partial class App : Application
             {
                 try
                 {
-                    ReportEventStatus(sources.Start());
+                    StartEventSources(sources);
                 }
                 catch (Exception exception)
                 {
@@ -1233,14 +1220,18 @@ public partial class App : Application
 
         try
         {
-            var previous = _settingsBeforeUiRecovery;
-            _settingsManager.SetSettings(Core.Settings.UserSettingsEditor.With(
-                _settingsManager.GetSettings(),
-                topBarEnabled: previous?.TopBarEnabled ?? true,
-                dockEnabled: previous?.DockEnabled ?? true,
-                dockReplacesTaskbar: previous?.DockReplacesTaskbar ?? true));
-            _settingsBeforeUiRecovery = null;
-            _applyUiMode?.Invoke();
+            var current = _settingsManager.GetSettings();
+            var resumed = Core.Settings.UserSettingsEditor.ResumeGlazeUi(current);
+            if (ReferenceEquals(current, resumed))
+            {
+                _applyUiMode?.Invoke();
+                ApplySystemAppearance();
+            }
+            else
+            {
+                _settingsManager.SetSettings(resumed);
+            }
+            RevealPanels();
             _logger.Write(GlazeLogLevel.Information, "Recovery", "The Glaze Shell interface was restored from the main window.");
         }
         catch (Exception exception)
@@ -1271,122 +1262,130 @@ public partial class App : Application
     private void OnWindowsKeyPressed(object? sender, EventArgs e) =>
         RunOnUiThread(() =>
         {
-            if (!IsShellUiActive || _taskbarHider is null)
+            if (!IsShellUiActive)
             {
                 return;
             }
 
-            // Нажатие Windows всегда показывает панели: прежний toggle по «видим ли сейчас»
-            // ошибался во время анимаций (IsRevealed ещё старое) и оставлял панели
-            // навсегда скрытыми — верхняя и нижняя полосы переставали отзываться.
-            // Скрытие выполняют штатные пути: клик мимо, уход курсора, чужое окно.
-            _topBar?.SetSuppressed(false);
-            _dock?.SetSuppressed(false);
-            RevealPanels();
+            TogglePanels();
         });
 
+    private void TogglePanels()
+    {
+        if (OverlayWindow.TryGetForegroundWindow(out var hwnd, out var processId) &&
+            IsDesktopWindow(hwnd, processId))
+        {
+            RevealPanels();
+            return;
+        }
+
+        if (_topBar?.IsRevealed == true || _dock?.IsRevealed == true)
+        {
+            _topBar?.SetSuppressed(true);
+            _dock?.SetSuppressed(true);
+        }
+        else
+        {
+            RevealPanels();
+        }
+    }
+
+    internal bool IsDesktopWindow(nint hwnd, uint processId) =>
+        _desktopLayer?.OwnsWindow(hwnd) == true || ShellForeground.IsDesktop(hwnd, processId);
+
+    internal bool IsPanelWindow(nint hwnd) =>
+        (_topBar is { } topBar && hwnd == WinRT.Interop.WindowNative.GetWindowHandle(topBar)) ||
+        (_dock is { } dock && hwnd == WinRT.Interop.WindowNative.GetWindowHandle(dock));
+
+    private void UpdateTaskbarVisibility()
+    {
+        if (!_safeMode && _replaceTaskbar)
+        {
+            _taskbarHider ??= new TaskbarHider();
+            _ = _taskbarHider.Hide();
+        }
+        else
+        {
+            _ = _taskbarHider?.Restore();
+        }
+    }
+
     private bool IsShellUiActive => !_safeMode && (_topBar is not null || _dock is not null);
+
+    internal bool IsStartMenuOpen => _startMenuOpen;
 
     internal bool IsStartMenuWindow(nint hwnd) => _startMenu?.OwnsWindow(hwnd) == true;
 
     internal bool IsReplacedSystemMenu(uint processId) =>
-        IsShellUiActive && _taskbarHider is not null && ShellForeground.IsGestureSystemUi(processId);
+        IsShellUiActive && (ShellForeground.IsStartOrSearchUi(processId) ||
+            (_replaceTaskbar && ShellForeground.IsWidgetsUi(processId)));
 
-    private void OnGestureHotkeyPressed(object? sender, EventArgs e) =>
-        RunOnUiThread(() =>
-        {
-            if (IsShellUiActive)
-            {
-                _startMenu?.Toggle();
-            }
-        });
+    private void OnGestureHotkeyPressed(object? sender, EventArgs e) => RunOnUiThread(() => ToggleStartMenuFromGesture());
 
-    private void OnWindowsKeyGesture(object? sender, EventArgs e) =>
-        RunOnUiThread(() =>
-        {
-            if (IsShellUiActive && _taskbarHider is not null)
-            {
-                HandleGestureMenu(fromFallback: false);
-            }
-        });
+    private void OnWindowsKeyGesture(object? sender, EventArgs e) => RunOnUiThread(() => ToggleStartMenuFromGesture());
 
-    /// <summary>
-    /// Системный поиск вышел на передний план в обход клавиатурного хука: закрываем его
-    /// и показываем интерфейс Glaze Shell, чтобы жест тачпада не оставлял окно Windows.
-    /// </summary>
-    private void OnSystemSearchOpened(ForegroundWindowChanged changed)
+    private void OnSystemSearchOpened(nint hwnd, uint processId)
     {
-        if (changed.Window is not { } window || !ShellForeground.IsGestureSystemUi((uint)window.ProcessId))
+        if (!IsReplacedSystemMenu(processId) || _startMenu is null)
         {
             return;
         }
 
-        RunOnUiThread(() =>
+        if (ShellForeground.IsSystemStartUi(processId))
         {
-            if (!IsShellUiActive || _taskbarHider is null)
+            TogglePanels();
+        }
+        else
+        {
+            ToggleStartMenuFromGesture(fromSystemSearch: true);
+        }
+        _searchDismissTimer?.Stop();
+        _searchDismissTimer = _window?.DispatcherQueue.CreateTimer();
+        if (_searchDismissTimer is not { } timer)
+        {
+            return;
+        }
+
+        var attempts = 0;
+        timer.Interval = SystemSearchDismissRetry;
+        timer.IsRepeating = true;
+        timer.Tick += (_, _) =>
+        {
+            if (IsReplacedSystemMenu(processId))
             {
-                return;
+                WindowManager.DismissGestureSystemWindow(hwnd, processId);
             }
-
-            if (!WindowManager.TryGetGestureSystemWindow(window.Id, (uint)window.ProcessId, out var hwnd))
+            if (++attempts >= SystemSearchDismissAttempts)
             {
-                return;
+                timer.Stop();
             }
-
-            WindowManager.DismissGestureSystemWindow(hwnd, (uint)window.ProcessId);
-            HandleGestureMenu(fromFallback: true);
-
-            _searchDismissTimer?.Stop();
-            _searchDismissTimer = _window?.DispatcherQueue.CreateTimer();
-            if (_searchDismissTimer is not { } timer)
-            {
-                return;
-            }
-
-            var attempts = 0;
-            timer.Interval = SystemSearchDismissRetry;
-            timer.IsRepeating = true;
-            timer.Tick += (_, _) =>
-            {
-                WindowManager.DismissGestureSystemWindow(hwnd, (uint)window.ProcessId);
-
-                if (++attempts >= SystemSearchDismissAttempts)
-                {
-                    timer.Stop();
-                }
-            };
-            timer.Start();
-        });
+        };
+        timer.Start();
     }
 
-    /// <summary>
-    /// Один жест может прийти двумя путями сразу: как Win+S через хук и как системный
-    /// поиск, открытый драйвером тачпада в обход клавиатуры. Первый путь открывает меню,
-    /// второй закрывает поиск; без общего «замка» второй обработчик тут же переключал бы
-    /// меню обратно и панели оставались бы скрытыми.
-    /// </summary>
-    private void HandleGestureMenu(bool fromFallback)
+    private void ToggleStartMenuFromGesture(bool fromSystemSearch = false)
     {
-        if (_startMenu is null)
+        if (!IsShellUiActive || _startMenu is not { } menu)
         {
             return;
         }
 
         var now = Environment.TickCount64;
-        if (_lastGestureTick is { } last && now - last < GestureDebounceMilliseconds &&
-            (fromFallback || _lastGestureWasFallback))
+        if (_lastStartGesture is { } previous && now - previous < StartGestureDebounceMilliseconds)
         {
-            if (!fromFallback)
-            {
-                _lastGestureWasFallback = false;
-            }
-
+            menu.RestoreInput();
             return;
         }
 
-        _lastGestureTick = now;
-        _lastGestureWasFallback = fromFallback;
-        _startMenu.Toggle();
+        _lastStartGesture = now;
+        if (fromSystemSearch && _startMenuOpen)
+        {
+            menu.HideMenu();
+        }
+        else
+        {
+            menu.Toggle();
+        }
     }
 
     /// <summary>Выполняет действие в потоке интерфейса, откуда бы его ни вызвали.</summary>
@@ -1403,11 +1402,68 @@ public partial class App : Application
         _ = window.DispatcherQueue.TryEnqueue(() => action());
     }
 
-    private Task PlayWindowTransitionAsync(nint handle, PixelRect? origin, WindowTransitionKind kind)
+    private async Task ToggleDesktopAsync(ThemeApplicator themes)
     {
+        if (!IsShellUiActive || _desktopTransitionActive)
+        {
+            return;
+        }
+
+        _desktopTransitionActive = true;
         try
         {
-            _windowTransition ??= new WindowTransitionWindow { KeepPanelsAbove = KeepPanelsAbove };
+            _startMenu?.HideMenu();
+            if (themes.ReduceMotion ||
+                !OverlayWindow.TryGetForegroundWindow(out var active, out var processId) || IsStartMenuWindow(active))
+            {
+                _ = DesktopActions.ToggleDesktop();
+                return;
+            }
+
+            if (!IsDesktopWindow(active, processId))
+            {
+                await PlayWindowTransitionAsync(active, null, WindowTransitionKind.Close);
+                if (IsShellUiActive)
+                {
+                    _ = DesktopActions.ToggleDesktop();
+                }
+
+                return;
+            }
+
+            if (!DesktopActions.ToggleDesktop())
+            {
+                return;
+            }
+
+            for (var attempt = 0; attempt < 12 && IsShellUiActive; attempt++)
+            {
+                await Task.Delay(20);
+                if (IsShellUiActive && OverlayWindow.TryGetForegroundWindow(out var restored, out var restoredProcess) &&
+                    restored != active && !IsStartMenuWindow(restored) && !IsPanelWindow(restored) &&
+                    !IsDesktopWindow(restored, restoredProcess))
+                {
+                    await PlayWindowTransitionAsync(restored, null, WindowTransitionKind.OpenQuick);
+                    return;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            _logger.Write(GlazeLogLevel.Warning, "WindowTransition", "The desktop transition could not complete.", exception);
+        }
+        finally
+        {
+            _desktopTransitionActive = false;
+        }
+    }
+
+    private Task PlayWindowTransitionAsync(nint handle, PixelRect? origin, WindowTransitionKind kind)
+    {
+        if (_safeMode) return Task.CompletedTask;
+        try
+        {
+            _windowTransition ??= new WindowTransitionWindow();
             return _windowTransition.PlayAsync(handle, origin, kind);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
@@ -1436,21 +1492,26 @@ public partial class App : Application
         _dock?.Reveal();
     }
 
-    private void OnDockStartRequested(object? sender, EventArgs e) => ShowStartMenu();
-
-    private void ShowStartMenu() => _startMenu?.Toggle();
+    private void OnDockStartRequested(object? sender, EventArgs e) => _startMenu?.Toggle();
 
     private void OnStartMenuItemActivated(object? sender, StartMenuItemViewModel item)
     {
+        var menu = sender as StartMenuWindow;
         _ = Task.Run(async () =>
         {
             try
             {
-                await _launcher!.LaunchAsync(item.ApplicationId);
+                var result = await _launcher!.LaunchAsync(item.ApplicationId);
+                if (!result.Started)
+                {
+                    _logger.Write(GlazeLogLevel.Warning, "StartMenu", $"Launching '{item.ApplicationId}' failed: {result.Error}");
+                    RunOnUiThread(() => menu?.ShowLaunchError(item));
+                }
             }
             catch (Exception exception)
             {
                 _logger.Write(GlazeLogLevel.Error, "StartMenu", $"Launching '{item.ApplicationId}' failed.", exception);
+                RunOnUiThread(() => menu?.ShowLaunchError(item));
             }
         });
     }
@@ -1477,7 +1538,8 @@ public partial class App : Application
         }
         else if (pinned.Count < Core.Models.UserSettings.MaxDockPinnedApps)
         {
-            pinned.Add(item.ApplicationId);
+            _ = TryPinToDock(item.ApplicationId);
+            return;
         }
         else
         {
@@ -1487,55 +1549,78 @@ public partial class App : Application
         _settingsManager.SetSettings(Core.Settings.UserSettingsEditor.With(settings, dockPinnedApps: pinned));
     }
 
+    private bool TryPinToDock(string applicationId)
+    {
+        if (_settingsManager is null) return false;
+        var settings = _settingsManager.GetSettings();
+        if (settings.DockPinnedApps.Contains(applicationId, StringComparer.OrdinalIgnoreCase)) return true;
+        if (settings.DockPinnedApps.Count >= Core.Models.UserSettings.MaxDockPinnedApps) return false;
+        _settingsManager.SetSettings(Core.Settings.UserSettingsEditor.With(settings,
+            dockPinnedApps: settings.DockPinnedApps.Append(applicationId).ToArray()));
+        return true;
+    }
+
     /// <summary>Заполняет меню «Пуск» приложениями каталога и догружает их значки.</summary>
     private async Task LoadStartMenuItemsAsync()
     {
+        var menu = _startMenu;
+        if (menu is null)
+        {
+            return;
+        }
+
         try
         {
-            var iconPixels = _startMenu?.IconRequestPixels ?? 96;
+            var iconPixels = menu.IconRequestPixels;
             var applications = _applications is null
                 ? []
                 : await _applications.DiscoverAsync();
 
-            var items = applications
-                .Where(app => !string.IsNullOrWhiteSpace(app.ExecutablePath) || !string.IsNullOrWhiteSpace(app.ApplicationUserModelId))
-                .Take(60)
-                .Select(app => new StartMenuItemViewModel(app.Id, app.Name, app.ExecutablePath))
-                .ToList();
+            if (!ReferenceEquals(menu, _startMenu))
+            {
+                return;
+            }
 
-            _window?.DispatcherQueue.TryEnqueue(() => _startMenu?.SetItems(items));
+            var entries = applications
+                .OrderBy(app => app.Name, StringComparer.CurrentCultureIgnoreCase)
+                .Select(app => (Item: new StartMenuItemViewModel(app.Id, app.Name, app.ExecutablePath),
+                    app.ApplicationUserModelId))
+                .ToArray();
+
+            menu.SetItems(entries.Select(entry => entry.Item).ToArray());
 
             await Task.Run(() =>
             {
-                foreach (var item in items)
+                foreach (var (item, appUserModelId) in entries)
                 {
-                    if (string.IsNullOrEmpty(item.ExecutablePath))
+                    if (menu.IsClosed)
                     {
-                        continue;
+                        break;
                     }
 
-                    var pixels = ShellIconProvider.TryGetIcon(item.ExecutablePath, iconPixels);
+                    var pixels = ShellIconProvider.TryGetApplicationIcon(appUserModelId, iconPixels)
+                        ?? ShellIconProvider.TryGetIcon(item.ExecutablePath, iconPixels);
 
-                    if (pixels is null)
+                    if (pixels is not null)
                     {
-                        continue;
-                    }
-
-                    _window?.DispatcherQueue.TryEnqueue(() =>
-                    {
-                        var source = IconBitmap.Create(pixels);
-
-                        if (source is not null)
+                        menu.DispatcherQueue.TryEnqueue(() =>
                         {
-                            item.Icon = source;
-                        }
-                    });
+                            if (ReferenceEquals(menu, _startMenu))
+                            {
+                                item.Icon = IconBitmap.Create(pixels);
+                            }
+                        });
+                    }
                 }
             });
         }
         catch (Exception exception)
         {
             _logger.Write(GlazeLogLevel.Error, "StartMenu", "Loading start menu items failed.", exception);
+            if (ReferenceEquals(menu, _startMenu))
+            {
+                menu.SetCatalogFailed();
+            }
         }
     }
 
@@ -1583,6 +1668,8 @@ public partial class App : Application
         // данных ниже сорвётся, пользователь не останется без системной панели.
         TryShutdownStep("taskbar", () =>
         {
+            _replaceTaskbar = false;
+            _startMenuOpen = false;
             _taskbarHider?.Dispose();
             _taskbarHider = null;
         });
@@ -1595,6 +1682,8 @@ public partial class App : Application
             _hotkey = null;
             _gestureHotkey?.Dispose();
             _gestureHotkey = null;
+            _desktopGestureHotkey?.Dispose();
+            _desktopGestureHotkey = null;
         });
 
         TryShutdownStep("tray", () =>
@@ -1655,10 +1744,8 @@ public partial class App : Application
             _recoveryStore?.Save(new RecoverySnapshot(SessionCompleted: true, _crashes?.Crashes ?? []));
         });
 
-        TryShutdownStep("foreground watcher", () =>
+        TryShutdownStep("system menu dismissal", () =>
         {
-            _foregroundSubscription?.Dispose();
-            _foregroundSubscription = null;
             _searchDismissTimer?.Stop();
             _searchDismissTimer = null;
         });
@@ -1934,20 +2021,27 @@ public partial class App : Application
     /// слушателя, поэтому <see cref="TopBarWindow.FocusSearch"/> сам переключается на
     /// поток интерфейса.
     /// </summary>
-    private void OnHotkeyPressed(object? sender, EventArgs e)
+    private void UpdateSearchHotkey()
     {
-        var topBar = _topBar;
-
-        if (topBar is null)
+        if (_topBar is null)
         {
-            _logger.Write(
-                GlazeLogLevel.Information,
-                "Hotkey",
-                "The Ctrl K shortcut was pressed, but the top bar is disabled.");
+            _hotkey?.Dispose();
+            _hotkey = null;
             return;
         }
+        if (_hotkey is not null) return;
+        _hotkey = GlobalHotkey.TryRegister(GlobalHotkey.Modifier.Control, (uint)'K',
+            exception => _logger.Write(GlazeLogLevel.Error, "Hotkey", "The Ctrl K handler failed.", exception));
+        if (_hotkey is not null) _hotkey.Pressed += OnHotkeyPressed;
+    }
 
-        topBar.FocusSearch();
+    private void OnHotkeyPressed(object? sender, EventArgs e) => _topBar?.FocusSearch();
+
+    private void StartEventSources(ShellEventCoordinator sources)
+    {
+        if (_eventSourcesStarted) return;
+        ReportEventStatus(sources.Start());
+        _eventSourcesStarted = true;
     }
 
     /// <summary>

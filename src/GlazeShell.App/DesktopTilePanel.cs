@@ -1,0 +1,91 @@
+using GlazeShell.Core.Display;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Windows.Foundation;
+
+namespace GlazeShell.App;
+
+public sealed class DesktopTilePanel : Panel
+{
+    private DesktopGridPreferences _preferences = new();
+    private Size _viewport;
+    private double _verticalOffset;
+    internal Action<Presentation.DesktopIconViewModel>? LoadIcon { get; set; }
+    internal DesktopGridGeometry? Geometry { get; private set; }
+    internal IReadOnlyDictionary<string, DesktopGridPoint> Positions { get; private set; } =
+        new Dictionary<string, DesktopGridPoint>(StringComparer.Ordinal);
+
+    internal void Configure(DesktopGridPreferences preferences, Size viewport)
+    {
+        if (ReferenceEquals(_preferences, preferences) && _viewport == viewport)
+        {
+            return;
+        }
+        _preferences = preferences;
+        _viewport = viewport;
+        InvalidateMeasure();
+    }
+
+    internal static string Key(Presentation.DesktopIconViewModel icon) =>
+        icon.IsDesktopFile ? "file:" + icon.Id : $"app:{icon.TabId}:{icon.Id}";
+
+    internal void UpdateViewport(double verticalOffset)
+    {
+        _verticalOffset = verticalOffset;
+        LoadVisibleIcons();
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        var width = _viewport.Width > 0 ? _viewport.Width : double.IsFinite(availableSize.Width) ? availableSize.Width : 126;
+        var height = _viewport.Height > 0 ? _viewport.Height : 122;
+        var geometry = new DesktopGridGeometry(width, height, Children.Count, _preferences.IconSize, _preferences.Spacing);
+        Geometry = geometry;
+        var order = Children.OfType<GridViewItem>().Select(container => container.Content)
+            .OfType<Presentation.DesktopIconViewModel>().Select(Key).ToArray();
+        var preferred = _preferences.Placements.ToDictionary(p => p.Key, p => new DesktopGridPoint(p.X, p.Y), StringComparer.Ordinal);
+        Positions = geometry.Arrange(order, preferred, _preferences.AutoArrange, _preferences.Snap);
+
+        foreach (var child in Children)
+        {
+            child.Measure(new Size(geometry.TileWidth, geometry.TileHeight));
+        }
+        return new Size(geometry.Width, geometry.Height);
+    }
+
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        if (Geometry is not { } geometry)
+        {
+            return finalSize;
+        }
+        foreach (var child in Children)
+        {
+            if (child is FrameworkElement { } element &&
+                (element as GridViewItem)?.Content is Presentation.DesktopIconViewModel icon &&
+                Positions.TryGetValue(Key(icon), out var point))
+            {
+                child.Arrange(new Rect(point.X, point.Y, geometry.TileWidth, geometry.TileHeight));
+            }
+        }
+        LoadVisibleIcons();
+        return finalSize;
+    }
+
+    private void LoadVisibleIcons()
+    {
+        if (LoadIcon is not { } load || Geometry is not { } geometry) return;
+        var firstY = _verticalOffset - geometry.StepY;
+        var lastY = _verticalOffset + _viewport.Height + geometry.StepY;
+        foreach (var child in Children)
+        {
+            if (child is GridViewItem { Content: Presentation.DesktopIconViewModel icon } &&
+                Positions.TryGetValue(Key(icon), out var position) &&
+                position.Y >= firstY && position.Y <= lastY)
+            {
+                icon.IconSlotSize = _preferences.IconSize + 10;
+                load(icon);
+            }
+        }
+    }
+}

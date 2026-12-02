@@ -1,15 +1,20 @@
 using GlazeShell.App.Presentation;
 using GlazeShell.App.Theming;
 using GlazeShell.Core.Display;
+using GlazeShell.Core.Events;
 using GlazeShell.Core.Interfaces;
 using GlazeShell.Core.Models;
+using GlazeShell.Data.Persistence;
+using GlazeShell.Infrastructure.Logging;
 using GlazeShell.Windows.Shell;
+using GlazeShell.Windows.Switching;
 using GlazeShell.Windows.WindowManagement;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
 
 namespace GlazeShell.App;
@@ -23,20 +28,38 @@ namespace GlazeShell.App;
 public sealed partial class DesktopLayerWindow : Window
 {
     private readonly ShellMonitorTarget _monitorTarget;
+    private readonly IMonitorManager _monitors;
+    private readonly ThemeApplicator _themes;
+    private readonly IDisposable _displayChanged;
+    private readonly IDisposable _foregroundChanged;
+    private readonly FileLogger _logger;
+    private double _topInset;
+    private double _bottomInset;
     private nint _hwnd;
+
+    internal bool OwnsWindow(nint hwnd) => hwnd != 0 && hwnd == _hwnd && !_closed;
     private bool _closed;
-    private MenuFlyout? _contextFlyout;
+    private bool _iconsReady;
+    private bool _hidExplorerIcons;
+    private bool? _desktopLayerPlaced;
+    private FlyoutBase? _contextFlyout;
 
     public DesktopLayerWindow(
         IDesktopManager desktopManager,
         IApplicationManager applications,
         IApplicationLauncher launcher,
         IEventManager events,
-        IMonitorManager monitors)
+        IMonitorManager monitors,
+        ThemeApplicator themes,
+        JsonUserDataStore store,
+        FileLogger logger)
     {
         ArgumentNullException.ThrowIfNull(monitors);
 
         _monitorTarget = new ShellMonitorTarget(monitors);
+        _monitors = monitors;
+        _themes = themes;
+        _logger = logger;
 
         ViewModel = new DesktopLayerViewModel(
             desktopManager,
@@ -45,7 +68,18 @@ public sealed partial class DesktopLayerWindow : Window
             events,
             DispatcherQueue);
 
+        _gridStore = store;
+        _grid = store.LoadDesktopGrid();
         InitializeComponent();
+        InitializeGridInteraction();
+        _displayChanged = events.Subscribe<DisplayChanged>(OnDisplayChanged);
+        _foregroundChanged = events.Subscribe<ForegroundWindowChanged>(_ => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_closed && _pointerStart is null && _contextFlyout is null && _desktopDialog is null)
+                PlaceAtDesktopLevel();
+        }));
+        Root.SizeChanged += (_, _) => UpdateGridInsets();
+        _themes.ApplyFromSettings(Root);
 
         AppWindow.IsShownInSwitchers = false;
         Title = "Glaze Shell — Desktop Layer";
@@ -61,12 +95,18 @@ public sealed partial class DesktopLayerWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            _contextFlyout?.Hide();
+            _desktopDialog?.Hide();
+            Root.ReleasePointerCaptures();
+            _displayChanged.Dispose();
+            _foregroundChanged.Dispose();
+            ViewModel.Icons.CollectionChanged -= OnDesktopItemsChanged;
             ViewModel.Dispose();
             Activated -= OnActivated;
 
             // Значки Explorer возвращаются при любом закрытии слоя: пользователь не должен
             // остаться с пустым рабочим столом, если слой выключили или приложение вышло.
-            ShowExplorerIcons();
+            if (_hidExplorerIcons) ShowExplorerIcons();
             AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
         };
 
@@ -74,30 +114,46 @@ public sealed partial class DesktopLayerWindow : Window
         // значки, чтобы падение не оставило рабочий стол без них.
         AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
 
-        _ = ViewModel.InitializeAsync();
+        _ = InitializeDesktopAsync();
     }
 
     public DesktopLayerViewModel ViewModel { get; }
+    internal Action? OpenGlazeSettings { get; set; }
+    internal Func<string, bool>? PinToDock { get; set; }
+    internal bool DockReplacesTaskbar { get; set; }
+    internal bool DockAvailable { get; private set; }
 
-    internal Func<DesktopIconViewModel, PixelRect, Task>? AnimateLaunch { get; set; }
-
-    private async Task OpenIconAsync(DesktopIconViewModel icon, FrameworkElement tile)
+    internal void UpdateAppearance(bool topBar, bool dock, int dockSizePercent)
     {
-        var center = tile.TransformToVisual(Root).TransformPoint(
-            new global::Windows.Foundation.Point(tile.ActualWidth / 2, tile.ActualHeight / 2));
-        var scale = OverlayWindow.GetScaleFactor(_hwnd);
-        var position = AppWindow.Position;
-        var origin = new PixelRect(position.X + (int)Math.Round(center.X * scale),
-            position.Y + (int)Math.Round(center.Y * scale), 1, 1);
-
-        await ViewModel.ActivateAsync(icon);
-        if (!_closed && AnimateLaunch is { } animate)
-        {
-            await animate(icon, origin);
-        }
+        _topInset = topBar ? 50 : 20;
+        DockAvailable = dock;
+        _bottomInset = dock ? Math.Clamp(72 * dockSizePercent / 100.0, 56, 126) : 20;
+        _themes.ApplyFromSettings(Root);
+        UpdateGridInsets();
+        UpdatePlacement();
     }
 
-    private void OnProcessExit(object? sender, EventArgs e) => ShowExplorerIcons();
+    private void UpdateGridInsets()
+    {
+        var available = Math.Max(0, Root.ActualHeight - 122);
+        var top = Math.Min(_topInset, available / 2);
+        IconsHost.Margin = new Thickness(16, top, 16, Math.Min(_bottomInset, available - top));
+        ConfigureGrid();
+    }
+
+    private async Task InitializeDesktopAsync()
+    {
+        _ = LoadNewFileTemplatesAsync();
+        await ViewModel.InitializeAsync();
+        if (_closed) return;
+        _iconsReady = true;
+        PlaceAtDesktopLevel();
+    }
+
+    private void OnProcessExit(object? sender, EventArgs e)
+    {
+        if (_hidExplorerIcons) ShowExplorerIcons();
+    }
 
     /// <summary>Показывает значки Explorer, если слой их скрыл.</summary>
     private static void ShowExplorerIcons()
@@ -132,17 +188,18 @@ public sealed partial class DesktopLayerWindow : Window
 
         // Tool window + уровень рабочего стола: слой не появляется в Alt+Tab и остаётся
         // под всеми обычными окнами. Кнопки панели задач у слоя нет.
-        OverlayWindow.MakeDesktopLevelToolWindow(_hwnd);
+        var nativeRegistration = new DesktopLayerRegistration(_hwnd, QueueWallpaperRefresh);
+        Closed += (_, _) => nativeRegistration.Dispose();
+        AppWindow.Changed += (sender, change) =>
+        {
+            if (!_closed && (change.DidVisibilityChange || change.DidPresenterChange))
+                _ = DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!_closed) OverlayWindow.EnsureDesktopLayerStyles(_hwnd);
+                });
+        };
 
         UpdatePlacement();
-        OverlayWindow.ShowWithoutActivation(_hwnd);
-
-        // Показ окна поднимает его в Z-порядке, поэтому нижний уровень возвращается ещё раз.
-        OverlayWindow.SendToDesktopLevel(_hwnd);
-
-        // Слой показывает собственные значки, поэтому системные значки Explorer на время
-        // его работы скрываются. Показываются они снова в Closed и по ProcessExit.
-        WindowsUiRestorer.HideDesktopIcons();
     }
 
     /// <summary>
@@ -165,18 +222,112 @@ public sealed partial class DesktopLayerWindow : Window
 
         var bounds = monitor.Bounds;
         AppWindow.MoveAndResize(new RectInt32(bounds.X, bounds.Y, bounds.Width, bounds.Height));
+        QueueWallpaperRefresh();
 
         // MoveAndResize поднимает окно в Z-порядке: уровень рабочего стола возвращается
         // после каждого перемещения.
-        OverlayWindow.SendToDesktopLevel(_hwnd);
+        PlaceAtDesktopLevel();
+    }
+
+    private void PlaceAtDesktopLevel()
+    {
+        if (_closed || !_iconsReady) return;
+        OverlayWindow.EnsureDesktopLayerStyles(_hwnd);
+        var placed = VirtualDesktopStrip.EnsureWindowOnCurrentDesktop(_hwnd) &&
+            WindowsUiRestorer.PositionDesktopLayer(_hwnd);
+        if (placed && !AppWindow.IsVisible)
+        {
+            OverlayWindow.ShowWithoutActivation(_hwnd);
+            AppWindow.IsShownInSwitchers = false;
+            OverlayWindow.EnsureDesktopLayerStyles(_hwnd);
+            placed = WindowsUiRestorer.PositionDesktopLayer(_hwnd);
+        }
+        if (placed)
+        {
+            _hidExplorerIcons |= WindowsUiRestorer.HideDesktopIcons();
+        }
+        else
+        {
+            if (AppWindow.IsVisible) AppWindow.Hide();
+            if (_hidExplorerIcons) ShowExplorerIcons();
+        }
+        if (_desktopLayerPlaced != placed)
+        {
+            _desktopLayerPlaced = placed;
+            _logger.Write(placed ? GlazeLogLevel.Information : GlazeLogLevel.Warning, "DesktopLayer",
+                placed ? $"The desktop layer is above Explorer and has {ViewModel.Icons.Count} items."
+                    : "The desktop layer could not be placed above Explorer. Windows desktop icons remain available.");
+        }
+    }
+
+    internal void RefreshDesktopPlacement()
+    {
+        PlaceAtDesktopLevel();
+        QueueWallpaperRefresh();
+    }
+
+    private void OnDisplayChanged(DisplayChanged changed)
+    {
+        _ = DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed)
+            {
+                return;
+            }
+
+            _monitorTarget.Update(changed.Monitors);
+            UpdatePlacement();
+        });
     }
 
     private void OnIconDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if (sender is FrameworkElement { DataContext: DesktopIconViewModel icon } tile)
+        if (!_suppressDesktopTap && sender is FrameworkElement { DataContext: DesktopIconViewModel icon })
         {
-            _ = OpenIconAsync(icon, tile);
+            _ = ViewModel.ActivateAsync(icon);
         }
+    }
+
+    private void OnIconsKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (HandleGridShortcut(e)) return;
+        if (e.Key == global::Windows.System.VirtualKey.Enter &&
+            IconsHost.SelectedItem is DesktopIconViewModel icon)
+        {
+            e.Handled = true;
+            _ = ViewModel.ActivateAsync(icon);
+        }
+    }
+
+    private void OnDesktopTapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (_suppressDesktopTap) { _suppressDesktopTap = false; return; }
+        for (var element = e.OriginalSource as DependencyObject; element is not null; element = VisualTreeHelper.GetParent(element))
+        {
+            if (element is GridViewItem or ScrollBar)
+            {
+                return;
+            }
+        }
+
+        IconsHost.SelectedItem = null;
+    }
+
+    private void OnDesktopRightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        var menu = CreateDesktopMenu();
+        AddGridCommands(menu);
+        AddMenuItem(menu, "Открыть папку рабочего стола", "", () => ShellTargets.Open("shell:Desktop"));
+        AddMenuItem(menu, "Корзина", "", () => ShellTargets.Open("shell:RecycleBinFolder"));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        AddMenuItem(menu, "Параметры экрана", "", () => ShellTargets.Open("ms-settings:display"));
+        AddMenuItem(menu, "Персонализация", "", () => ShellTargets.Open("ms-settings:personalization"));
+        AddCommand(menu.Items, "Открыть в Терминале", "", OpenTerminalAsync);
+        if (OpenGlazeSettings is { } openSettings)
+        {
+            AddMenuItem(menu, "Настройки Glaze Shell", "", openSettings);
+        }
+        ShowDesktopMenu(menu, Root, e);
     }
 
     private void OnIconRightTapped(object sender, RightTappedRoutedEventArgs e)
@@ -186,39 +337,42 @@ public sealed partial class DesktopLayerWindow : Window
             return;
         }
 
-        e.Handled = true;
+        if (!IconsHost.SelectedItems.Contains(icon)) IconsHost.SelectedItem = icon;
+        ShowDesktopMenu(CreateItemMenu(icon), tile, e);
+    }
 
-        // Меню требует активации: иначе клик по другому окну не закроет его, потому что
-        // слой показан без активации. Сразу после активации окно возвращается на уровень
-        // рабочего стола и обычные окна не перекрывает.
+    private MenuFlyout CreateDesktopMenu() => new() { MenuFlyoutPresenterStyle = (Style)Root.Resources["DesktopMenuStyle"] };
+
+    private static void AddMenuItem(MenuFlyout menu, string label, string glyph, Action action)
+    {
+        var item = new MenuFlyoutItem { Text = label, Icon = new FontIcon { Glyph = glyph } };
+        item.Click += (_, _) => action();
+        menu.Items.Add(item);
+    }
+
+    private void ShowDesktopMenu(FlyoutBase menu, FrameworkElement anchor, RightTappedRoutedEventArgs e)
+    {
+        e.Handled = true;
+        _contextFlyout?.Hide();
         OverlayWindow.SetNonActivating(_hwnd, false);
         _ = OverlayWindow.ActivateForInput(_hwnd);
-        OverlayWindow.SendToDesktopLevel(_hwnd);
+        PlaceAtDesktopLevel();
 
-        var flyout = new MenuFlyout();
-
-        var open = new MenuFlyoutItem { Text = "Открыть" };
-        open.Click += (_, _) => _ = OpenIconAsync(icon, tile);
-        flyout.Items.Add(open);
-
-        ApplicationContextMenu.AddFileActions(flyout, icon.ExecutablePath);
-
-        flyout.Items.Add(new MenuFlyoutSeparator());
-
-        var remove = new MenuFlyoutItem { Text = "Удалить значок" };
-        remove.Click += (_, _) => ViewModel.Remove(icon);
-        flyout.Items.Add(remove);
-
-        _contextFlyout = flyout;
-
-        flyout.Closed += (_, _) =>
+        _contextFlyout = menu;
+        menu.Closed += (_, _) =>
         {
-            _contextFlyout = null;
-            OverlayWindow.SetNonActivating(_hwnd, true);
-            OverlayWindow.SendToDesktopLevel(_hwnd);
-        };
+            if (!ReferenceEquals(_contextFlyout, menu))
+            {
+                return;
+            }
 
-        flyout.ShowAt(tile, new FlyoutShowOptions { Position = e.GetPosition(tile) });
+            _contextFlyout = null;
+            if (!_closed)
+            {
+                PlaceAtDesktopLevel();
+            }
+        };
+        menu.ShowAt(anchor, new FlyoutShowOptions { Position = e.GetPosition(anchor) });
     }
 
     /// <summary>

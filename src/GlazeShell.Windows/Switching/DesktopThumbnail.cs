@@ -12,6 +12,10 @@ public sealed class DesktopThumbnail : IDisposable
 
     private DesktopThumbnail(nint handle) => _handle = handle;
 
+    public static bool CanUseLiveSource(nint source) =>
+        User32.IsWindowVisible(source) && !User32.IsIconic(source) && !User32.IsHungAppWindow(source) &&
+        Dwmapi.DwmGetWindowAttribute(source, Dwmapi.DwmwaCloaked, out var cloak, sizeof(int)) >= 0 && cloak == 0;
+
     public static DesktopThumbnail? TryCreate(nint destination, nint source, int x, int y, int width, int height, byte opacity = byte.MaxValue, bool fit = true)
     {
         if (width <= 0 || height <= 0 || DwmRegisterThumbnail(destination, source, out var handle) < 0)

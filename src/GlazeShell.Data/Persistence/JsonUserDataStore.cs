@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using GlazeShell.Core.Configuration;
+using GlazeShell.Core.Display;
 using GlazeShell.Core.Interfaces;
 using GlazeShell.Core.Models;
 using GlazeShell.Core.Persistence;
@@ -21,6 +22,8 @@ namespace GlazeShell.Data.Persistence;
 public sealed class JsonUserDataStore : IUserDataStore
 {
     private const string OverviewPlacementsFile = "overview-placements.json";
+    private const string DesktopGridFile = "desktop-grid.json";
+    private const int DesktopGridBytes = 1024 * 1024;
     private const int OverviewPlacementsLimit = 512;
     private const int OverviewPlacementsBytes = 128 * 1024;
     private readonly UserDataDirectory _directory;
@@ -135,6 +138,25 @@ public sealed class JsonUserDataStore : IUserDataStore
         _directory.WriteDocument(OverviewPlacementsFile,
             JsonSerializer.Serialize(placements.TakeLast(OverviewPlacementsLimit).ToArray(), GlazeJson.Document),
             OverviewPlacementsBytes);
+
+    public DesktopGridPreferences LoadDesktopGrid()
+    {
+        var document = _directory.ReadDocument(DesktopGridFile, DesktopGridBytes);
+        try
+        {
+            return document.Content is { } content
+                ? JsonSerializer.Deserialize<DesktopGridPreferences>(content, GlazeJson.Document)?.Normalize() ?? new()
+                : new();
+        }
+        catch (JsonException)
+        {
+            return new();
+        }
+    }
+
+    public void SaveDesktopGrid(DesktopGridPreferences preferences) =>
+        _directory.WriteDocument(DesktopGridFile,
+            JsonSerializer.Serialize(preferences.Normalize(), GlazeJson.Document), DesktopGridBytes);
 
     /// <summary>
     /// Отложенных записей хранилище не создаёт: каждая запись завершается до возврата.

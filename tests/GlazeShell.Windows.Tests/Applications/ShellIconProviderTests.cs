@@ -6,6 +6,29 @@ namespace GlazeShell.Windows.Tests.Applications;
 public sealed class ShellIconProviderTests
 {
     [TestMethod]
+    public void InternetShortcutLoadsItsDeclaredIcon()
+    {
+        var directory = Directory.CreateTempSubdirectory("glaze-url-icon-");
+        var shortcut = Path.Combine(directory.FullName, "Sample.url");
+        var resource = Path.Combine(Environment.SystemDirectory, "shell32.dll");
+        try
+        {
+            File.WriteAllText(shortcut, $"[InternetShortcut]\r\nURL=https://example.com/\r\nIconFile={resource}\r\nIconIndex=3\r\n");
+            var actual = ShellIconProvider.TryReadInternetShortcutIcon(shortcut, 48);
+            var expected = ShellIconProvider.TryReadResourceIcon(resource, 3);
+
+            Assert.IsNotNull(actual);
+            Assert.IsNotNull(expected);
+            CollectionAssert.AreEqual(expected.Bgra, actual.Bgra);
+        }
+        finally
+        {
+            File.Delete(shortcut);
+            directory.Delete();
+        }
+    }
+
+    [TestMethod]
     public void TryGetIconReturnsNullForMissingPath()
     {
         Assert.IsNull(ShellIconProvider.TryGetIcon(null));

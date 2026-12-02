@@ -4,16 +4,16 @@ using GlazeShell.Windows.Win32;
 namespace GlazeShell.Windows.Shell;
 
 /// <summary>
-/// Низкоуровневый перехват клавиши Windows, Win+Tab и Win+S.
+/// Низкоуровневый перехват клавиши Windows, Win+S и Win+D.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Пока Glaze Shell заменяет панель задач, штатное меню «Пуск» не должно открываться.
+/// Пока в Glaze Shell включены панели, одиночная Win и Win+S обрабатываются оболочкой.
 /// Клавиша перехватывается глобальным хуком <c>WH_KEYBOARD_LL</c>, а событие
 /// <see cref="Pressed"/> позволяет приложению показать свои панели вместо системного UI.
 /// </para>
 /// <para>
-/// Перехватывается одиночное нажатие, Win+Tab и Win+S. Если пока клавиша Windows удерживается
+/// Win+W перехватывается при замене панели задач. Если пока клавиша Windows удерживается
 /// нажата любая другая клавиша, перехват «отпускает» клавишу: в систему отправляется
 /// синтетическое нажатие <c>Win</c>, поэтому сочетания <c>Win+R</c>, <c>Win+Space</c>,
 /// <c>Win+Shift+S</c> и остальные работают как обычно. Своё синтетическое событие помечено
@@ -45,11 +45,12 @@ public sealed class WindowsKeyInterceptor : IDisposable
     // Включение блокировки без блокировки: читается из хук-процедуры чужого потока
     // ввода и пишется из любого потока, поэтому без volatile не обойтись.
     private volatile bool _enabled;
+    private volatile bool _replaceWidgets;
 
     // Состояние физического нажатия Windows. Пишется и читается только из хук-потока.
     private bool _winHeld;
     private bool _winForwarded;
-    private bool _gestureSuppressed;
+    private uint _handledShortcut;
     private ushort _winVirtualKey;
 
     /// <param name="errorHandler">Куда сообщать об исключении в обработчике <see cref="Pressed"/>.</param>
@@ -68,12 +69,15 @@ public sealed class WindowsKeyInterceptor : IDisposable
     /// </summary>
     public event EventHandler? GesturePressed;
 
+    public event EventHandler? DesktopTogglePressed;
+
     /// <summary>
     /// Включает или выключает перехват. Пока выключено, клавиша проходит в систему
     /// как обычно; хук остаётся установленным, поэтому включение мгновенно.
     /// </summary>
-    public void SetEnabled(bool enabled)
+    public void SetEnabled(bool enabled, bool replaceWidgets = true)
     {
+        _replaceWidgets = replaceWidgets;
         _enabled = enabled;
 
         if (!enabled)
@@ -82,7 +86,7 @@ public sealed class WindowsKeyInterceptor : IDisposable
             // нажатия: иначе следующее включение ждало бы «лишнего» нажатия Windows.
             _winHeld = false;
             _winForwarded = false;
-            _gestureSuppressed = false;
+            _handledShortcut = 0;
         }
     }
 
@@ -190,7 +194,7 @@ public sealed class WindowsKeyInterceptor : IDisposable
 
         // Пропускаем только собственное синтетическое нажатие Win (метка ExtraInfo).
         // Остальной ввод, включая помеченный LLKHF_INJECTED, обрабатываем: жест тачпада
-        // приходит как Win+Tab и тоже должен открывать панели Glaze Shell.
+        // может приходить как сочетание клавиш.
         if (input.ExtraInfo == User32.SyntheticMarker)
         {
             return User32.CallNextHookEx(_hook, 0, wParam, lParam);
@@ -216,7 +220,7 @@ public sealed class WindowsKeyInterceptor : IDisposable
 
             _winHeld = true;
             _winForwarded = false;
-            _gestureSuppressed = false;
+            _handledShortcut = 0;
             _winVirtualKey = (ushort)input.VkCode;
             return User32.LlhcBlocked;
         }
@@ -230,11 +234,11 @@ public sealed class WindowsKeyInterceptor : IDisposable
             }
 
             var forwarded = _winForwarded;
-            var gesture = _gestureSuppressed;
+            var shortcut = _handledShortcut;
 
             _winHeld = false;
             _winForwarded = false;
-            _gestureSuppressed = false;
+            _handledShortcut = 0;
 
             if (forwarded)
             {
@@ -243,7 +247,11 @@ public sealed class WindowsKeyInterceptor : IDisposable
 
             try
             {
-                if (gesture)
+                if (shortcut == (uint)'D')
+                {
+                    DesktopTogglePressed?.Invoke(this, EventArgs.Empty);
+                }
+                else if (shortcut != 0)
                 {
                     GesturePressed?.Invoke(this, EventArgs.Empty);
                 }
@@ -261,17 +269,21 @@ public sealed class WindowsKeyInterceptor : IDisposable
             return User32.LlhcBlocked;
         }
 
-        if (_winHeld && !_winForwarded &&
-            (input.VkCode == User32.VkS || input.VkCode == User32.VkTab || input.VkCode == User32.VkW))
+        if (_winHeld && !_winForwarded)
         {
-            // Win+S, Win+Tab и Win+W: жест тачпада «три пальца» Windows превращает то в
-            // поиск, то в представление задач, то в панель Widgets. Ни одно из этих
-            // системных окон открываться не должно: Win остаётся «не пересланной»,
-            // поэтому на её отпускании придёт GesturePressed, и приложение покажет
-            // меню Glaze Shell. Замену переключателя окон (Alt+Tab) сделаем отдельным
-            // этапом — пока эти сочетания просто съедаются.
-            _gestureSuppressed = true;
-            return User32.LlhcBlocked;
+            if (_handledShortcut != 0)
+            {
+                return input.VkCode == _handledShortcut
+                    ? User32.LlhcBlocked
+                    : User32.CallNextHookEx(_hook, 0, wParam, lParam);
+            }
+
+            if (isDown && (input.VkCode is User32.VkS or (uint)'D' ||
+                (_replaceWidgets && input.VkCode == User32.VkW)))
+            {
+                _handledShortcut = input.VkCode;
+                return User32.LlhcBlocked;
+            }
         }
 
         if (_winHeld && isDown && !_winForwarded)

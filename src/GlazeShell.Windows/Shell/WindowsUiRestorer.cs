@@ -38,6 +38,21 @@ public static class WindowsUiRestorer
     private const string WorkerWClassName = "WorkerW";
     private const string DesktopListClassName = "SHELLDLL_DefView";
 
+    public static bool PositionDesktopLayer(nint hwnd) => PositionAboveDesktopHost(hwnd, FindDesktopIconHost());
+
+    internal static bool PositionAboveDesktopHost(nint hwnd, nint host)
+    {
+        if (hwnd == 0 || host == 0 || hwnd == host) return false;
+        var preceding = User32.GetWindow(host, User32.GwPreviousWindow);
+        if (preceding == hwnd) return true;
+        var insertAfter = preceding != 0 &&
+            (User32.GetWindowLongPtr(preceding, User32.GwlExStyle) & User32.WsExTopmost) == 0
+            ? preceding : User32.HwndTop;
+        if (!User32.SetWindowPos(hwnd, insertAfter, 0, 0, 0, 0,
+            User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate)) return false;
+        return User32.GetWindow(host, User32.GwPreviousWindow) == hwnd;
+    }
+
     /// <summary>
     /// Возвращает системную панель задач и иконки рабочего стола на место.
     /// </summary>
@@ -146,39 +161,8 @@ public static class WindowsUiRestorer
     /// </summary>
     private static nint FindDesktopIconList()
     {
-        var progman = User32.FindWindow(ProgmanClassName, null);
-
-        if (progman != 0)
-        {
-            var list = User32.FindWindowEx(progman, 0, DesktopListClassName, null);
-
-            if (list != 0)
-            {
-                return list;
-            }
-        }
-
-        nint found = 0;
-
-        User32.EnumWindows((hwnd, _) =>
-        {
-            if (!IsClass(hwnd, WorkerWClassName))
-            {
-                return true;
-            }
-
-            var list = User32.FindWindowEx(hwnd, 0, DesktopListClassName, null);
-
-            if (list == 0)
-            {
-                return true;
-            }
-
-            found = list;
-            return false;
-        }, 0);
-
-        return found;
+        var host = FindDesktopIconHost();
+        return host == 0 ? 0 : User32.FindWindowEx(host, 0, DesktopListClassName, null);
     }
 
     /// <summary>

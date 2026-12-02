@@ -57,8 +57,8 @@ internal sealed class AppSwitcherWindow : Window
     private readonly Dictionary<string, BitmapImage> _desktopWallpapers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Task<IconPixels?>> _desktopIconRequests = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<PreviewTile> _tiles = [];
-    private readonly List<PixelRect> _thumbnailFragments = new(8);
     private readonly DispatcherQueueTimer _pointerTimer;
+    private readonly UiFrameLoop _motion;
     private readonly nint _hwnd;
     private IReadOnlyList<SwitchableWindow> _windows = [];
     private string _monitorId = string.Empty;
@@ -83,6 +83,10 @@ internal sealed class AppSwitcherWindow : Window
     private int _selectedIndex = -1;
     private long _appearAt;
     private long _pageAt;
+    private long _commitAt;
+    private readonly DispatcherQueueTimer _previewRetry;
+    private long _selectionAt;
+    private double _commitOpacity;
     private double _previewOpacity = 1;
     private bool _presenting;
     private bool _selectionAnimating;
@@ -151,15 +155,22 @@ internal sealed class AppSwitcherWindow : Window
         }
 
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        OverlayWindow.MakeTopMostToolWindow(_hwnd);
+        OverlayWindow.MakeTopMostToolWindow(_hwnd, useRedirectionBitmap: true);
         OverlayWindow.SetNonActivating(_hwnd, true);
         OverlayWindow.UseRoundedCorners(_hwnd);
         _pointerTimer = DispatcherQueue.CreateTimer();
         _pointerTimer.Interval = TimeSpan.FromMilliseconds(16);
         _pointerTimer.Tick += OnPointerTick;
+        _previewRetry = DispatcherQueue.CreateTimer();
+        _previewRetry.Interval = TimeSpan.FromMilliseconds(85);
+        _previewRetry.IsRepeating = false;
+        _previewRetry.Tick += (_, _) => RefreshPreviewLayers();
+        _motion = new UiFrameLoop(DispatcherQueue, UpdateAnimation);
         Closed += (_, _) =>
         {
+            _motion.Stop();
             _pointerTimer.Stop();
+            _previewRetry.Stop();
             _pointerTimer.Tick -= OnPointerTick;
             ClearThumbnails();
             (SystemBackdrop as IDisposable)?.Dispose();
@@ -169,7 +180,7 @@ internal sealed class AppSwitcherWindow : Window
     public event Action<int>? ItemActivated;
     internal event Action? PreviewInteractionCompleted;
     internal Action<nint>? KeepPanelsAbove { get; set; }
-    internal bool HasPressedPreview => _pressed is not null;
+    internal bool HasPressedPreview => _pressed is not null && OverlayWindow.IsLeftButtonDown();
 
     public event Action<VirtualDesktopSlot, bool>? EditDesktopRequested;
 
@@ -181,6 +192,7 @@ internal sealed class AppSwitcherWindow : Window
 
     public bool ShowOverview(IReadOnlyList<SwitchableWindow> windows, int selectedIndex, MonitorInfo monitor, bool compactDesktopStrip)
     {
+        if (_presenting) HideOverview();
         var bounds = monitor.Bounds;
         _scale = monitor.ScaleFactor;
         _monitorId = monitor.Id;
@@ -193,10 +205,11 @@ internal sealed class AppSwitcherWindow : Window
         var desktops = VirtualDesktopStrip.Read();
         if (desktops.FirstOrDefault(desktop => desktop.IsCurrent)?.Id is { } currentDesktop)
         {
-            VirtualDesktopStrip.PlaceOverviewOnDesktop(_hwnd, currentDesktop);
+            _ = VirtualDesktopStrip.PlaceWindowOnDesktop(_hwnd, currentDesktop);
         }
 
         _pageAt = 0;
+        _commitAt = 0;
         _previewOpacity = _themes.ReduceMotion ? 1 : 0;
         ((UIElement)Content).Opacity = _previewOpacity;
         _windows = windows;
@@ -208,13 +221,15 @@ internal sealed class AppSwitcherWindow : Window
             return false;
         }
 
-        _appearAt = _themes.ReduceMotion ? 0 : Environment.TickCount64;
+        _appearAt = _themes.ReduceMotion ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
         OverlayWindow.ShowWithoutActivation(_hwnd);
         OverlayWindow.RaiseTopMost(_hwnd);
         _desktopActionPressed = null;
         _leftDown = OverlayWindow.IsLeftButtonDown();
         _presenting = true;
+        RefreshPreviewLayers();
         _pointerTimer.Start();
+        if (_appearAt != 0) _motion.Start();
         return true;
     }
 
@@ -249,7 +264,7 @@ internal sealed class AppSwitcherWindow : Window
         var desktops = VirtualDesktopStrip.Read();
         if (desktops.FirstOrDefault(desktop => desktop.IsCurrent)?.Id is { } current)
         {
-            VirtualDesktopStrip.PlaceOverviewOnDesktop(_hwnd, current);
+            _ = VirtualDesktopStrip.PlaceWindowOnDesktop(_hwnd, current);
         }
         if (_desktopDetailsVisible)
         {
@@ -323,6 +338,7 @@ internal sealed class AppSwitcherWindow : Window
     {
         _selectedIndex = selectedIndex;
         _selectionAnimating = true;
+        _selectionAt = System.Diagnostics.Stopwatch.GetTimestamp();
         var page = Math.Max(0, selectedIndex) / _perPage;
         if (_page != page)
         {
@@ -336,6 +352,11 @@ internal sealed class AppSwitcherWindow : Window
         if (!_presenting || _themes.ReduceMotion)
         {
             UpdateSelection(snap: true);
+        }
+        else
+        {
+            foreach (var tile in _tiles) tile.SelectionFrom = tile.Selection;
+            _motion.Start();
         }
     }
 
@@ -352,24 +373,33 @@ internal sealed class AppSwitcherWindow : Window
         BuildPage();
         if (animate)
         {
-            _pageAt = Environment.TickCount64;
+            _pageAt = System.Diagnostics.Stopwatch.GetTimestamp();
         }
     }
 
     private void UpdateAnimation()
     {
-        if (_appearAt != 0 || _pageAt != 0)
+        if (_commitAt != 0)
         {
-            var now = Environment.TickCount64;
-            var appearance = _themes.ReduceMotion ? 1 : Progress(_appearAt, now, 175);
-            var page = _themes.ReduceMotion ? 1 : Progress(_pageAt, now, 125);
+            var progress = _themes.ReduceMotion ? 1 : UiFrameLoop.Progress(_commitAt, 185);
+            var opacity = _commitOpacity * (1 - UiFrameLoop.Ease(progress));
+            ((UIElement)Content).Opacity = opacity;
+            _previewOpacity = opacity;
+            RefreshThumbnailOpacity();
+            if (progress >= 1)
+            {
+                HideOverview();
+                return;
+            }
+        }
+        else if (_appearAt != 0 || _pageAt != 0)
+        {
+            var appearance = _themes.ReduceMotion || _appearAt == 0 ? 1 : UiFrameLoop.Ease(UiFrameLoop.Progress(_appearAt, 235));
+            var page = _themes.ReduceMotion || _pageAt == 0 ? 1 : UiFrameLoop.Ease(UiFrameLoop.Progress(_pageAt, 155));
             ((UIElement)Content).Opacity = appearance;
             _cards.Opacity = page;
             _previewOpacity = appearance * page;
-            foreach (var tile in _tiles)
-            {
-                UpdateThumbnail(tile);
-            }
+            RefreshThumbnailOpacity();
 
             _appearAt = appearance == 1 ? 0 : _appearAt;
             _pageAt = page == 1 ? 0 : _pageAt;
@@ -379,21 +409,19 @@ internal sealed class AppSwitcherWindow : Window
         {
             UpdateSelection(_themes.ReduceMotion);
         }
+        if (_commitAt == 0 && _appearAt == 0 && _pageAt == 0 && !_selectionAnimating) _motion.Stop();
     }
 
     private void UpdateSelection(bool snap)
     {
         _selectionAnimating = false;
+        var progress = snap ? 1 : UiFrameLoop.Ease(UiFrameLoop.Progress(_selectionAt, 170));
         var normal = ((SolidColorBrush)Brush("GlazeBorderBrush")).Color;
         var selected = ((SolidColorBrush)Brush("GlazeAccentBrush")).Color;
         foreach (var tile in _tiles)
         {
             var target = tile.Index == _selectedIndex ? 1.0 : 0.0;
-            var value = snap ? target : tile.Selection + (target - tile.Selection) * 0.28;
-            if (Math.Abs(value - target) < 0.01)
-            {
-                value = target;
-            }
+            var value = progress >= 1 ? target : tile.SelectionFrom + (target - tile.SelectionFrom) * progress;
 
             _selectionAnimating |= value != target;
             if (tile.Selection != value || snap)
@@ -402,20 +430,8 @@ internal sealed class AppSwitcherWindow : Window
                 tile.Outline.Color = GlazePalette.WithAlpha(
                     GlazePalette.Mix(normal, selected, value),
                     (byte)Math.Round(normal.A + (selected.A - normal.A) * value));
-                tile.Border.BorderThickness = new Thickness(2 + value);
             }
         }
-    }
-
-    private static double Progress(long start, long now, int duration)
-    {
-        if (start == 0)
-        {
-            return 1;
-        }
-
-        var elapsed = Math.Clamp((now - start) / (double)duration, 0, 1);
-        return 1 - Math.Pow(1 - elapsed, 3);
     }
 
     internal void SetDesktopSwitchProgress(double progress)
@@ -426,36 +442,57 @@ internal sealed class AppSwitcherWindow : Window
         var opacity = 1 - progress;
         ((UIElement)Content).Opacity = opacity;
         _previewOpacity = opacity;
-        RefreshPreviewLayers();
+        RefreshThumbnailOpacity();
     }
 
     internal void ShowDesktopSwitchFailure() =>
         _status.Text = "Не удалось переключить рабочий стол.";
 
-    internal void PauseOverviewInput() => _pointerTimer.Stop();
-
-    internal void AcquireFocusForHandoff()
+    internal async Task AnimateDesktopSwitchAsync(CancellationToken cancellation)
     {
-        OverlayWindow.SetNonActivating(_hwnd, false);
-        try
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var from = 1 - ((UIElement)Content).Opacity;
+        var motion = new UiFrameLoop(DispatcherQueue, () =>
         {
-            _ = OverlayWindow.ActivateForInput(_hwnd);
-        }
-        finally
-        {
-            OverlayWindow.SetNonActivating(_hwnd, true);
-            KeepPanelsAbove?.Invoke(_hwnd);
-        }
+            var progress = UiFrameLoop.Progress(started, 230);
+            SetDesktopSwitchProgress(from + (0.85 - from) * UiFrameLoop.Ease(progress));
+            if (progress >= 1) completion.TrySetResult();
+        });
+        motion.Start();
+        try { await completion.Task.WaitAsync(cancellation); }
+        finally { motion.Stop(); }
     }
 
-    public void HideOverview()
+    internal void BeginCommitTransition()
     {
+        _appearAt = _pageAt = 0;
+        _commitOpacity = ((UIElement)Content).Opacity;
+        _commitAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        _motion.Start();
+    }
+
+    public void HideOverview(bool animate = false)
+    {
+        if (animate && _presenting && !_themes.ReduceMotion && ((UIElement)Content).Opacity > 0)
+        {
+            _pointerTimer.Stop();
+            _previewRetry.Stop();
+            BeginCommitTransition();
+            return;
+        }
         _presenting = false;
+        _previewRetry.Stop();
+        _motion.Stop();
+        _commitAt = _appearAt = _pageAt = 0;
         _desktopConfirmation?.TrySetResult(false);
         _cards.Opacity = 1;
         SavePlacements();
         _pointerTimer.Stop();
-        AppWindow.Hide();
+        _pressed = null;
+        _desktopActionPressed = null;
+        _dragging = _resizing = false;
+        OverlayWindow.HideWithoutActivation(_hwnd);
         ClearThumbnails();
         _cards.Children.Clear();
         _tiles.Clear();
@@ -653,15 +690,15 @@ internal sealed class AppSwitcherWindow : Window
         return image;
     }
 
-    private Grid CreateDesktopWindowIcon(DesktopWindowInfo window)
+    private Grid CreateDesktopWindowIcon(DesktopWindowInfo window, double size = 17)
     {
         var glyph = new FontIcon
         {
             Glyph = "\uE737",
-            FontSize = 14,
+            FontSize = size - 3,
             Foreground = Brush("GlazePanelCardTextSecondaryBrush"),
         };
-        var content = new Grid { Width = 17, Height = 17 };
+        var content = new Grid { Width = size, Height = size };
         content.Children.Add(glyph);
         ToolTipService.SetToolTip(content, window.Title);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(content, window.Title);
@@ -1117,24 +1154,10 @@ internal sealed class AppSwitcherWindow : Window
         _tiles.Add(tile);
         _cards.Children.Add(card);
         ApplyTileBounds(tile, bounds);
-        tile.Thumbnail = CreateThumbnail(tile);
-        if (tile.Thumbnail is null)
-        {
-            content.Children.Insert(0, new FontIcon
-            {
-                Glyph = "\uE737",
-                FontSize = 30,
-                Foreground = Brush("GlazeGlassTextMutedBrush"),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 0, TitleHeight),
-            });
-        }
     }
 
     private void OnPointerTick(DispatcherQueueTimer sender, object args)
     {
-        UpdateAnimation();
         var down = OverlayWindow.IsLeftButtonDown();
         var wasDown = _leftDown;
         _leftDown = down;
@@ -1487,17 +1510,47 @@ internal sealed class AppSwitcherWindow : Window
         }
     }
 
+    private void RefreshThumbnailOpacity()
+    {
+        var opacity = ThumbnailOpacity;
+        foreach (var tile in _tiles)
+        {
+            if (tile.Thumbnail is not null) ApplyThumbnailFragments(tile, opacity);
+        }
+    }
+
     private void UpdateThumbnail(PreviewTile tile)
     {
-        if (tile.Thumbnail is not { } thumbnail)
+        if (!_presenting || _commitAt != 0)
         {
             return;
+        }
+
+        if (tile.Thumbnail is null && tile.PreviewAttempts < 4)
+        {
+            tile.PreviewAttempts++;
+            if (DesktopThumbnail.CanUseLiveSource((nint)tile.Handle))
+            {
+                tile.Thumbnail = CreateThumbnail(tile);
+            }
+        }
+
+        if (tile.Thumbnail is not { } thumbnail)
+        {
+            ShowThumbnailFallback(tile);
+            return;
+        }
+
+        if (tile.Fallback is not null)
+        {
+            tile.Fallback.Visibility = Visibility.Collapsed;
         }
 
         var bounds = tile.Bounds;
         var full = thumbnail.GetFittedBounds(new PixelRect(Pixels(bounds.X + 6),
             Pixels(CardTop + bounds.Y + 6), Pixels(bounds.Width - 12), Pixels(bounds.Height - TitleHeight - 8)));
-        var fragments = _thumbnailFragments;
+        tile.FullThumbnailBounds = full;
+        var fragments = tile.VisibleFragments;
         fragments.Clear();
         fragments.Add(full);
 
@@ -1522,13 +1575,24 @@ internal sealed class AppSwitcherWindow : Window
             SubtractThumbnailCover(fragments, dialog);
         }
 
-        _ = thumbnail.UpdateClippedBounds(full, fragments.Count > 0 ? fragments[0] : full,
-            fragments.Count > 0 ? ThumbnailOpacity : (byte)0);
+        ApplyThumbnailFragments(tile, ThumbnailOpacity);
+    }
+
+    private void ApplyThumbnailFragments(PreviewTile tile, byte opacity)
+    {
+        var full = tile.FullThumbnailBounds;
+        var fragments = tile.VisibleFragments;
+        if (!tile.Thumbnail!.UpdateClippedBounds(full, fragments.Count > 0 ? fragments[0] : full,
+                fragments.Count > 0 ? opacity : (byte)0))
+        {
+            ShowThumbnailFallback(tile);
+            return;
+        }
         for (var i = 1; i < fragments.Count; i++)
         {
             if (tile.ExtraThumbnails.Count < i)
             {
-                var extra = CreateThumbnail(tile, opacity: 0);
+                var extra = CreateThumbnail(tile);
                 if (extra is null)
                 {
                     break;
@@ -1536,7 +1600,11 @@ internal sealed class AppSwitcherWindow : Window
                 tile.ExtraThumbnails.Add(extra);
             }
 
-            _ = tile.ExtraThumbnails[i - 1].UpdateClippedBounds(full, fragments[i], ThumbnailOpacity);
+            if (!tile.ExtraThumbnails[i - 1].UpdateClippedBounds(full, fragments[i], opacity))
+            {
+                ShowThumbnailFallback(tile);
+                return;
+            }
         }
 
         for (var i = Math.Max(0, fragments.Count - 1); i < tile.ExtraThumbnails.Count; i++)
@@ -1575,10 +1643,35 @@ internal sealed class AppSwitcherWindow : Window
         }
     }
 
-    private DesktopThumbnail? CreateThumbnail(PreviewTile tile, byte? opacity = null) => DesktopThumbnail.TryCreate(
+    private DesktopThumbnail? CreateThumbnail(PreviewTile tile) => DesktopThumbnail.TryCreate(
         _hwnd, (nint)tile.Handle,
         Pixels(tile.Bounds.X + 6), Pixels(CardTop + tile.Bounds.Y + 6),
-        Pixels(tile.Bounds.Width - 12), Pixels(tile.Bounds.Height - TitleHeight - 8), opacity ?? ThumbnailOpacity);
+        Pixels(tile.Bounds.Width - 12), Pixels(tile.Bounds.Height - TitleHeight - 8), opacity: 0);
+
+    private void ShowThumbnailFallback(PreviewTile tile)
+    {
+        tile.Thumbnail?.Dispose();
+        tile.Thumbnail = null;
+        foreach (var extra in tile.ExtraThumbnails) extra.Dispose();
+        tile.ExtraThumbnails.Clear();
+
+        if (tile.Fallback is null)
+        {
+            var window = _windows[tile.Index];
+            var icon = CreateDesktopWindowIcon(new DesktopWindowInfo(window.Title, window.ExecutablePath), size: 32);
+            icon.HorizontalAlignment = HorizontalAlignment.Center;
+            icon.VerticalAlignment = VerticalAlignment.Center;
+            icon.Margin = new Thickness(0, 0, 0, TitleHeight);
+            ((Grid)tile.Border.Child).Children.Insert(0, icon);
+            tile.Fallback = icon;
+        }
+
+        tile.Fallback.Visibility = Visibility.Visible;
+        if (_presenting && _commitAt == 0 && tile.PreviewAttempts < 4 && !_previewRetry.IsRunning)
+        {
+            _previewRetry.Start();
+        }
+    }
 
     private int Pixels(double value) => (int)Math.Round(value * _scale);
 
@@ -1596,10 +1689,15 @@ internal sealed class AppSwitcherWindow : Window
         public int Index { get; } = index;
         public SolidColorBrush Outline { get; } = new();
         public double Selection { get; set; }
+        public double SelectionFrom { get; set; }
         public long Handle { get; } = handle;
         public Border Border { get; } = border;
         public Rect Bounds { get; set; } = bounds;
         public DesktopThumbnail? Thumbnail { get; set; }
+        public int PreviewAttempts { get; set; }
+        public UIElement? Fallback { get; set; }
+        public PixelRect FullThumbnailBounds { get; set; }
+        public List<PixelRect> VisibleFragments { get; } = new(8);
         public List<DesktopThumbnail> ExtraThumbnails { get; } = [];
         public int ZIndex { get; set; }
     }

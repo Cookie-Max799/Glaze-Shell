@@ -1,4 +1,5 @@
 ﻿using System.Runtime.InteropServices;
+using System.Globalization;
 using GlazeShell.Windows.Win32;
 
 namespace GlazeShell.Windows.Applications;
@@ -24,6 +25,10 @@ public static class ShellIconProvider
     public static IconPixels? TryGetIcon(string? path, int size = 64) =>
         TryGetImage(path, size, Shell32.SiigbfIconOnly | Shell32.SiigbfResizeToFit);
 
+    public static IconPixels? TryGetApplicationIcon(string? appUserModelId, int size) =>
+        string.IsNullOrWhiteSpace(appUserModelId) ? null : TryGetImage(
+            @"shell:AppsFolder\" + appUserModelId, size, Shell32.SiigbfIconOnly, allowShellItem: true);
+
     /// <summary>
     /// Достаёт уменьшенное изображение файла (например, обоев) через тот же shell-провайдер.
     /// Возвращает <c>null</c>, если файл недоступен или оболочка не отдала миниатюру.
@@ -31,16 +36,16 @@ public static class ShellIconProvider
     public static IconPixels? TryGetThumbnail(string? path, int size = 16) =>
         TryGetImage(path, size, Shell32.SiigbfResizeToFit);
 
-    private static IconPixels? TryGetImage(string? path, int size, uint flags)
+    private static IconPixels? TryGetImage(string? path, int size, uint flags, bool allowShellItem = false)
     {
-        if (size <= 0 || string.IsNullOrWhiteSpace(path) || !(File.Exists(path) || Directory.Exists(path)))
+        if (size <= 0 || string.IsNullOrWhiteSpace(path) ||
+            !allowShellItem && !(File.Exists(path) || Directory.Exists(path)))
         {
             return null;
         }
 
         nint itemPointer = 0;
         nint bitmap = 0;
-        nint dc = 0;
         Shell32.IShellItemImageFactory? factory = null;
 
         try
@@ -68,7 +73,8 @@ public static class ShellIconProvider
                 return null;
             }
 
-            return ReadPixels(bitmap);
+            var pixels = ReadBitmap(bitmap);
+            return pixels is not null && HasVisibleAlpha(pixels) ? pixels : null;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -91,37 +97,81 @@ public static class ShellIconProvider
                 _ = Gdi32.DeleteObject(bitmap);
             }
 
-            if (dc != 0)
+        }
+    }
+
+    public static IconPixels? TryReadResourceIcon(string? path, int index)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        path = Environment.ExpandEnvironmentVariables(path);
+        if (!File.Exists(path)) return null;
+        var count = Shell32.ExtractIconExW(path, index, out var large, out var small, 1);
+        try
+        {
+            if (count == 0 || (large == 0 && small == 0) || !User32.GetIconInfo(large != 0 ? large : small, out var icon))
+                return null;
+            try
             {
-                _ = Gdi32.DeleteDC(dc);
+                var pixels = ReadBitmap(icon.ColorBitmap);
+                if (pixels is null || HasVisibleAlpha(pixels)) return pixels;
+                var mask = ReadBitmap(icon.MaskBitmap);
+                if (mask is null || mask.Width != pixels.Width || mask.Height != pixels.Height) return null;
+                for (var offset = 0; offset < pixels.Bgra.Length; offset += BytesPerPixel)
+                    pixels.Bgra[offset + 3] = mask.Bgra[offset] == 0 ? byte.MaxValue : (byte)0;
+                return HasVisibleAlpha(pixels) ? pixels : null;
+            }
+            finally
+            {
+                if (icon.ColorBitmap != 0) _ = Gdi32.DeleteObject(icon.ColorBitmap);
+                if (icon.MaskBitmap != 0) _ = Gdi32.DeleteObject(icon.MaskBitmap);
             }
         }
-
-        IconPixels? ReadPixels(nint hbitmap)
+        finally
         {
-            var bitmap = default(Gdi32.Bitmap);
+            if (large != 0) _ = User32.DestroyIcon(large);
+            if (small != 0) _ = User32.DestroyIcon(small);
+        }
+    }
 
-            if (Gdi32.GetObject(hbitmap, Marshal.SizeOf<Gdi32.Bitmap>(), ref bitmap) == 0 ||
-                bitmap.Width <= 0 || bitmap.Height <= 0)
-            {
-                return null;
-            }
+    public static IconPixels? TryReadInternetShortcutIcon(string shortcut, int size)
+    {
+        var buffer = new char[2048];
+        var length = GetPrivateProfileString("InternetShortcut", "IconFile", null, buffer, (uint)buffer.Length, shortcut);
+        if (length == 0 || length >= buffer.Length - 1) return null;
+        var path = Environment.ExpandEnvironmentVariables(new string(buffer, 0, (int)length).Trim());
+        if (!Path.IsPathFullyQualified(path))
+            path = Path.GetFullPath(path, Path.GetDirectoryName(shortcut)!);
+        if (path.StartsWith(@"\\", StringComparison.Ordinal)) return null;
+        length = GetPrivateProfileString("InternetShortcut", "IconIndex", "0", buffer, (uint)buffer.Length, shortcut);
+        _ = int.TryParse(buffer.AsSpan(0, (int)length), NumberStyles.Integer, CultureInfo.InvariantCulture, out var index);
+        return TryReadResourceIcon(path, index) ?? TryGetIcon(path, size);
+    }
 
-            dc = Gdi32.CreateDC("DISPLAY", null, null, 0);
+    [DllImport("kernel32.dll", EntryPoint = "GetPrivateProfileStringW", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern uint GetPrivateProfileString(string section, string key, string? defaultValue,
+        [Out] char[] result, uint size, string file);
 
-            if (dc == 0)
-            {
-                return null;
-            }
+    private static bool HasVisibleAlpha(IconPixels pixels)
+    {
+        for (var offset = 3; offset < pixels.Bgra.Length; offset += BytesPerPixel)
+        {
+            if (pixels.Bgra[offset] != 0) return true;
+        }
+        return false;
+    }
 
+    private static IconPixels? ReadBitmap(nint hbitmap)
+    {
+        var bitmap = default(Gdi32.Bitmap);
+        if (hbitmap == 0 || Gdi32.GetObject(hbitmap, Marshal.SizeOf<Gdi32.Bitmap>(), ref bitmap) == 0 ||
+            bitmap.Width is <= 0 or > 1024 || bitmap.Height is <= 0 or > 1024) return null;
+
+        var dc = Gdi32.CreateDC("DISPLAY", null, null, 0);
+        if (dc == 0) return null;
+        try
+        {
             var width = bitmap.Width;
-            var height = Math.Abs(bitmap.Height);
-
-            if (width > 1024 || height > 1024)
-            {
-                return null;
-            }
-
+            var height = bitmap.Height;
             var header = new Gdi32.BitmapInfoHeader
             {
                 Size = Gdi32.BitmapInfoHeaderSize,
@@ -146,6 +196,10 @@ public static class ShellIconProvider
             }
 
             return new IconPixels(width, height, pixels);
+        }
+        finally
+        {
+            _ = Gdi32.DeleteDC(dc);
         }
     }
 

@@ -3,6 +3,9 @@ using GlazeShell.App.Presentation;
 using GlazeShell.App.Theming;
 using GlazeShell.Core.Events;
 using GlazeShell.Core.Interfaces;
+using MonitorInfo = GlazeShell.Core.Models.MonitorInfo;
+using StartMenuPosition = GlazeShell.Core.Models.StartMenuPosition;
+using GlazeShell.Core.Settings;
 using GlazeShell.Windows.DisplayManagement;
 using GlazeShell.Windows.WindowManagement;
 using Microsoft.UI.Dispatching;
@@ -17,50 +20,35 @@ using Windows.System;
 
 namespace GlazeShell.App;
 
-/// <summary>
-/// Меню «Пуск» Glaze Shell: панель у левого края экрана с поиском и сеткой приложений.
-/// </summary>
-/// <remarks>
-/// Открывается одиночным нажатием клавиши Windows, пока заменена панель задач. Панель
-/// выезжает из-за левого края вместе с окном и примыкает к краю без отступа, поэтому
-/// выглядит продолжением экрана, а не отдельным окном. Повторное нажатие Windows,
-/// <c>Esc</c> и потеря фокуса скрывают её.
-/// </remarks>
 public sealed partial class StartMenuWindow : Window
 {
-    private const int WidthDips = 460;
+    private const int WidthDips = 560;
     private const int TileIconDips = 32;
 
-    /// <summary>
-    /// Высота меню: не на весь экран, а прямоугольник по центру левого края. Небольшие
-    /// экраны ужимают его, чтобы сверху и снизу остались одинаковые отступы.
-    /// </summary>
-    private const int HeightDips = 600;
+    private const int HeightDips = 580;
 
     /// <summary>Минимальный отступ сверху и снизу от рабочей области.</summary>
-    private const int VerticalMarginDips = 24;
+    private const int ScreenMarginDips = 14;
+    private const int BottomInsetDips = 136;
+    private const int DragThresholdPixels = 4;
 
-    private const double SlideInMilliseconds = 420;
-    private const double SlideOutMilliseconds = 200;
-
-    /// <summary>На сколько DIP меню выезжает из-за левого края при появлении.</summary>
-    private const int SlideInDips = 88;
-
-    /// <summary>На сколько DIP меню уезжает при скрытии.</summary>
-    private const int SlideOutDips = 48;
-
-    /// <summary>На сколько DIP содержимое поднимается, пока меню выезжает.</summary>
-    private const int ContentRiseDips = 18;
-
-    /// <summary>Начальный масштаб содержимого: меню «вырастает» из чуть уменьшенного состояния.</summary>
-    private const float ContentStartScale = 0.96f;
+    private const double SlideInMilliseconds = 280;
+    private const double SlideOutMilliseconds = 190;
+    private const int SlideInDips = 22;
+    private const int SlideOutDips = 14;
+    private const int ContentRiseDips = 10;
+    private const int ContentFallDips = 6;
+    private const double ContentStartScale = 0.965;
+    private const double ContentEndScale = 0.98;
 
     private readonly ThemeApplicator _themes;
     private readonly IMonitorManager _monitors;
     private readonly ISettingsManager _settings;
+    private readonly Func<bool> _isOverDockStartTile;
     private readonly IDisposable _settingsChanged;
     private readonly List<StartMenuItemViewModel> _items = [];
-    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _animation;
+    private readonly UiFrameLoop _animation;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _outsideWatch;
     private readonly Stopwatch _watch = new();
 
     private nint _hwnd;
@@ -69,10 +57,25 @@ public sealed partial class StartMenuWindow : Window
     private RectInt32 _animationTo;
     private bool _slidingIn;
     private bool _closing;
-    private bool _closed;
+    private volatile bool _closed;
     private bool _animating;
     private bool _pointerDown;
+    private int _lastAnimatedY;
+    private double _backgroundFrom;
+    private double _contentFrom;
+    private System.Numerics.Vector3 _translationFrom;
+    private double _scaleFrom;
     private PanelBackdrop? _backdrop;
+    private ContentDialog? _powerDialog;
+    private FlyoutBase? _openFlyout;
+    private bool _catalogReady;
+    private bool _catalogFailed;
+    private bool _dragMoved;
+    private uint? _dragPointerId;
+    private PointInt32 _dragStartCursor;
+    private PointInt32 _dragStartWindow;
+    private MonitorInfo? _dragMonitor;
+    private IReadOnlyList<MonitorInfo> _dragMonitors = [];
 
     /// <summary>Нужен повторный проход по подписям: сетку пересобрали.</summary>
     private bool _needsTextRefresh;
@@ -81,11 +84,13 @@ public sealed partial class StartMenuWindow : Window
         ThemeApplicator themes,
         IMonitorManager monitors,
         ISettingsManager settings,
-        IEventManager events)
+        IEventManager events,
+        Func<bool> isOverDockStartTile)
     {
         _themes = themes ?? throw new ArgumentNullException(nameof(themes));
         _monitors = monitors ?? throw new ArgumentNullException(nameof(monitors));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _isOverDockStartTile = isOverDockStartTile ?? throw new ArgumentNullException(nameof(isOverDockStartTile));
         InitializeComponent();
         AppWindow.IsShownInSwitchers = false;
         Title = "Glaze Shell — Пуск";
@@ -108,11 +113,16 @@ public sealed partial class StartMenuWindow : Window
         {
             _themes.ApplyFromSettings(Root, Root, PanelSurface.StartMenu);
             ApplyBackdrop();
+            if (PinnedButton.IsChecked == true)
+            {
+                ApplyFilter(SearchBox.Text);
+            }
         });
 
-        _animation = DispatcherQueue.CreateTimer();
-        _animation.Interval = TimeSpan.FromMilliseconds(16);
-        _animation.Tick += OnAnimationTick;
+        _animation = new UiFrameLoop(DispatcherQueue, RenderAnimation);
+        _outsideWatch = DispatcherQueue.CreateTimer();
+        _outsideWatch.Interval = TimeSpan.FromMilliseconds(50);
+        _outsideWatch.Tick += (_, _) => CheckOutsideClick();
 
         // Плитки приложений создаются шаблоном во время раскладки, то есть уже после
         // применения темы. Их подписи берут общие кисти панели, а те к этому моменту
@@ -140,22 +150,19 @@ public sealed partial class StartMenuWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            MenuVisibilityChanged?.Invoke(this, false);
+            _powerDialog?.Hide();
             _animation.Stop();
-            _animation.Tick -= OnAnimationTick;
+            _outsideWatch.Stop();
             _settingsChanged.Dispose();
             _backdrop?.Dispose();
             _backdrop = null;
         };
     }
 
-    /// <summary>Элементы сетки: отфильтрованный список приложений.</summary>
-    public IList<StartMenuItemViewModel> Items => AppsGrid.Items.OfType<StartMenuItemViewModel>().ToList();
+    internal bool IsClosed => _closed;
 
-    /// <summary>Открыта ли панель сейчас (учитывая анимацию закрытия).</summary>
     public bool IsShown => !_closed && AppWindow.IsVisible;
-
-    /// <summary>Играется анимация ухода: повторный жест должен дождаться её конца.</summary>
-    public bool IsClosing => _closing;
 
     internal bool OwnsWindow(nint hwnd) => !_closed && hwnd != 0 && hwnd == _hwnd;
 
@@ -165,12 +172,27 @@ public sealed partial class StartMenuWindow : Window
     /// <summary>Заполняет список приложений и сразу применяет текущий поиск.</summary>
     public void SetItems(IReadOnlyList<StartMenuItemViewModel> items)
     {
+        _catalogReady = true;
+        _catalogFailed = false;
         _items.Clear();
         _items.AddRange(items);
         ApplyFilter(SearchBox.Text);
     }
 
-    /// <summary>Открывает панель: выезд из-за левого края с примыканием к экрану.</summary>
+    internal void SetCatalogFailed()
+    {
+        _catalogFailed = true;
+        ApplyFilter(SearchBox.Text);
+    }
+
+    internal void RestoreInput()
+    {
+        if (IsShown && !_closing && !OverlayWindow.IsActiveWindow(_hwnd))
+        {
+            _ = OverlayWindow.ActivateForInput(_hwnd);
+        }
+    }
+
     public void ShowNearTaskbar()
     {
         if (_closed || (AppWindow.IsVisible && !_closing))
@@ -181,7 +203,14 @@ public sealed partial class StartMenuWindow : Window
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         var useDwmCorners = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
         OverlayWindow.MakeTopMostToolWindow(_hwnd, useRedirectionBitmap: useDwmCorners);
-        var monitor = _monitors.GetPrimaryMonitor();
+        var placement = _settings.GetSettings().StartMenuPosition;
+        var monitor = placement is null ? null : _monitors.GetMonitors().FirstOrDefault(candidate =>
+            string.Equals(candidate.DeviceName, placement.MonitorDeviceName, StringComparison.OrdinalIgnoreCase));
+        if (monitor is not { IsConnected: true })
+        {
+            placement = null;
+            monitor = _monitors.GetPrimaryMonitor();
+        }
 
         if (monitor is null)
         {
@@ -189,15 +218,12 @@ public sealed partial class StartMenuWindow : Window
         }
 
         var scale = monitor.ScaleFactor;
-        var area = monitor.WorkingArea ?? monitor.Bounds;
-        var margin = (int)Math.Round(VerticalMarginDips * scale);
-        var width = Math.Max(1, Math.Min((int)Math.Round(WidthDips * scale), area.Width - (margin * 2)));
-        var height = Math.Max(1, Math.Min((int)Math.Round(HeightDips * scale), area.Height - (margin * 2)));
-        var y = area.Y + ((area.Height - height) / 2);
-
-        _shownBounds = new RectInt32(area.X + margin, y, width, height);
+        var reversing = AppWindow.IsVisible && _closing;
+        _shownBounds = ResolveBounds(monitor, placement);
         var slideIn = (int)Math.Round(SlideInDips * scale);
-        _animationFrom = new RectInt32(_shownBounds.X - slideIn, y, width, height);
+        _animationFrom = _shownBounds;
+        _animationFrom.Y = reversing ? AppWindow.Position.Y
+            : _shownBounds.Y + (_themes.ReduceMotion ? 0 : slideIn);
         _animationTo = _shownBounds;
         _slidingIn = true;
         _closing = false;
@@ -210,26 +236,32 @@ public sealed partial class StartMenuWindow : Window
         }
         else
         {
-            OverlayWindow.ApplyRoundedRegions(_hwnd, [new PixelRect(0, 0, width, height)], (int)Math.Round(8 * scale));
+            OverlayWindow.ApplyRoundedRegions(_hwnd, [new PixelRect(0, 0, _shownBounds.Width, _shownBounds.Height)], (int)Math.Round(8 * scale));
         }
         _pointerDown = OverlayWindow.IsLeftButtonDown();
         _animating = true;
-        _animation.Interval = TimeSpan.FromMilliseconds(16);
 
-        SearchBox.Text = string.Empty;
-        ApplyFilter(string.Empty);
+        if (!reversing)
+        {
+            SearchBox.Text = string.Empty;
+            ApplyFilter(string.Empty);
+        }
 
-        // Трёхслойное появление: полоса выезжает из-за края, стекло проявляется,
-        // содержимое одновременно поднимается, проявляется и «вырастает» из чуть
-        // уменьшенного масштаба. Меню собирается на месте с ощущением глубины.
-        Root.Opacity = _themes.ReduceMotion ? 1 : 0;
-        PanelContent.Opacity = _themes.ReduceMotion ? 1 : 0;
-        PanelContent.Translation = _themes.ReduceMotion
-            ? System.Numerics.Vector3.Zero
-            : new System.Numerics.Vector3(0, ContentRiseDips, 0);
-        PanelContent.Scale = _themes.ReduceMotion
-            ? new System.Numerics.Vector3(1, 1, 1)
-            : new System.Numerics.Vector3(ContentStartScale, ContentStartScale, 1);
+        if (!reversing || _themes.ReduceMotion)
+        {
+            Root.Opacity = _themes.ReduceMotion ? 1 : 0;
+            PanelContent.Opacity = _themes.ReduceMotion ? 1 : 0;
+            PanelContent.Translation = _themes.ReduceMotion
+                ? System.Numerics.Vector3.Zero
+                : new System.Numerics.Vector3(0, ContentRiseDips, 0);
+            SetContentScale(_themes.ReduceMotion ? 1 : ContentStartScale);
+        }
+        CaptureAnimationStart();
+
+        if (!reversing)
+        {
+            MenuVisibilityChanged?.Invoke(this, true);
+        }
 
         AppWindow.Show();
         Activate();
@@ -239,13 +271,16 @@ public sealed partial class StartMenuWindow : Window
         }
 
         SearchBox.Focus(FocusState.Programmatic);
+        if (Root.XamlRoot is not null)
+        {
+            _themes.ApplyFromSettings(Root, Root, PanelSurface.StartMenu);
+        }
+        _outsideWatch.Start();
 
         if (_themes.ReduceMotion)
         {
             AppWindow.MoveAndResize(_shownBounds);
             _animating = false;
-            _animation.Interval = TimeSpan.FromMilliseconds(50);
-            _animation.Start();
             return;
         }
 
@@ -253,12 +288,185 @@ public sealed partial class StartMenuWindow : Window
         _animation.Start();
     }
 
-    /// <summary>
-    /// Переключает видимость: повторное нажатие клавиши Windows закрывает меню так же,
-    /// как открыло.
-    /// </summary>
+    private static RectInt32 ResolveBounds(MonitorInfo monitor, StartMenuPosition? placement)
+    {
+        var area = monitor.WorkingArea ?? monitor.Bounds;
+        var scale = monitor.ScaleFactor;
+        var margin = (int)Math.Round(ScreenMarginDips * scale);
+        var width = Math.Max(1, Math.Min((int)Math.Round(WidthDips * scale), area.Width - (margin * 2)));
+        var height = Math.Max(1, Math.Min((int)Math.Round(HeightDips * scale), area.Height - (margin * 2)));
+        var x = area.X + margin;
+        var y = area.Y + Math.Max(0, area.Height - height - (int)Math.Round(BottomInsetDips * scale));
+        if (placement is not null)
+        {
+            x = area.X + (int)Math.Round(ToFraction(placement.Horizontal) * Math.Max(0, area.Width - width));
+            y = area.Y + (int)Math.Round(ToFraction(placement.Vertical) * Math.Max(0, area.Height - height));
+        }
+
+        return new RectInt32(x, y, width, height);
+    }
+
+    private static double ToFraction(double value) => double.IsFinite(value) ? Math.Clamp(value, 0, 1) : 0;
+
+    private void OnResetPositionClick(object sender, RoutedEventArgs args)
+    {
+        if (_closing || _monitors.GetPrimaryMonitor() is not { } monitor)
+        {
+            return;
+        }
+
+        _animation.Stop();
+        _animating = false;
+        Root.Opacity = PanelContent.Opacity = 1;
+        PanelContent.Translation = System.Numerics.Vector3.Zero;
+        SetContentScale(1);
+        _shownBounds = ResolveBounds(monitor, null);
+        AppWindow.MoveAndResize(_shownBounds);
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+        {
+            OverlayWindow.ApplyRoundedRegions(_hwnd, [new PixelRect(0, 0, _shownBounds.Width, _shownBounds.Height)],
+                (int)Math.Round(8 * monitor.ScaleFactor));
+        }
+
+        var settings = _settings.GetSettings();
+        if (settings.StartMenuPosition is not null)
+        {
+            _settings.SetSettings(UserSettingsEditor.With(settings, clearStartMenuPosition: true));
+        }
+    }
+
+    private void OnDragPressed(object sender, PointerRoutedEventArgs args)
+    {
+        if (_closing || _dragPointerId is not null ||
+            !args.GetCurrentPoint(MenuDragHandle).Properties.IsLeftButtonPressed ||
+            !OverlayWindow.TryGetCursorScreenPosition(out var x, out var y) ||
+            !MenuDragHandle.CapturePointer(args.Pointer))
+        {
+            return;
+        }
+
+        _animation.Stop();
+        _animating = false;
+        Root.Opacity = PanelContent.Opacity = 1;
+        PanelContent.Translation = System.Numerics.Vector3.Zero;
+        SetContentScale(1);
+        _dragMonitors = _monitors.GetMonitors();
+        _dragPointerId = args.Pointer.PointerId;
+        _dragStartCursor = new PointInt32(x, y);
+        _dragStartWindow = AppWindow.Position;
+        _shownBounds.X = _dragStartWindow.X;
+        _shownBounds.Y = _dragStartWindow.Y;
+        args.Handled = true;
+    }
+
+    private void OnDragMoved(object sender, PointerRoutedEventArgs args)
+    {
+        if (_dragPointerId != args.Pointer.PointerId ||
+            !OverlayWindow.TryGetCursorScreenPosition(out var x, out var y))
+        {
+            return;
+        }
+
+        var dx = x - _dragStartCursor.X;
+        var dy = y - _dragStartCursor.Y;
+        if (!_dragMoved && Math.Abs(dx) < DragThresholdPixels && Math.Abs(dy) < DragThresholdPixels)
+        {
+            return;
+        }
+
+        if (FindDragMonitor(x, y) is not { } monitor)
+        {
+            return;
+        }
+
+        _dragMoved = true;
+        _dragMonitor = monitor;
+        var area = monitor.WorkingArea ?? monitor.Bounds;
+        var bounds = ResolveBounds(monitor, null);
+        bounds.X = Math.Clamp(_dragStartWindow.X + dx, area.X, area.X + Math.Max(0, area.Width - bounds.Width));
+        bounds.Y = Math.Clamp(_dragStartWindow.Y + dy, area.Y, area.Y + Math.Max(0, area.Height - bounds.Height));
+        var resized = bounds.Width != _shownBounds.Width || bounds.Height != _shownBounds.Height;
+        _shownBounds = bounds;
+        if (resized)
+        {
+            AppWindow.MoveAndResize(bounds);
+            if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+            {
+                OverlayWindow.ApplyRoundedRegions(_hwnd, [new PixelRect(0, 0, bounds.Width, bounds.Height)],
+                    (int)Math.Round(8 * monitor.ScaleFactor));
+            }
+        }
+        else
+        {
+            AppWindow.Move(new PointInt32(bounds.X, bounds.Y));
+        }
+
+        args.Handled = true;
+    }
+
+    private MonitorInfo? FindDragMonitor(int x, int y)
+    {
+        foreach (var monitor in _dragMonitors)
+        {
+            var bounds = monitor.Bounds;
+            if (x >= bounds.X && y >= bounds.Y && x < bounds.X + bounds.Width && y < bounds.Y + bounds.Height)
+            {
+                return monitor;
+            }
+        }
+
+        return null;
+    }
+
+    private void OnDragReleased(object sender, PointerRoutedEventArgs args)
+    {
+        if (_dragPointerId == args.Pointer.PointerId)
+        {
+            FinishDrag();
+            MenuDragHandle.ReleasePointerCapture(args.Pointer);
+            args.Handled = true;
+        }
+    }
+
+    private void OnDragCaptureLost(object sender, PointerRoutedEventArgs args)
+    {
+        if (_dragPointerId == args.Pointer.PointerId)
+        {
+            FinishDrag();
+        }
+    }
+
+    private void FinishDrag()
+    {
+        _dragPointerId = null;
+        _dragMoved = false;
+        _dragMonitors = [];
+        var monitor = _dragMonitor;
+        _dragMonitor = null;
+        if (_closed || monitor is null)
+        {
+            return;
+        }
+
+        var area = monitor.WorkingArea ?? monitor.Bounds;
+        var position = new StartMenuPosition(
+            monitor.DeviceName,
+            ToFraction((_shownBounds.X - area.X) / (double)Math.Max(1, area.Width - _shownBounds.Width)),
+            ToFraction((_shownBounds.Y - area.Y) / (double)Math.Max(1, area.Height - _shownBounds.Height)));
+        var settings = _settings.GetSettings();
+        if (settings.StartMenuPosition != position)
+        {
+            _settings.SetSettings(UserSettingsEditor.With(settings, startMenuPosition: position));
+        }
+    }
+
     public void Toggle()
     {
+        if (_powerDialog is not null)
+        {
+            return;
+        }
+
         if (IsShown && !_closing)
         {
             HideMenu();
@@ -269,7 +477,6 @@ public sealed partial class StartMenuWindow : Window
         }
     }
 
-    /// <summary>Скрывает панель (уезжает за левый край).</summary>
     public void HideMenu()
     {
         if (_closed || !AppWindow.IsVisible || _closing)
@@ -277,97 +484,90 @@ public sealed partial class StartMenuWindow : Window
             return;
         }
 
+        if (_dragPointerId is not null)
+        {
+            FinishDrag();
+            MenuDragHandle.ReleasePointerCaptures();
+        }
+
+        _openFlyout?.Hide();
         if (_themes.ReduceMotion)
         {
             _animating = false;
             _closing = false;
             AppWindow.Hide();
+            MenuVisibilityChanged?.Invoke(this, false);
             _animation.Stop();
-            Hidden?.Invoke(this, EventArgs.Empty);
+            _outsideWatch.Stop();
             return;
         }
 
         var scale = OverlayWindow.GetScaleFactor(_hwnd);
         _animationTo = new RectInt32(
-            _shownBounds.X - (int)Math.Round(SlideOutDips * scale),
-            _shownBounds.Y,
+            _shownBounds.X,
+            _shownBounds.Y + (int)Math.Round(SlideOutDips * scale),
             _shownBounds.Width,
             _shownBounds.Height);
         var position = AppWindow.Position;
         _animationFrom = new RectInt32(position.X, position.Y, _shownBounds.Width, _shownBounds.Height);
         _animating = true;
-        _animation.Interval = TimeSpan.FromMilliseconds(16);
         _slidingIn = false;
         _closing = true;
+        CaptureAnimationStart();
         _watch.Restart();
         _animation.Start();
     }
 
-    /// <summary>
-    /// Мягкое замедление с заметным перелётом (ease-out back): панель проскакивает
-    /// конечную точку на несколько DIP и «прищёлкивается» назад — движение читается
-    /// упругим, а не линейным.
-    /// </summary>
-    private static double EaseOutBack(double progress)
+    private void CaptureAnimationStart()
     {
-        const double c1 = 1.7;
-        const double c3 = c1 + 1;
-        var p = progress - 1;
-        return 1 + (c3 * p * p * p) + (c1 * p * p);
+        _lastAnimatedY = _animationFrom.Y;
+        _backgroundFrom = Root.Opacity;
+        _contentFrom = PanelContent.Opacity;
+        _translationFrom = PanelContent.Translation;
+        _scaleFrom = ContentScale.ScaleX;
     }
 
-    private void OnAnimationTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    private void CheckOutsideClick()
     {
         var down = OverlayWindow.IsLeftButtonDown();
-        if (down && !_pointerDown && OverlayWindow.TryGetCursorPosition(_hwnd, out var px, out var py) &&
-            (px < 0 || py < 0 || px >= _shownBounds.Width || py >= _shownBounds.Height))
+        if (_dragPointerId is null && _powerDialog is null && _openFlyout is null && down && !_pointerDown && OverlayWindow.TryGetCursorPosition(_hwnd, out var px, out var py) &&
+            (px < 0 || py < 0 || px >= _shownBounds.Width || py >= _shownBounds.Height) &&
+            !_isOverDockStartTile())
         {
             HideMenu();
         }
         _pointerDown = down;
+    }
+
+    private void RenderAnimation()
+    {
         if (!_animating)
         {
             return;
         }
-        var length = _slidingIn ? SlideInMilliseconds : SlideOutMilliseconds;
-        var progress = Math.Clamp(_watch.Elapsed.TotalMilliseconds / length, 0, 1);
 
-        // Выезд с мягким «дотормаживанием» и лёгким перелётом у края, уход — с ускорением:
-        // появление читается живым, закрытие остаётся быстрым.
-        var eased = _slidingIn
-            ? EaseOutBack(progress)
-            : progress * progress;
-
-        var x = (int)Math.Round(_animationFrom.X + ((_animationTo.X - _animationFrom.X) * eased));
-
-        AppWindow.MoveAndResize(new RectInt32(x, _animationFrom.Y, _animationFrom.Width, _animationFrom.Height));
-
-        if (_themes.ReduceMotion)
+        var duration = _slidingIn ? SlideInMilliseconds : SlideOutMilliseconds;
+        var progress = _themes.ReduceMotion ? 1 : Math.Clamp(_watch.Elapsed.TotalMilliseconds / duration, 0, 1);
+        var remaining = 1 - progress;
+        var motion = _slidingIn
+            ? 1 - (remaining * remaining * remaining * remaining)
+            : progress * (2 - progress);
+        var y = (int)Math.Round(Lerp(_animationFrom.Y, _animationTo.Y, motion));
+        if (y != _lastAnimatedY)
         {
-            Root.Opacity = 1;
-            PanelContent.Opacity = 1;
+            AppWindow.Move(new PointInt32(_animationFrom.X, y));
+            _lastAnimatedY = y;
         }
-        else if (_slidingIn)
-        {
-            // Стекло проявляется за первые 55 % пути; содержимое — с задержкой, подъемом
-            // и ростом масштаба до единицы: меню сначала «въезжает» поверхностью,
-            // затем на ней собираются элементы.
-            Root.Opacity = Math.Clamp(progress / 0.55, 0, 1);
-            PanelContent.Opacity = Math.Clamp((progress - 0.12) / 0.5, 0, 1);
-            PanelContent.Translation = new System.Numerics.Vector3(
-                0,
-                (float)((1 - eased) * ContentRiseDips),
-                0);
-            PanelContent.Scale = new System.Numerics.Vector3(
-                (float)(ContentStartScale + ((1 - ContentStartScale) * Math.Clamp(progress / 0.7, 0, 1))),
-                (float)(ContentStartScale + ((1 - ContentStartScale) * Math.Clamp(progress / 0.7, 0, 1))),
-                1);
-        }
-        else
-        {
-            Root.Opacity = 1 - Math.Clamp((progress - 0.2) / 0.8, 0, 1);
-            PanelContent.Opacity = Root.Opacity;
-        }
+
+        var fade = _slidingIn
+            ? EaseOutCubic(Math.Clamp(progress / 0.82, 0, 1))
+            : Math.Clamp(progress / 0.9, 0, 1);
+        var targetOpacity = _slidingIn ? 1 : 0;
+        Root.Opacity = Lerp(_backgroundFrom, targetOpacity, fade);
+        PanelContent.Opacity = Lerp(_contentFrom, targetOpacity, fade);
+        var targetTranslation = new System.Numerics.Vector3(0, _slidingIn ? 0 : ContentFallDips, 0);
+        PanelContent.Translation = System.Numerics.Vector3.Lerp(_translationFrom, targetTranslation, (float)motion);
+        SetContentScale(Lerp(_scaleFrom, _slidingIn ? 1 : ContentEndScale, motion));
 
         if (progress < 1)
         {
@@ -375,23 +575,28 @@ public sealed partial class StartMenuWindow : Window
         }
 
         _animating = false;
-
-        if (_slidingIn)
-        {
-            AppWindow.MoveAndResize(_shownBounds);
-            PanelContent.Translation = System.Numerics.Vector3.Zero;
-            PanelContent.Scale = new System.Numerics.Vector3(1, 1, 1);
-            PanelContent.Opacity = 1;
-            Root.Opacity = 1;
-            _animation.Interval = TimeSpan.FromMilliseconds(50);
-        }
-        else
+        _animation.Stop();
+        if (!_slidingIn)
         {
             _closing = false;
             AppWindow.Hide();
-            _animation.Stop();
-            Hidden?.Invoke(this, EventArgs.Empty);
+            MenuVisibilityChanged?.Invoke(this, false);
+            _outsideWatch.Stop();
         }
+    }
+
+    private void SetContentScale(double scale)
+    {
+        ContentScale.ScaleX = scale;
+        ContentScale.ScaleY = scale;
+    }
+
+    private static double Lerp(double from, double to, double progress) => from + ((to - from) * progress);
+
+    private static double EaseOutCubic(double progress)
+    {
+        var remaining = 1 - progress;
+        return 1 - (remaining * remaining * remaining);
     }
 
     private void OnActivated(object sender, WindowActivatedEventArgs args)
@@ -409,45 +614,83 @@ public sealed partial class StartMenuWindow : Window
                 return;
             }
 
-            HideMenu();
+            if (_powerDialog is null && _openFlyout is null && !_isOverDockStartTile())
+            {
+                HideMenu();
+            }
         });
     }
 
     private void ApplyFilter(string? query)
     {
         var trimmed = query?.Trim();
+        var searching = !string.IsNullOrEmpty(trimmed);
+        var pinned = !searching && PinnedButton.IsChecked == true;
+        IEnumerable<StartMenuItemViewModel> matches = _items;
 
-        AppsGrid.Items.Clear();
-
-        foreach (var item in _items)
+        if (searching)
         {
-            if (string.IsNullOrEmpty(trimmed)
-                || item.Name.Contains(trimmed, StringComparison.CurrentCultureIgnoreCase)
-                || item.ApplicationId.Contains(trimmed, StringComparison.CurrentCultureIgnoreCase))
-            {
-                AppsGrid.Items.Add(item);
-            }
+            matches = _items.Where(item =>
+                    item.Name.Contains(trimmed!, StringComparison.CurrentCultureIgnoreCase) ||
+                    item.ApplicationId.Contains(trimmed!, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(item => item.Name.StartsWith(trimmed!, StringComparison.CurrentCultureIgnoreCase));
+        }
+        else if (pinned)
+        {
+            var byId = _items.ToLookup(item => item.ApplicationId, StringComparer.OrdinalIgnoreCase);
+            matches = _settings.GetSettings().DockPinnedApps
+                .Select(id => byId[id].FirstOrDefault())
+                .OfType<StartMenuItemViewModel>();
         }
 
-        // Сетка пересобрана: контейнеры создаются заново и получают общие кисти,
-        // поэтому подписи нужно перекрасить ещё раз после раскладки.
+        AppsGrid.ItemsSource = matches.ToArray();
         _needsTextRefresh = true;
-
+        ResultsLabel.Text = searching ? $"Найдено: {AppsGrid.Items.Count}" : pinned ? "Из Dock" : "Все приложения";
+        EmptyText.Text = _catalogFailed ? "Не удалось загрузить приложения"
+            : !_catalogReady ? "Загрузка приложений…"
+            : searching ? "Ничего не найдено"
+            : pinned ? "Закрепите приложение через контекстное меню" : "Нет приложений";
         EmptyText.Visibility = AppsGrid.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void OnSearchTextChanged(object sender, TextChangedEventArgs e)
+    private void OnSearchTextChanged(object sender, TextChangedEventArgs e) => ApplyFilter(SearchBox.Text);
+
+    private void OnPinnedFilterChanged(object sender, RoutedEventArgs e)
     {
-        ApplyFilter(SearchBox.Text);
-        SearchFilterRequested?.Invoke(this, SearchBox.Text);
+        if (SearchBox.Text.Length == 0)
+        {
+            ApplyFilter(string.Empty);
+        }
+        else
+        {
+            SearchBox.Text = string.Empty;
+        }
+    }
+
+    private void OnSearchKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key == VirtualKey.Enter && AppsGrid.Items.FirstOrDefault() is StartMenuItemViewModel first)
+        {
+            ActivateItem(first);
+            args.Handled = true;
+        }
+        else if (args.Key == VirtualKey.Down && AppsGrid.ContainerFromIndex(0) is Control firstTile)
+        {
+            args.Handled = firstTile.Focus(FocusState.Keyboard);
+        }
+    }
+
+    private void ActivateItem(StartMenuItemViewModel item)
+    {
+        HideMenu();
+        ItemActivated?.Invoke(this, item);
     }
 
     private void OnAppItemClick(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is StartMenuItemViewModel item)
         {
-            ItemActivated?.Invoke(this, item);
-            HideMenu();
+            ActivateItem(item);
         }
     }
 
@@ -471,8 +714,7 @@ public sealed partial class StartMenuWindow : Window
         var open = new MenuFlyoutItem { Text = "Открыть" };
         open.Click += (_, _) =>
         {
-            ItemActivated?.Invoke(this, item);
-            HideMenu();
+            ActivateItem(item);
         };
         flyout.Items.Add(open);
 
@@ -487,57 +729,141 @@ public sealed partial class StartMenuWindow : Window
 
         ApplicationContextMenu.AddFileActions(flyout, item.ExecutablePath);
 
+        flyout.Opened += OnFlyoutOpened;
+        flyout.Closed += OnFlyoutClosed;
         flyout.ShowAt(AppsGrid, new FlyoutShowOptions { Position = e.GetPosition(AppsGrid) });
+    }
+
+    private void OnFlyoutOpened(object? sender, object args) => _openFlyout = sender as FlyoutBase;
+
+    private void OnFlyoutClosed(object? sender, object args)
+    {
+        if (ReferenceEquals(_openFlyout, sender))
+        {
+            _openFlyout = null;
+        }
     }
 
     private void OnMainWindowClick(object sender, RoutedEventArgs e)
     {
-        _animation.Stop();
-        _animating = false;
-        _closing = false;
-        AppWindow.Hide();
-        Hidden?.Invoke(this, EventArgs.Empty);
+        HideMenu();
         MainWindowRequested?.Invoke(this, EventArgs.Empty);
     }
 
     private void OnSettingsClick(object sender, RoutedEventArgs e)
     {
-        SettingsRequested?.Invoke(this, EventArgs.Empty);
         HideMenu();
+        SettingsRequested?.Invoke(this, EventArgs.Empty);
     }
 
     private void OnExplorerClick(object sender, RoutedEventArgs e)
     {
-        ExplorerRequested?.Invoke(this, EventArgs.Empty);
         HideMenu();
+        ExplorerRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnFolderClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuFlyoutItem { Tag: string target })
+        {
+            HideMenu();
+            ShellTargets.Open(target);
+        }
+    }
+
+    private void OnLockClick(object sender, RoutedEventArgs e)
+    {
+        HideMenu();
+        if (!LockWorkStation())
+        {
+            ShowActionError("Не удалось заблокировать компьютер.");
+        }
+    }
+
+    private async void OnPowerClick(object sender, RoutedEventArgs e)
+    {
+        if (_powerDialog is not null || Root.XamlRoot is null ||
+            sender is not MenuFlyoutItem { Tag: "/r" or "/s" } item)
+        {
+            return;
+        }
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            RequestedTheme = Root.RequestedTheme,
+            Title = item.Text,
+            Content = "Сохраните работу в открытых приложениях.",
+            PrimaryButtonText = item.Text,
+            CloseButtonText = "Отмена",
+            DefaultButton = ContentDialogButton.Close,
+        };
+
+        _powerDialog = dialog;
+        try
+        {
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary || _closed)
+            {
+                return;
+            }
+
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.SystemDirectory, "shutdown.exe"),
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            };
+            startInfo.ArgumentList.Add((string)item.Tag);
+            startInfo.ArgumentList.Add("/t");
+            startInfo.ArgumentList.Add("0");
+
+            using var process = Process.Start(startInfo)
+                ?? throw new InvalidOperationException("shutdown.exe did not start.");
+            await process.WaitForExitAsync();
+            if (process.ExitCode == 0)
+            {
+                HideMenu();
+            }
+            else
+            {
+                ShowActionError("Windows отклонила команду питания.");
+            }
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            Trace.WriteLine(exception);
+            ShowActionError("Не удалось выполнить команду питания.");
+        }
+        finally
+        {
+            _powerDialog = null;
+        }
+    }
+
+    internal void ShowLaunchError(StartMenuItemViewModel item) =>
+        ShowActionError($"Не удалось открыть «{item.Name}».");
+
+    private void ShowActionError(string message)
+    {
+        if (!_closed)
+        {
+            ShowNearTaskbar();
+            ResultsLabel.Text = message;
+        }
     }
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        switch (args.Key)
+        if (args.Key == VirtualKey.Escape && _powerDialog is null)
         {
-            case VirtualKey.Escape:
-                HideMenu();
-                args.Handled = true;
-                break;
-
-            case VirtualKey.Enter:
-                if (ReferenceEquals(args.OriginalSource, SearchBox) && AppsGrid.Items.Count > 0)
-                {
-                    if (AppsGrid.Items[0] is StartMenuItemViewModel first)
-                    {
-                        ItemActivated?.Invoke(this, first);
-                        HideMenu();
-                        args.Handled = true;
-                    }
-                }
-
-                break;
-
-            default:
-                break;
+            HideMenu();
+            args.Handled = true;
         }
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", ExactSpelling = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool LockWorkStation();
 
     /// <summary>Тот же Acrylic-фон, что у остальных панелей, но с ползунком меню «Пуск».</summary>
     private void ApplyBackdrop()
@@ -554,14 +880,10 @@ public sealed partial class StartMenuWindow : Window
         SystemBackdrop = _backdrop;
     }
 
-    /// <summary>Текст поиска изменился; владелец может дополнить выдачу.</summary>
-    public event EventHandler<string>? SearchFilterRequested;
-
-    /// <summary>Меню скрылось (после анимации ухода или мгновенно).</summary>
-    public event EventHandler? Hidden;
-
     /// <summary>Пользователь выбрал приложение.</summary>
     public event EventHandler<StartMenuItemViewModel>? ItemActivated;
+
+    internal event EventHandler<bool>? MenuVisibilityChanged;
 
     /// <summary>Просят закрепить или открепить приложение в dock.</summary>
     public event EventHandler<StartMenuItemViewModel>? PinToggleRequested;
