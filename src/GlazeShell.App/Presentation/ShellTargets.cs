@@ -14,7 +14,7 @@ internal static class ShellTargets
 
         try
         {
-            Process.Start(new ProcessStartInfo
+            using var process = Process.Start(new ProcessStartInfo
             {
                 FileName = target,
                 UseShellExecute = true,

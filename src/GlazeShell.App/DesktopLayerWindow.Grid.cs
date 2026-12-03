@@ -89,7 +89,7 @@ public sealed partial class DesktopLayerWindow
                 }
             }
             panel.LoadIcon = ViewModel.LoadIcon;
-            panel.Configure(_grid, new Size(IconsHost.ActualWidth, IconsHost.ActualHeight));
+            panel.Configure(_grid, new Size(IconsHost.ActualWidth, IconsHost.ActualHeight), DockExclusion());
         }
     }
 
@@ -101,7 +101,7 @@ public sealed partial class DesktopLayerWindow
         {
             icon.IconSlotSize = _grid.IconSize + 10;
         }
-        ConfigureGrid();
+        UpdateGridInsets();
         QueueDesktopSort();
 
         try
@@ -222,19 +222,32 @@ public sealed partial class DesktopLayerWindow
 
         var moving = _dragSelection.Select(DesktopTilePanel.Key).ToHashSet(StringComparer.Ordinal);
         var preview = new Dictionary<string, DesktopGridPoint>(panel.Positions, StringComparer.Ordinal);
-        var occupied = panel.Positions.Where(pair => !moving.Contains(pair.Key))
-            .Select(pair => geometry.Cell(pair.Value)).ToHashSet();
+        var stationary = panel.Positions.Where(pair => !moving.Contains(pair.Key)).Select(pair => pair.Value).ToArray();
+        var occupied = _grid.Snap ? stationary.Select(geometry.Cell).ToHashSet() : null;
         var selectedPositions = moving.Where(panel.Positions.ContainsKey).Select(key => panel.Positions[key]).ToArray();
         if (selectedPositions.Length == 0) return true;
         dx = Math.Clamp(dx, -selectedPositions.Min(p => p.X),
             Math.Max(0, geometry.Width - geometry.TileWidth - selectedPositions.Max(p => p.X)));
         dy = Math.Clamp(dy, -selectedPositions.Min(p => p.Y),
             Math.Max(0, geometry.Height - geometry.TileHeight - selectedPositions.Max(p => p.Y)));
+        if (occupied is null)
+        {
+            var offset = geometry.FindFreeOffset(new DesktopGridPoint(dx, dy), selectedPositions, stationary);
+            if (offset is not { } free)
+                return true;
+            dx = free.X;
+            dy = free.Y;
+        }
         foreach (var (key, original) in panel.Positions)
         {
             if (!moving.Contains(key)) continue;
             var wanted = new DesktopGridPoint(original.X + dx, original.Y + dy);
-            preview[key] = _grid.Snap ? geometry.Reserve(wanted, occupied) : geometry.Clamp(wanted);
+            if (occupied is not null)
+            {
+                preview[key] = geometry.Reserve(wanted, occupied);
+                continue;
+            }
+            preview[key] = wanted;
         }
 
         _dropPositions = preview;
@@ -273,7 +286,7 @@ public sealed partial class DesktopLayerWindow
             if (_dropPositions is { } placements)
             {
                 var moving = _dragSelection.Select(DesktopTilePanel.Key).ToHashSet(StringComparer.Ordinal);
-                var changed = placements.Where(p => _grid.AutoArrange || moving.Contains(p.Key))
+                var changed = placements.Where(p => !_grid.Snap || _grid.AutoArrange || moving.Contains(p.Key))
                     .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
                 ChangeGrid(_grid with
                 {

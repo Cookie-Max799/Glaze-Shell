@@ -72,7 +72,6 @@ public sealed partial class MainWindow : Window
         SingleInstanceHelper.MarkMainWindow(hwnd);
         Closed += (_, _) => SingleInstanceHelper.UnmarkMainWindow(hwnd);
         ApplyInitialSizeAndPosition(monitors.GetPrimaryMonitor()?.ScaleFactor ?? 1.0);
-        Activate();
 
         ViewModel.Initialize();
         _ = ViewModel.RefreshAsync();
@@ -449,13 +448,23 @@ public sealed partial class MainWindow : Window
         var storyboard = new Storyboard();
         foreach (var property in new[] { nameof(ScaleTransform.ScaleX), nameof(ScaleTransform.ScaleY) })
         {
-            var scale = new DoubleAnimation { To = 0.95, Duration = duration };
+            var scale = new DoubleAnimation
+            {
+                To = 0.001,
+                Duration = duration,
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut },
+            };
             Storyboard.SetTarget(scale, transform);
             Storyboard.SetTargetProperty(scale, property);
             storyboard.Children.Add(scale);
         }
 
-        var fade = new DoubleAnimation { To = 0, Duration = duration };
+        var fade = new DoubleAnimation
+        {
+            To = 0,
+            Duration = duration,
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
+        };
         Storyboard.SetTarget(fade, Root);
         Storyboard.SetTargetProperty(fade, nameof(UIElement.Opacity));
         storyboard.Children.Add(fade);

@@ -345,12 +345,11 @@ public sealed class AppSwitcherController : IDisposable
         var foreground = _sourceForeground;
         var version = _activationVersion;
         _showTimer.Stop();
-        if (selected is not null && !_themes.ReduceMotion && PlayWindowTransition is { } play)
+        if (selected is not null && _panelRevealed && !_themes.ReduceMotion &&
+            PlayWindowTransition is { } play && _window?.GetSelectionBounds(session.SelectedIndex) is { } origin)
         {
-            var origin = _panelRevealed ? _window?.GetSelectionBounds(session.SelectedIndex) : null;
-            var transition = play((nint)selected.Handle, origin,
-                origin is null ? WindowTransitionKind.OpenQuick : WindowTransitionKind.OpenFromOverview);
-            if (origin is not null && !transition.IsCompleted) _window?.BeginCommitTransition();
+            var transition = play((nint)selected.Handle, origin, WindowTransitionKind.OpenFromOverview);
+            if (!transition.IsCompleted) _window?.BeginCommitTransition();
             await transition;
             if (_session != session || version != _activationVersion) return;
         }
@@ -476,19 +475,11 @@ public sealed class AppSwitcherController : IDisposable
         _hidden.Clear();
     }
 
-    private void CloseSelected() => _ = CloseSelectedAsync();
-
-    private async Task CloseSelectedAsync()
+    private void CloseSelected()
     {
         if (_session is not { Selected: { } selected } session)
         {
             return;
-        }
-
-        if (_panelRevealed && !_themes.ReduceMotion && PlayWindowTransition is { } play)
-        {
-            await play((nint)selected.Handle, null, WindowTransitionKind.Close);
-            if (_session != session) return;
         }
 
         if (!ApplicationActivationService.Close(selected))
@@ -596,6 +587,7 @@ public sealed class AppSwitcherController : IDisposable
 
     internal Func<MonitorInfo, bool>? HasCompactDesktopStrip { get; set; }
     internal Func<IReadOnlyList<PixelRect>>? GetOverviewBarBounds { get; set; }
+    internal Func<double, double, Guid?>? FindTopBarDesktop { get; set; }
     internal Action? DesktopListChanged { get; set; }
 
     internal void SwitchOverviewDesktop(Guid id) => _ = SwitchOverviewDesktopAsync(id);
@@ -687,6 +679,22 @@ public sealed class AppSwitcherController : IDisposable
         window.DesktopSwitchRequested += SwitchOverviewDesktop;
         window.DesktopListChanged += () => DesktopListChanged?.Invoke();
         window.GetOverviewBarBounds = GetOverviewBarBounds;
+        window.FindTopBarDesktop = FindTopBarDesktop;
+        window.CanMovePreviewToDesktop = () => _settings.GetSettings().OverviewDesktopDrag;
+        window.MovePreviewToDesktop = (index, desktop) =>
+        {
+            if (!_settings.GetSettings().OverviewDesktopDrag || _session is not { } session ||
+                index < 0 || index >= session.Items.Count) return false;
+            var item = session.Items[index];
+            if (!VirtualDesktopStrip.TryMoveWindow((nint)item.Handle, desktop)) return false;
+            _hidden.Remove(item);
+            session.Select(index);
+            session.RemoveSelected();
+            if (session.Items.Count == 0) EndSession(null);
+            else window.Refresh(session.Items, session.SelectedIndex);
+            DesktopListChanged?.Invoke();
+            return true;
+        };
         _window = window;
     }
 

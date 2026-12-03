@@ -177,7 +177,32 @@ internal static class VirtualDesktopEditor
         }
     }
 
-    private static T WithManager<T>(Func<IDesktopManager, T> run, T unavailable)
+    internal static bool TryMoveWindow(nint hwnd, Guid id) => WithServices((manager, services) =>
+    {
+        var iid = typeof(IApplicationViewCollection).GUID;
+        var collection = (IApplicationViewCollection)services.QueryService(ref iid, ref iid);
+        IApplicationView? view = null;
+        IDesktop? desktop = null;
+        try
+        {
+            collection.GetViewForHwnd(hwnd, out view);
+            if (view is null) return false;
+            desktop = manager.FindDesktop(ref id);
+            manager.MoveViewToDesktop(view, desktop);
+            return true;
+        }
+        finally
+        {
+            if (desktop is not null) _ = Marshal.ReleaseComObject(desktop);
+            if (view is not null) _ = Marshal.ReleaseComObject(view);
+            _ = Marshal.ReleaseComObject(collection);
+        }
+    }, false);
+
+    private static T WithManager<T>(Func<IDesktopManager, T> run, T unavailable) =>
+        WithServices((manager, _) => run(manager), unavailable);
+
+    private static T WithServices<T>(Func<IDesktopManager, IShellServices, T> run, T unavailable)
     {
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100) ||
             OperatingSystem.IsWindowsVersionAtLeast(10, 0, 27000))
@@ -199,7 +224,7 @@ internal static class VirtualDesktopEditor
             var service = ManagerService;
             var iid = typeof(IDesktopManager).GUID;
             manager = services.QueryService(ref service, ref iid);
-            return manager is IDesktopManager desktops ? run(desktops) : unavailable;
+            return manager is IDesktopManager desktops ? run(desktops, services) : unavailable;
         }
         catch (Exception exception) when (exception is COMException or InvalidCastException or UnauthorizedAccessException)
         {
@@ -255,7 +280,7 @@ internal static class VirtualDesktopEditor
     private interface IDesktopManager
     {
         void GetCount();
-        void MoveViewToDesktop();
+        void MoveViewToDesktop(IApplicationView view, IDesktop desktop);
         void CanViewMoveDesktops();
         IDesktop GetCurrentDesktop();
         void GetDesktops(out IDesktopArray desktops);
@@ -268,5 +293,19 @@ internal static class VirtualDesktopEditor
         IDesktop FindDesktop(ref Guid id);
         void GetDesktopSwitchIncludeExcludeViews();
         void SetDesktopName(IDesktop desktop, nint name);
+    }
+
+    [ComImport, Guid("1841C6D7-4F9D-42C0-AF41-8747538F10E5"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IApplicationViewCollection
+    {
+        void GetViews();
+        void GetViewsByZOrder();
+        void GetViewsByAppUserModelId();
+        void GetViewForHwnd(nint hwnd, out IApplicationView? view);
+    }
+
+    [ComImport, Guid("372E1D3B-38D3-42E4-A15B-8AB2B178F513"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IApplicationView
+    {
     }
 }

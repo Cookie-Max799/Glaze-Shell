@@ -19,6 +19,12 @@
             <SolidColorBrush x:Key="GlazeTopBarPillBrush" Color="#F5F2FC" />
             <SolidColorBrush x:Key="GlazeBarTextPrimaryBrush" Color="#201C28" />
             <SolidColorBrush x:Key="GlazeBarTextSecondaryBrush" Color="#46434E" />
+            <Style x:Key="MoveLayoutTileStyle" TargetType="Border">
+                <Setter Property="Background" Value="{StaticResource GlazeTopBarPillBrush}" />
+                <Setter Property="CornerRadius" Value="12" />
+                <Setter Property="BorderThickness" Value="2" />
+                <Setter Property="Padding" Value="6,8" />
+            </Style>
             <Style x:Key="TopBarActionStyle" TargetType="Button">
                 <Setter Property="Template">
                     <Setter.Value>
@@ -395,14 +401,14 @@
                 <Border
                     x:Name="SystemPill"
                     Margin="0,3"
-                    Padding="10,0"
+                    Padding="10,0,4,0"
                     AutomationProperties.Name="Питание и загрузка"
                     Background="{StaticResource GlazeTopBarPillBrush}"
                     CornerRadius="10"
                     >
                     <StackPanel
                         Orientation="Horizontal"
-                        Spacing="10"
+                        Spacing="2"
                         VerticalAlignment="Center">
                         <StackPanel
                             Orientation="Horizontal"
@@ -416,18 +422,17 @@
                                 Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
                                 Glyph="{x:Bind ViewModel.BatteryGlyph, Mode=OneWay}" />
                             <TextBlock
-                                Width="32"
+                                Width="28"
                                 VerticalAlignment="Center"
                                 FontSize="11"
                                 Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
                                 Text="{x:Bind ViewModel.BatteryText, Mode=OneWay}" />
                         </StackPanel>
 
-                        <Grid>
+                        <Grid ColumnSpacing="2">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="50" />
-                                <ColumnDefinition Width="4" />
-                                <ColumnDefinition Width="50" />
+                                <ColumnDefinition Width="47" />
+                                <ColumnDefinition Width="44" />
                             </Grid.ColumnDefinitions>
                             <TextBlock
                                 x:Name="CpuBlock"
@@ -436,13 +441,13 @@
                                 FontSize="11"
                                 Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
                                 Text="{x:Bind ViewModel.CpuText, Mode=OneWay}"
-                                TextAlignment="Right"
+                                TextAlignment="Left"
                                 Typography.NumeralAlignment="Tabular"
                                 ToolTipService.ToolTip="Загрузка процессора" />
 
                             <TextBlock
                                 x:Name="GpuBlock"
-                                Grid.Column="2"
+                                Grid.Column="1"
                                 VerticalAlignment="Center"
                                 AutomationProperties.Name="{x:Bind ViewModel.GpuText, Mode=OneWay}"
                                 FontSize="11"
@@ -603,6 +608,44 @@
                 <StackPanel x:Name="OverviewDesktopActions" Orientation="Horizontal"
                             HorizontalAlignment="Center" Spacing="6" />
             </StackPanel>
+        </Border>
+
+        <Border x:Name="MoveLayoutPanel" Width="330" Padding="8" CornerRadius="18"
+                HorizontalAlignment="Center" VerticalAlignment="Top" Visibility="Collapsed"
+                BorderThickness="1" BorderBrush="{StaticResource GlazeBorderBrush}"
+                Background="{StaticResource GlazeTopBarGlassBrush}">
+            <Grid ColumnSpacing="6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition /><ColumnDefinition /><ColumnDefinition />
+                </Grid.ColumnDefinitions>
+                <Border x:Name="MoveLayoutLeft" Style="{StaticResource MoveLayoutTileStyle}">
+                    <StackPanel Spacing="4" HorizontalAlignment="Center">
+                        <Border Width="38" Height="22" CornerRadius="4" BorderThickness="1" Padding="2"
+                                BorderBrush="{StaticResource GlazeBarTextSecondaryBrush}">
+                            <Border Width="15" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource GlazeAccentBrush}" />
+                        </Border>
+                        <TextBlock Text="Слева" HorizontalAlignment="Center" Foreground="{StaticResource GlazeBarTextPrimaryBrush}" />
+                    </StackPanel>
+                </Border>
+                <Border x:Name="MoveLayoutFull" Grid.Column="1" Style="{StaticResource MoveLayoutTileStyle}">
+                    <StackPanel Spacing="4" HorizontalAlignment="Center">
+                        <Border Width="38" Height="22" CornerRadius="4" BorderThickness="1" Padding="2"
+                                BorderBrush="{StaticResource GlazeBarTextSecondaryBrush}">
+                            <Border CornerRadius="2" Background="{StaticResource GlazeAccentBrush}" />
+                        </Border>
+                        <TextBlock Text="Целиком" HorizontalAlignment="Center" Foreground="{StaticResource GlazeBarTextPrimaryBrush}" />
+                    </StackPanel>
+                </Border>
+                <Border x:Name="MoveLayoutRight" Grid.Column="2" Style="{StaticResource MoveLayoutTileStyle}">
+                    <StackPanel Spacing="4" HorizontalAlignment="Center">
+                        <Border Width="38" Height="22" CornerRadius="4" BorderThickness="1" Padding="2"
+                                BorderBrush="{StaticResource GlazeBarTextSecondaryBrush}">
+                            <Border Width="15" HorizontalAlignment="Right" CornerRadius="2" Background="{StaticResource GlazeAccentBrush}" />
+                        </Border>
+                        <TextBlock Text="Справа" HorizontalAlignment="Center" Foreground="{StaticResource GlazeBarTextPrimaryBrush}" />
+                    </StackPanel>
+                </Border>
+            </Grid>
         </Border>
 
             <Border

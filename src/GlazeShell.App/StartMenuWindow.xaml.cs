@@ -22,20 +22,20 @@ namespace GlazeShell.App;
 
 public sealed partial class StartMenuWindow : Window
 {
-    private const int WidthDips = 560;
+    private const int WidthDips = 520;
     private const int TileIconDips = 32;
 
     private const int HeightDips = 580;
+    private const int MinimumWidthDips = 380;
+    private const int MinimumHeightDips = 300;
 
     /// <summary>Минимальный отступ сверху и снизу от рабочей области.</summary>
     private const int ScreenMarginDips = 14;
     private const int BottomInsetDips = 136;
     private const int DragThresholdPixels = 4;
 
-    private const double SlideInMilliseconds = 280;
-    private const double SlideOutMilliseconds = 190;
-    private const int SlideInDips = 22;
-    private const int SlideOutDips = 14;
+    private const double SlideInMilliseconds = 200;
+    private const double SlideOutMilliseconds = 145;
     private const int ContentRiseDips = 10;
     private const int ContentFallDips = 6;
     private const double ContentStartScale = 0.965;
@@ -53,16 +53,12 @@ public sealed partial class StartMenuWindow : Window
 
     private nint _hwnd;
     private RectInt32 _shownBounds;
-    private RectInt32 _animationFrom;
-    private RectInt32 _animationTo;
     private bool _slidingIn;
     private bool _closing;
     private volatile bool _closed;
     private bool _animating;
     private bool _pointerDown;
-    private int _lastAnimatedY;
     private double _backgroundFrom;
-    private double _contentFrom;
     private System.Numerics.Vector3 _translationFrom;
     private double _scaleFrom;
     private PanelBackdrop? _backdrop;
@@ -73,7 +69,9 @@ public sealed partial class StartMenuWindow : Window
     private bool _dragMoved;
     private uint? _dragPointerId;
     private PointInt32 _dragStartCursor;
-    private PointInt32 _dragStartWindow;
+    private RectInt32 _dragStartBounds;
+    private FrameworkElement? _dragHandle;
+    private bool _resizeDrag;
     private MonitorInfo? _dragMonitor;
     private IReadOnlyList<MonitorInfo> _dragMonitors = [];
 
@@ -220,16 +218,14 @@ public sealed partial class StartMenuWindow : Window
         var scale = monitor.ScaleFactor;
         var reversing = AppWindow.IsVisible && _closing;
         _shownBounds = ResolveBounds(monitor, placement);
-        var slideIn = (int)Math.Round(SlideInDips * scale);
-        _animationFrom = _shownBounds;
-        _animationFrom.Y = reversing ? AppWindow.Position.Y
-            : _shownBounds.Y + (_themes.ReduceMotion ? 0 : slideIn);
-        _animationTo = _shownBounds;
         _slidingIn = true;
         _closing = false;
         _animation.Stop();
 
-        AppWindow.MoveAndResize(_animationFrom);
+        if (!reversing)
+        {
+            AppWindow.MoveAndResize(_shownBounds);
+        }
         if (useDwmCorners)
         {
             OverlayWindow.UseRoundedCorners(_hwnd);
@@ -243,14 +239,20 @@ public sealed partial class StartMenuWindow : Window
 
         if (!reversing)
         {
-            SearchBox.Text = string.Empty;
-            ApplyFilter(string.Empty);
+            if (SearchBox.Text.Length == 0)
+            {
+                ApplyFilter(string.Empty);
+            }
+            else
+            {
+                SearchBox.Text = string.Empty;
+            }
         }
 
         if (!reversing || _themes.ReduceMotion)
         {
             Root.Opacity = _themes.ReduceMotion ? 1 : 0;
-            PanelContent.Opacity = _themes.ReduceMotion ? 1 : 0;
+            PanelContent.Opacity = 1;
             PanelContent.Translation = _themes.ReduceMotion
                 ? System.Numerics.Vector3.Zero
                 : new System.Numerics.Vector3(0, ContentRiseDips, 0);
@@ -263,8 +265,11 @@ public sealed partial class StartMenuWindow : Window
             MenuVisibilityChanged?.Invoke(this, true);
         }
 
-        AppWindow.Show();
-        Activate();
+        if (!reversing)
+        {
+            AppWindow.Show();
+            Activate();
+        }
         if (!OverlayWindow.TryGetForegroundWindow(out var foreground, out _) || foreground != _hwnd)
         {
             _ = OverlayWindow.ActivateForInput(_hwnd);
@@ -279,7 +284,6 @@ public sealed partial class StartMenuWindow : Window
 
         if (_themes.ReduceMotion)
         {
-            AppWindow.MoveAndResize(_shownBounds);
             _animating = false;
             return;
         }
@@ -293,8 +297,8 @@ public sealed partial class StartMenuWindow : Window
         var area = monitor.WorkingArea ?? monitor.Bounds;
         var scale = monitor.ScaleFactor;
         var margin = (int)Math.Round(ScreenMarginDips * scale);
-        var width = Math.Max(1, Math.Min((int)Math.Round(WidthDips * scale), area.Width - (margin * 2)));
-        var height = Math.Max(1, Math.Min((int)Math.Round(HeightDips * scale), area.Height - (margin * 2)));
+        var width = Math.Max(1, Math.Min((int)Math.Round(Math.Clamp(placement?.WidthDips ?? WidthDips, MinimumWidthDips, 4096) * scale), area.Width - (margin * 2)));
+        var height = Math.Max(1, Math.Min((int)Math.Round(Math.Clamp(placement?.HeightDips ?? HeightDips, MinimumHeightDips, 4096) * scale), area.Height - (margin * 2)));
         var x = area.X + margin;
         var y = area.Y + Math.Max(0, area.Height - height - (int)Math.Round(BottomInsetDips * scale));
         if (placement is not null)
@@ -337,10 +341,10 @@ public sealed partial class StartMenuWindow : Window
 
     private void OnDragPressed(object sender, PointerRoutedEventArgs args)
     {
-        if (_closing || _dragPointerId is not null ||
-            !args.GetCurrentPoint(MenuDragHandle).Properties.IsLeftButtonPressed ||
+        if (_closing || _dragPointerId is not null || sender is not FrameworkElement handle ||
+            !args.GetCurrentPoint(handle).Properties.IsLeftButtonPressed ||
             !OverlayWindow.TryGetCursorScreenPosition(out var x, out var y) ||
-            !MenuDragHandle.CapturePointer(args.Pointer))
+            !handle.CapturePointer(args.Pointer))
         {
             return;
         }
@@ -353,9 +357,9 @@ public sealed partial class StartMenuWindow : Window
         _dragMonitors = _monitors.GetMonitors();
         _dragPointerId = args.Pointer.PointerId;
         _dragStartCursor = new PointInt32(x, y);
-        _dragStartWindow = AppWindow.Position;
-        _shownBounds.X = _dragStartWindow.X;
-        _shownBounds.Y = _dragStartWindow.Y;
+        _dragStartBounds = _shownBounds;
+        _dragHandle = handle;
+        _resizeDrag = ReferenceEquals(handle, ResizeGrip);
         args.Handled = true;
     }
 
@@ -374,7 +378,7 @@ public sealed partial class StartMenuWindow : Window
             return;
         }
 
-        if (FindDragMonitor(x, y) is not { } monitor)
+        if ((_resizeDrag ? FindDragMonitor(_dragStartBounds.X, _dragStartBounds.Y) : FindDragMonitor(x, y)) is not { } monitor)
         {
             return;
         }
@@ -382,9 +386,32 @@ public sealed partial class StartMenuWindow : Window
         _dragMoved = true;
         _dragMonitor = monitor;
         var area = monitor.WorkingArea ?? monitor.Bounds;
-        var bounds = ResolveBounds(monitor, null);
-        bounds.X = Math.Clamp(_dragStartWindow.X + dx, area.X, area.X + Math.Max(0, area.Width - bounds.Width));
-        bounds.Y = Math.Clamp(_dragStartWindow.Y + dy, area.Y, area.Y + Math.Max(0, area.Height - bounds.Height));
+        var bounds = _resizeDrag ? _dragStartBounds : ResolveBounds(monitor, _settings.GetSettings().StartMenuPosition);
+        if (_resizeDrag)
+        {
+            var maxWidth = area.X + area.Width - bounds.X;
+            var maxHeight = area.Y + area.Height - bounds.Y;
+            if (maxWidth <= 0 || maxHeight <= 0)
+            {
+                return;
+            }
+
+            var minWidth = Math.Min(maxWidth, (int)Math.Round(MinimumWidthDips * monitor.ScaleFactor));
+            var minHeight = Math.Min(maxHeight, (int)Math.Round(MinimumHeightDips * monitor.ScaleFactor));
+            bounds.Width = Math.Clamp(_dragStartBounds.Width + dx, minWidth, maxWidth);
+            bounds.Height = Math.Clamp(_dragStartBounds.Height + dy, minHeight, maxHeight);
+        }
+        else
+        {
+            bounds.X = Math.Clamp(_dragStartBounds.X + dx, area.X, area.X + Math.Max(0, area.Width - bounds.Width));
+            bounds.Y = Math.Clamp(_dragStartBounds.Y + dy, area.Y, area.Y + Math.Max(0, area.Height - bounds.Height));
+        }
+
+        if (bounds == _shownBounds)
+        {
+            return;
+        }
+
         var resized = bounds.Width != _shownBounds.Width || bounds.Height != _shownBounds.Height;
         _shownBounds = bounds;
         if (resized)
@@ -422,8 +449,9 @@ public sealed partial class StartMenuWindow : Window
     {
         if (_dragPointerId == args.Pointer.PointerId)
         {
+            var handle = _dragHandle;
             FinishDrag();
-            MenuDragHandle.ReleasePointerCapture(args.Pointer);
+            handle?.ReleasePointerCapture(args.Pointer);
             args.Handled = true;
         }
     }
@@ -439,6 +467,7 @@ public sealed partial class StartMenuWindow : Window
     private void FinishDrag()
     {
         _dragPointerId = null;
+        _dragHandle = null;
         _dragMoved = false;
         _dragMonitors = [];
         var monitor = _dragMonitor;
@@ -449,11 +478,14 @@ public sealed partial class StartMenuWindow : Window
         }
 
         var area = monitor.WorkingArea ?? monitor.Bounds;
+        var settings = _settings.GetSettings();
+        var previous = settings.StartMenuPosition;
         var position = new StartMenuPosition(
             monitor.DeviceName,
             ToFraction((_shownBounds.X - area.X) / (double)Math.Max(1, area.Width - _shownBounds.Width)),
-            ToFraction((_shownBounds.Y - area.Y) / (double)Math.Max(1, area.Height - _shownBounds.Height)));
-        var settings = _settings.GetSettings();
+            ToFraction((_shownBounds.Y - area.Y) / (double)Math.Max(1, area.Height - _shownBounds.Height)),
+            _resizeDrag ? (int)Math.Round(_shownBounds.Width / monitor.ScaleFactor) : previous?.WidthDips,
+            _resizeDrag ? (int)Math.Round(_shownBounds.Height / monitor.ScaleFactor) : previous?.HeightDips);
         if (settings.StartMenuPosition != position)
         {
             _settings.SetSettings(UserSettingsEditor.With(settings, startMenuPosition: position));
@@ -486,8 +518,9 @@ public sealed partial class StartMenuWindow : Window
 
         if (_dragPointerId is not null)
         {
+            var handle = _dragHandle;
             FinishDrag();
-            MenuDragHandle.ReleasePointerCaptures();
+            handle?.ReleasePointerCaptures();
         }
 
         _openFlyout?.Hide();
@@ -502,14 +535,6 @@ public sealed partial class StartMenuWindow : Window
             return;
         }
 
-        var scale = OverlayWindow.GetScaleFactor(_hwnd);
-        _animationTo = new RectInt32(
-            _shownBounds.X,
-            _shownBounds.Y + (int)Math.Round(SlideOutDips * scale),
-            _shownBounds.Width,
-            _shownBounds.Height);
-        var position = AppWindow.Position;
-        _animationFrom = new RectInt32(position.X, position.Y, _shownBounds.Width, _shownBounds.Height);
         _animating = true;
         _slidingIn = false;
         _closing = true;
@@ -520,9 +545,7 @@ public sealed partial class StartMenuWindow : Window
 
     private void CaptureAnimationStart()
     {
-        _lastAnimatedY = _animationFrom.Y;
         _backgroundFrom = Root.Opacity;
-        _contentFrom = PanelContent.Opacity;
         _translationFrom = PanelContent.Translation;
         _scaleFrom = ContentScale.ScaleX;
     }
@@ -552,19 +575,11 @@ public sealed partial class StartMenuWindow : Window
         var motion = _slidingIn
             ? 1 - (remaining * remaining * remaining * remaining)
             : progress * (2 - progress);
-        var y = (int)Math.Round(Lerp(_animationFrom.Y, _animationTo.Y, motion));
-        if (y != _lastAnimatedY)
-        {
-            AppWindow.Move(new PointInt32(_animationFrom.X, y));
-            _lastAnimatedY = y;
-        }
-
         var fade = _slidingIn
             ? EaseOutCubic(Math.Clamp(progress / 0.82, 0, 1))
             : Math.Clamp(progress / 0.9, 0, 1);
         var targetOpacity = _slidingIn ? 1 : 0;
         Root.Opacity = Lerp(_backgroundFrom, targetOpacity, fade);
-        PanelContent.Opacity = Lerp(_contentFrom, targetOpacity, fade);
         var targetTranslation = new System.Numerics.Vector3(0, _slidingIn ? 0 : ContentFallDips, 0);
         PanelContent.Translation = System.Numerics.Vector3.Lerp(_translationFrom, targetTranslation, (float)motion);
         SetContentScale(Lerp(_scaleFrom, _slidingIn ? 1 : ContentEndScale, motion));

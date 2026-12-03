@@ -71,6 +71,20 @@ public static class VirtualDesktopStrip
 
     public static bool TrySwitch(Guid desktop) => VirtualDesktopEditor.TrySwitch(desktop);
 
+    public static bool TryMoveWindow(nint window, Guid desktop) =>
+        User32.IsWindow(window) && (VirtualDesktopEditor.TryMoveWindow(window, desktop) || PlaceWindowOnDesktop(window, desktop));
+
+    public static Guid? AdjacentDesktop(IReadOnlyList<VirtualDesktopSlot> desktops, int direction)
+    {
+        for (var index = 0; index < desktops.Count; index++)
+        {
+            if (!desktops[index].IsCurrent) continue;
+            var adjacent = index + direction;
+            return adjacent >= 0 && adjacent < desktops.Count ? desktops[adjacent].Id : null;
+        }
+        return null;
+    }
+
     public static bool TryRename(Guid desktop, string name) =>
         !string.IsNullOrWhiteSpace(name) && VirtualDesktopEditor.TryRename(desktop, name.Trim());
 

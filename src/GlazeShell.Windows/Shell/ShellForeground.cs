@@ -120,7 +120,7 @@ public static class ShellForeground
     public static bool IsDesktopOrShellUi(nint hwnd, uint processId)
     {
         var windowClass = User32.GetWindowClassName(hwnd);
-        if (windowClass is "MultitaskingViewFrame" or "TaskSwitcherWnd" or "XamlExplorerHostIslandWindow")
+        if (IsTaskSwitchClass(windowClass))
         {
             return false;
         }
@@ -139,6 +139,12 @@ public static class ShellForeground
 
         return ShellProcessNames.Contains(name);
     }
+
+    public static bool IsTaskSwitchUi(nint hwnd) =>
+        IsTaskSwitchClass(User32.GetWindowClassName(hwnd));
+
+    private static bool IsTaskSwitchClass(string windowClass) =>
+        windowClass is "MultitaskingViewFrame" or "TaskSwitcherWnd" or "XamlExplorerHostIslandWindow";
 
     private static string? GetProcessName(uint processId)
     {

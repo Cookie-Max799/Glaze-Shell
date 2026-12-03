@@ -88,6 +88,7 @@ public sealed partial class TopBarWindow : Window
     private readonly int _ownProcessId = Environment.ProcessId;
     private nint _foregroundHwnd;
     private bool _foreignForeground;
+    private bool _autoHide;
     private bool _desktopForeground;
 
     /// <summary>Активно окно Glaze Shell: панель убирается, если включена настройка.</summary>
@@ -318,6 +319,52 @@ public sealed partial class TopBarWindow : Window
 
     private bool _suppressed;
     private bool _overviewVisible;
+    private bool _movingWindow;
+    private bool _moveZonesVisible;
+    private int? _moveLayout;
+
+    internal void SetWindowMove(bool active)
+    {
+        if (_closed || _movingWindow == active) return;
+        _movingWindow = active;
+        if (active)
+        {
+            _windowSwitch.Allow();
+            SetRevealTarget(1);
+            OverlayWindow.RaiseTopMost(_hwnd);
+        }
+        else SetMoveZonesVisible(false);
+        QueueOverlayBoundsUpdate();
+    }
+
+    internal void SetMoveZonesVisible(bool visible)
+    {
+        if (_closed || _moveZonesVisible == visible) return;
+        _moveZonesVisible = visible;
+        if (!visible) SetMoveLayout(null);
+        QueueOverlayBoundsUpdate();
+    }
+
+    internal int? GetMoveLayout(int screenX, int screenY)
+    {
+        if (!_movingWindow || !_moveZonesVisible || MoveLayoutPanel.Visibility != Visibility.Visible) return null;
+        var position = AppWindow.Position;
+        var point = new Point((screenX - position.X) / _scale, (screenY - position.Y) / _scale);
+        return Hit(MoveLayoutLeft) ? -1 : Hit(MoveLayoutFull) ? 0 : Hit(MoveLayoutRight) ? 1 : null;
+
+        bool Hit(FrameworkElement tile) => tile.TransformToVisual(Root)
+            .TransformBounds(new Rect(0, 0, tile.ActualWidth, tile.ActualHeight)).Contains(point);
+    }
+
+    internal void SetMoveLayout(int? layout)
+    {
+        if (_moveLayout == layout) return;
+        _moveLayout = layout;
+        var accent = (Brush)Application.Current.Resources["GlazeAccentBrush"];
+        MoveLayoutLeft.BorderBrush = layout == -1 ? accent : null;
+        MoveLayoutFull.BorderBrush = layout == 0 ? accent : null;
+        MoveLayoutRight.BorderBrush = layout == 1 ? accent : null;
+    }
     private readonly PanelSwitchState _windowSwitch = new();
 
     /// <summary>
@@ -578,6 +625,7 @@ public sealed partial class TopBarWindow : Window
                 CornerRadius = new CornerRadius(9),
                 Background = (Brush)Microsoft.UI.Xaml.Application.Current.Resources["GlazePanelCardBrush"],
                 Child = surface,
+                Tag = !desktop.IsCurrent ? desktop.Id : null,
             };
             Grid.SetColumn(card, index % columns);
             Grid.SetRow(card, index / columns);
@@ -621,6 +669,20 @@ public sealed partial class TopBarWindow : Window
         return [bar, new PixelRect(position.X + (int)Math.Round(bounds.X * _scale),
             position.Y + (int)Math.Round(OverviewDesktopPanel.Margin.Top * _scale), (int)Math.Round(bounds.Width * _scale),
             (int)Math.Round(bounds.Height * _scale))];
+    }
+
+    internal Guid? FindOverviewDesktop(double screenX, double screenY)
+    {
+        if (!_overviewVisible || _closed) return null;
+        var position = AppWindow.Position;
+        var point = new Point((screenX - position.X) / _scale, (screenY - position.Y) / _scale);
+        foreach (var card in OverviewDesktopButtons.Children.OfType<Border>())
+        {
+            if (card.Tag is Guid target &&
+                card.TransformToVisual(Root).TransformBounds(new Rect(0, 0, card.ActualWidth, card.ActualHeight)).Contains(point))
+                return target;
+        }
+        return null;
     }
 
     private static TextBlock DesktopWindowLabel(string title) => new()
@@ -837,12 +899,8 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
-        // В покое над краем экрана остаётся кромка панели; когда работает чужая программа
-        // или активно окно Glaze Shell (настройка этапа 4), панель убирается полностью.
-        // Пока открыто меню «Пуск» на рабочем столе, полоса остаётся на месте: меню
-        // её не перекрывает.
-        var fullyHidden = !_desktopForeground && (_windowSwitch.Closing || !_heldOpen &&
-            (_suppressed || _foreignForeground || (_ownForeground && _hideInOwnProcess)));
+        var fullyHidden = (!_desktopForeground || _autoHide) &&
+            (_windowSwitch.Closing || !_heldOpen && _autoHide);
 
         // Окно поднимается ровно на ход полосы: открытый popover едет вместе с ней, но
         // остаётся на экране. Уезжать на высоту всего окна нельзя — тогда исчезал бы и
@@ -922,6 +980,9 @@ public sealed partial class TopBarWindow : Window
         }
 
         UpdateForegroundState();
+        _autoHide = (_ownForeground && _hideInOwnProcess) ||
+            (_foreignForeground && (_foregroundHwnd == 0 || ShellForeground.IsTaskSwitchUi(_foregroundHwnd))) ||
+            PanelOcclusion.IntersectsWindow(new PixelRect(_screenLeft, _screenTop, _screenWidth, (int)Math.Round(BarHeight * _scale)));
         var overHotZone = IsCursorOverHotZone();
 
         // Окно в режиме без активации не получает нажатий в элементы, поэтому клик
@@ -944,12 +1005,12 @@ public sealed partial class TopBarWindow : Window
         {
             QueueOverlayBoundsUpdate();
         }
-        if (_windowSwitch.Pending)
+        if (_windowSwitch.Pending && !_movingWindow)
         {
             SetRevealWatchInterval(interactive: false);
             return;
         }
-        var closing = _windowSwitch.ShouldStayHidden(_windowSwitch.Closing && IsCursorOverHotZone(edgeOnly: true));
+        var closing = _windowSwitch.ShouldStayHidden(_windowSwitch.Closing && IsCursorOverHotZone(edgeOnly: true), _autoHide);
         if (!_overviewVisible && !closing && OverviewDesktops.Visibility == Visibility.Collapsed)
         {
             SearchHit.Visibility = Visibility.Visible;
@@ -959,11 +1020,7 @@ public sealed partial class TopBarWindow : Window
         var pinned = IsPinnedOpen();
         var target = 0.0;
 
-        // На рабочем столе и в собственных окнах панель обычно открыта постоянно, как dock:
-        // прятать её есть смысл только когда работает чужая программа. Если включено
-        // автоскрытие внутри Glaze Shell, собственное окно тоже убирает панель — но касание
-        // верхней кромки по-прежнему возвращает её.
-        if (_overviewVisible || pinned || _heldOpen || overHotZone)
+        if (_movingWindow || _overviewVisible || pinned || _heldOpen || overHotZone)
         {
             _collapseAt = now + CollapseDelay;
             target = 1.0;
@@ -974,13 +1031,8 @@ public sealed partial class TopBarWindow : Window
             // она видна и в чужом приложении, и при автоскрытии внутри Glaze Shell.
             target = 1.0;
         }
-        else if (_ownForeground && _hideInOwnProcess)
+        else if (!_autoHide)
         {
-            target = 0.0;
-        }
-        else if (!_foreignForeground)
-        {
-            _collapseAt = now + CollapseDelay;
             target = 1.0;
         }
 
@@ -988,7 +1040,9 @@ public sealed partial class TopBarWindow : Window
         {
             _collapseAt = DateTimeOffset.MinValue;
         }
-        SetRevealTarget(_desktopForeground ? 1 : closing || !_overviewVisible && _suppressed ? 0 : target);
+        SetRevealTarget(_movingWindow || (_desktopForeground && !_autoHide)
+            ? 1
+            : closing || (!_overviewVisible && _suppressed && _autoHide) ? 0 : target);
         ApplyPlacement();
 
         SetRevealWatchInterval(_overviewVisible || overHotZone);
@@ -1112,8 +1166,7 @@ public sealed partial class TopBarWindow : Window
         // Скрытая в чужом приложении панель ловится узкой полосой у кромки; как только она
         // выехала, зоной становится вся полоса — иначе клик по поиску не успевал бы
         // удержать панель открытой.
-        var hidden = _foreignForeground || (_ownForeground && _hideInOwnProcess);
-        var zone = !edgeOnly && (!hidden || _reveal >= 0.5) ? BarHeight : ForeignHotZone;
+        var zone = !edgeOnly && (!_autoHide || _reveal >= 0.5) ? BarHeight : ForeignHotZone;
         var zoneHeight = Math.Max(1, (int)Math.Round(zone * _scale));
         return x >= _screenLeft && x < _screenLeft + _screenWidth && y >= _screenTop && y < _screenTop + zoneHeight;
     }
@@ -1379,6 +1432,7 @@ public sealed partial class TopBarWindow : Window
         {
             AddRegion(QuickSettingsPanel, panelRadius);
         }
+        if (MoveLayoutPanel.Visibility == Visibility.Visible) AddRegion(MoveLayoutPanel, panelRadius);
 
         if (CalendarPanel.Visibility == Visibility.Visible)
         {
@@ -1414,10 +1468,10 @@ public sealed partial class TopBarWindow : Window
                 new Rect(0, 0, element.ActualWidth, element.ActualHeight));
 
             var left = (int)Math.Round(elementBounds.X * scale);
-            var translation = (element.RenderTransform as TranslateTransform)?.Y ?? 0;
+            var translation = (element.RenderTransform as CompositeTransform)?.TranslateY ?? 0;
             var top = (int)Math.Round((element == OverviewDesktopPanel ? OverviewDesktopPanel.Margin.Top : elementBounds.Y - translation) * scale);
             var width = (int)Math.Round(elementBounds.Width * scale);
-            var height = (int)Math.Round(elementBounds.Height * scale);
+            var height = (int)Math.Round(element.ActualHeight * scale);
             if (element == OverviewDesktopPanel && _desktopPanelClosingAt != 0)
             {
                 var progress = UiFrameLoop.Progress(_desktopPanelClosingAt, TopBarPopupMotion.HideMilliseconds);
@@ -1869,7 +1923,7 @@ public sealed partial class TopBarWindow : Window
 
     private bool HasPopupLayoutWork()
     {
-        if (_popupOrder.Count != 0 || _overviewVisible || ViewModel.HasResults ||
+        if (_popupOrder.Count != 0 || _overviewVisible || _movingWindow || ViewModel.HasResults ||
             ViewModel.QuickSettings.IsOpen || ViewModel.Calendar.IsOpen ||
             _networkPanel?.IsPresented == true || _bluetoothPanel?.IsPresented == true ||
             _volumeToast?.PopupBounds is not null || _languageToast?.PopupBounds is not null)
@@ -1892,6 +1946,7 @@ public sealed partial class TopBarWindow : Window
         var active = _activePopups;
         active.Clear();
         if (_overviewVisible) active.Add(OverviewDesktopPanel);
+        if (_moveZonesVisible) active.Add(MoveLayoutPanel);
         if (ViewModel.HasResults) active.Add(ResultsPanel);
         if (ViewModel.QuickSettings.IsOpen) active.Add(QuickSettingsPanel);
         if (ViewModel.Calendar.IsOpen) active.Add(CalendarPanel);
@@ -1955,7 +2010,7 @@ public sealed partial class TopBarWindow : Window
                 if (inline == OverviewDesktopPanel) SetSharedDesktopSurface(true);
                 inline.Visibility = Visibility.Visible;
                 inline.IsHitTestVisible = true;
-                TopBarPopupMotion.Show(inline, _themes.ReduceMotion);
+                TopBarPopupMotion.Show(inline, _themes.ReduceMotion, inline == MoveLayoutPanel);
             }
         }
         if (_overviewVisible && _popupOrder.Count > 0 && !ReferenceEquals(_popupOrder[0], OverviewDesktopPanel))
@@ -1964,6 +2019,7 @@ public sealed partial class TopBarWindow : Window
             _popupOrder.Insert(0, OverviewDesktopPanel);
         }
 
+        if (_moveZonesVisible && _popupOrder.Remove(MoveLayoutPanel)) _popupOrder.Insert(0, MoveLayoutPanel);
         double top = ReferenceEquals(_popupOrder.FirstOrDefault(), OverviewDesktopPanel) ? BarHeight - 4 : BarHeight + PopupGap;
         double inlineBottom = BarHeight;
         foreach (var popup in _popupOrder)
@@ -1978,7 +2034,7 @@ public sealed partial class TopBarWindow : Window
 
                 var width = panel == OverviewDesktopPanel
                     ? Math.Clamp(_screenWidth / _scale - 24, 140, 980)
-                    : panel == ResultsPanel ? 440 : panel == CalendarPanel ? CalendarWidth : QuickSettingsWidth;
+                    : panel == MoveLayoutPanel ? 330 : panel == ResultsPanel ? 440 : panel == CalendarPanel ? CalendarWidth : QuickSettingsWidth;
                 if (panel == OverviewDesktopPanel && panel.MaxWidth != width) panel.MaxWidth = width;
                 if (!_popupMeasurements.TryGetValue(panel, out var measurement) || measurement.Width != width)
                 {

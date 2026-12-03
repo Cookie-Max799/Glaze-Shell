@@ -32,7 +32,7 @@ internal sealed class PanelSwitchState
         _closingAt = 0;
     }
 
-    internal bool ShouldStayHidden(bool overHotZone)
+    internal bool ShouldStayHidden(bool overHotZone, bool autoHide)
     {
         if (!Closing)
         {
@@ -44,6 +44,12 @@ internal sealed class PanelSwitchState
         {
             _leftHotZone = !overHotZone;
             return true;
+        }
+
+        if (!autoHide)
+        {
+            Allow();
+            return false;
         }
 
         _ = OverlayWindow.TryGetForegroundWindow(out var foreground, out _);

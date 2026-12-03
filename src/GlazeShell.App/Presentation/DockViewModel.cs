@@ -261,6 +261,8 @@ public sealed class DockViewModel : IDisposable
     private readonly DispatcherQueue _dispatcher;
     private readonly int _ownProcessId = Environment.ProcessId;
 
+    internal const string DesktopFilePrefix = "desktop-file:";
+    private readonly IDisposable _settingsChanged;
     private readonly IDisposable _windowOpened;
     private readonly IDisposable _windowClosed;
     private readonly IDisposable _windowStateChanged;
@@ -341,6 +343,15 @@ public sealed class DockViewModel : IDisposable
             QueueRebuild,
             EventCoalescer.FallbackErrorHandler("Dock"));
 
+        _settingsChanged = events.Subscribe<SettingsChanged>(changed => _dispatcher.TryEnqueue(() =>
+        {
+            if (!_initialized) return;
+            var pins = _settings.GetSettings().DockPinnedApps;
+            if (_pinnedIds.SequenceEqual(pins, StringComparer.OrdinalIgnoreCase)) return;
+            ApplyPins(pins);
+            Rebuild();
+            if (pins.Any(id => !TryResolvePinned(id, out _))) _ = RefreshCatalogAsync();
+        }));
         _windowOpened = events.Subscribe<WindowOpened>(_ => _runningRefresh.Request());
         _windowClosed = events.Subscribe<WindowClosed>(_ => _runningRefresh.Request());
         _windowStateChanged = events.Subscribe<WindowStateChanged>(_ => _runningRefresh.Request());
@@ -391,7 +402,7 @@ public sealed class DockViewModel : IDisposable
     /// Обрабатывает нажатие плитки: «Пуск» открывает меню приложений, запущенное
     /// приложение переключает на своё окно, а незапущенное — запускается.
     /// </summary>
-    internal async Task ActivateItemAsync(DockItemViewModel item, Func<string, WindowTransitionKind, Task>? animate = null)
+    internal async Task ActivateItemAsync(DockItemViewModel item)
     {
         ArgumentNullException.ThrowIfNull(item);
 
@@ -425,18 +436,8 @@ public sealed class DockViewModel : IDisposable
             // сворачивает его окно, а не оставляет фокус на месте.
             if (IsForegroundWindow(windowId))
             {
-                if (animate is not null)
-                {
-                    await animate(windowId, WindowTransitionKind.MinimizeToIcon);
-                }
-
                 _windows.MinimizeWindow(windowId);
                 return;
-            }
-
-            if (animate is not null)
-            {
-                await animate(windowId, WindowTransitionKind.OpenFromIcon);
             }
 
             for (var attempt = 0; attempt < 3; attempt++)
@@ -462,7 +463,10 @@ public sealed class DockViewModel : IDisposable
 
         try
         {
-            await _launcher.LaunchAsync(applicationId);
+            if (GetPinnedFile(applicationId) is { } path)
+                ShellTargets.Open(path);
+            else
+                await _launcher.LaunchAsync(applicationId);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -609,6 +613,8 @@ public sealed class DockViewModel : IDisposable
 
     public void Dispose()
     {
+        _initialized = false;
+        _settingsChanged.Dispose();
         _runningRefresh.Dispose();
         _windowOpened.Dispose();
         _windowClosed.Dispose();
@@ -674,16 +680,35 @@ public sealed class DockViewModel : IDisposable
             return;
         }
 
+        ApplyPins(_settings.GetSettings().DockPinnedApps);
         var running = ComputeRunning();
         var desired = BuildDesiredItems(running);
 
-        if (!SameMembership(desired))
+        var desiredKeys = desired.Select(item => item.Key).ToHashSet(StringComparer.Ordinal);
+        for (var index = Items.Count - 1; index >= 0; index--)
         {
-            Items.Clear();
-
-            foreach (var item in desired)
+            if (!desiredKeys.Contains(Items[index].Key))
             {
-                Items.Add(item);
+                Items.RemoveAt(index);
+            }
+        }
+
+        for (var index = 0; index < desired.Count; index++)
+        {
+            var item = desired[index];
+            if (index < Items.Count && Items[index] == item)
+            {
+                continue;
+            }
+
+            var existing = Items.IndexOf(item);
+            if (existing >= 0)
+            {
+                Items.Move(existing, index);
+            }
+            else
+            {
+                Items.Insert(index, item);
             }
         }
 
@@ -857,24 +882,58 @@ public sealed class DockViewModel : IDisposable
             application.Source);
     }
 
+    private async Task RefreshCatalogAsync()
+    {
+        try
+        {
+            var applications = await _applications.DiscoverAsync();
+            if (!_initialized) return;
+            foreach (var application in applications)
+            {
+                if (_appById.TryAdd(application.Id, application)) _apps.Add(application);
+            }
+            Rebuild();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            Trace.WriteLine($"GlazeShell.Dock: refreshing the application catalog failed. {exception}");
+        }
+    }
+
+    private static string? GetPinnedFile(string id)
+    {
+        const string runningPrefix = "running:";
+        var prefixLength = id.StartsWith(DesktopFilePrefix, StringComparison.OrdinalIgnoreCase)
+            ? DesktopFilePrefix.Length
+            : id.StartsWith(runningPrefix, StringComparison.OrdinalIgnoreCase) ? runningPrefix.Length : 0;
+        return prefixLength > 0 && Path.IsPathFullyQualified(id[prefixLength..]) ? id[prefixLength..] : null;
+    }
+
+    private bool TryResolvePinned(string id, out CoreApplication application)
+    {
+        if (_appById.TryGetValue(id, out application!)) return true;
+        if (GetPinnedFile(id) is not { } path) return false;
+        application = new CoreApplication(id, Path.GetFileNameWithoutExtension(path), ApplicationType.Win32, path);
+        return true;
+    }
+
     private List<DockItemViewModel> BuildDesiredItems(List<CoreApplication> running)
     {
         var desired = new List<DockItemViewModel> { GetOrCreateStart() };
 
-        if (_pinnedIds.Count > 0)
+        foreach (var id in _pinnedIds)
         {
-            desired.Add(GetOrCreateSeparator("sep-pinned"));
-
-            foreach (var id in _pinnedIds)
-            {
-                if (_appById.TryGetValue(id, out var application))
-                {
-                    desired.Add(GetOrCreatePinned(application));
-                }
-            }
+            if (!TryResolvePinned(id, out var application)) continue;
+            if (desired.Count == 1) desired.Add(GetOrCreateSeparator("sep-pinned"));
+            desired.Add(GetOrCreatePinned(application));
         }
 
-        var runningOnly = running.FindAll(application => !_pinnedSet.Contains(application.Id));
+        var runningOrder = Items.Where(item => item is { IsPinned: false, ApplicationId: not null })
+            .Select((item, index) => (item.ApplicationId, index))
+            .ToDictionary(entry => entry.ApplicationId!, entry => entry.index, StringComparer.OrdinalIgnoreCase);
+        var runningOnly = running.Where(application => !_pinnedSet.Contains(application.Id))
+            .OrderBy(application => runningOrder.GetValueOrDefault(application.Id, int.MaxValue))
+            .ToList();
 
         if (runningOnly.Count > 0)
         {
@@ -903,24 +962,6 @@ public sealed class DockViewModel : IDisposable
         }
 
         return desired;
-    }
-
-    private bool SameMembership(List<DockItemViewModel> desired)
-    {
-        if (Items.Count != desired.Count)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < desired.Count; i++)
-        {
-            if (!string.Equals(Items[i].Key, desired[i].Key, StringComparison.Ordinal))
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private DockItemViewModel GetOrCreateStart()
@@ -1003,7 +1044,7 @@ public sealed class DockViewModel : IDisposable
         item.SetLayoutScale(_layoutScale);
         _itemsByKey[item.Key] = item;
 
-        if (item.ExecutablePath is { Length: > 0 } path && _iconCache.TryGetValue(path, out var icon))
+        if (item.ApplicationId is { } id && _iconCache.TryGetValue(id, out var icon))
         {
             item.Icon = icon;
         }
@@ -1030,53 +1071,55 @@ public sealed class DockViewModel : IDisposable
     {
         foreach (var item in desired)
         {
-            if (item.ExecutablePath is not { Length: > 0 } path)
+            if (item.ApplicationId is not { } id)
             {
                 continue;
             }
 
-            if (_iconCache.ContainsKey(path) || !_iconRequested.Add(path))
+            if (_iconCache.ContainsKey(id) || !_iconRequested.Add(id))
             {
                 continue;
             }
 
-            var captured = path;
+            TryResolvePinned(id, out var app);
+            var path = item.ExecutablePath;
             var requestedSize = IconSize;
 
             _ = Task.Run(() =>
             {
-                var pixels = ShellIconProvider.TryGetIcon(captured, requestedSize);
-
-                if (pixels is null)
-                {
-                    return;
-                }
+                var pixels = ShellIconProvider.TryGetApplicationIcon(app?.ApplicationUserModelId, requestedSize)
+                    ?? ShellIconProvider.TryReadResourceIcon(app?.IconPath, app?.IconIndex ?? 0)
+                    ?? ShellIconProvider.TryGetIcon(app?.IconPath, requestedSize)
+                    ?? (path is not null && Path.GetExtension(path).Equals(".url", StringComparison.OrdinalIgnoreCase)
+                        ? ShellIconProvider.TryReadInternetShortcutIcon(path, requestedSize) : null)
+                    ?? ShellIconProvider.TryGetIcon(path, requestedSize)
+                    ?? ShellIconProvider.TryReadResourceIcon(path, 0);
 
                 _ = _dispatcher.TryEnqueue(() =>
                 {
-                    if (requestedSize != IconSize)
+                    if (!_initialized || requestedSize != IconSize)
                     {
                         return;
                     }
 
-                    var source = CreateImageSource(pixels);
+                    var source = pixels is null ? null : CreateImageSource(pixels);
 
                     if (source is not null)
                     {
-                        ApplyIcon(captured, source);
+                        ApplyIcon(id, source);
                     }
                 });
             });
         }
     }
 
-    private void ApplyIcon(string path, ImageSource source)
+    private void ApplyIcon(string id, ImageSource source)
     {
-        _iconCache[path] = source;
+        _iconCache[id] = source;
 
         foreach (var item in Items)
         {
-            if (string.Equals(item.ExecutablePath, path, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(item.ApplicationId, id, StringComparison.OrdinalIgnoreCase))
             {
                 item.Icon = source;
             }

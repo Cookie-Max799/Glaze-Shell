@@ -9,20 +9,22 @@ public sealed class DesktopTilePanel : Panel
 {
     private DesktopGridPreferences _preferences = new();
     private Size _viewport;
+    private Rect _exclusion;
     private double _verticalOffset;
     internal Action<Presentation.DesktopIconViewModel>? LoadIcon { get; set; }
     internal DesktopGridGeometry? Geometry { get; private set; }
     internal IReadOnlyDictionary<string, DesktopGridPoint> Positions { get; private set; } =
         new Dictionary<string, DesktopGridPoint>(StringComparer.Ordinal);
 
-    internal void Configure(DesktopGridPreferences preferences, Size viewport)
+    internal void Configure(DesktopGridPreferences preferences, Size viewport, Rect exclusion)
     {
-        if (ReferenceEquals(_preferences, preferences) && _viewport == viewport)
+        if (ReferenceEquals(_preferences, preferences) && _viewport == viewport && _exclusion == exclusion)
         {
             return;
         }
         _preferences = preferences;
         _viewport = viewport;
+        _exclusion = exclusion;
         InvalidateMeasure();
     }
 
@@ -39,7 +41,8 @@ public sealed class DesktopTilePanel : Panel
     {
         var width = _viewport.Width > 0 ? _viewport.Width : double.IsFinite(availableSize.Width) ? availableSize.Width : 126;
         var height = _viewport.Height > 0 ? _viewport.Height : 122;
-        var geometry = new DesktopGridGeometry(width, height, Children.Count, _preferences.IconSize, _preferences.Spacing);
+        var geometry = new DesktopGridGeometry(width, height, Children.Count, _preferences.IconSize, _preferences.Spacing,
+            _exclusion.X, _exclusion.Y, _exclusion.Width, _exclusion.Height);
         Geometry = geometry;
         var order = Children.OfType<GridViewItem>().Select(container => container.Content)
             .OfType<Presentation.DesktopIconViewModel>().Select(Key).ToArray();

@@ -11,12 +11,8 @@ namespace GlazeShell.App;
 
 internal enum WindowTransitionKind
 {
-    OpenFromIcon,
     OpenFromOverview,
-    OpenQuick,
-    MinimizeToIcon,
     MinimizeToOverview,
-    Close,
 }
 
 internal sealed class WindowTransitionWindow : Window
@@ -33,13 +29,11 @@ internal sealed class WindowTransitionWindow : Window
     private PixelRect _viewport;
     private WindowTransitionKind _kind;
     private long _start;
-    private int _duration;
     private long _landingAt;
     private PixelRect? _lastRegion;
     private bool _backdropsInRegion;
 
-    private bool IsOpening => _kind is WindowTransitionKind.OpenFromIcon or WindowTransitionKind.OpenFromOverview or WindowTransitionKind.OpenQuick;
-    private bool UsesIcon => _kind is WindowTransitionKind.OpenFromIcon or WindowTransitionKind.MinimizeToIcon;
+    private bool IsOpening => _kind == WindowTransitionKind.OpenFromOverview;
 
     public WindowTransitionWindow()
     {
@@ -68,25 +62,13 @@ internal sealed class WindowTransitionWindow : Window
 
         _origin = source ?? new PixelRect(_target.X + _target.Width / 2, _target.Y + _target.Height / 2, 1, 1);
         _kind = kind;
-        if (kind == WindowTransitionKind.OpenQuick)
-        {
-            var inset = Math.Clamp(Math.Min(_target.Width, _target.Height) / 24, 3, 32);
-            _origin = new PixelRect(_target.X + inset, _target.Y + inset,
-                Math.Max(1, _target.Width - inset * 2), Math.Max(1, _target.Height - inset * 2));
-        }
-        _duration = kind switch
-        {
-            WindowTransitionKind.OpenQuick => 155,
-            WindowTransitionKind.Close => 210,
-            _ => UsesIcon ? 445 : 420,
-        };
         var initial = BoundsAt(0);
         var end = BoundsAt(1);
         var left = Math.Min(initial.X, end.X);
         var top = Math.Min(initial.Y, end.Y);
         var right = Math.Max(initial.X + initial.Width, end.X + end.Width);
         var bottom = Math.Max(initial.Y + initial.Height, end.Y + end.Height);
-        var backdrops = IsOpening && kind != WindowTransitionKind.OpenQuick ? SwitchableApplicationProvider.GetTransitionBackdrops(window, _target) : [];
+        var backdrops = IsOpening ? SwitchableApplicationProvider.GetTransitionBackdrops(window, _target) : [];
         foreach (var (_, bounds) in backdrops)
         {
             left = Math.Min(left, bounds.X);
@@ -109,7 +91,7 @@ internal sealed class WindowTransitionWindow : Window
         }
         var local = ToLocal(initial);
         _thumbnail = DesktopThumbnail.TryCreate(_hwnd, window, local.X, local.Y, local.Width, local.Height,
-            IsOpening && UsesIcon ? (byte)80 : byte.MaxValue, fit: false);
+            fit: false);
         if (_thumbnail is null)
         {
             Finish();
@@ -141,8 +123,8 @@ internal sealed class WindowTransitionWindow : Window
             if (OverlayWindow.IsActiveWindow(_sourceWindow) || UiFrameLoop.Progress(_landingAt, 84) >= 1) Finish();
             return;
         }
-        var time = UiFrameLoop.Progress(_start, _duration);
-        if ((time >= 1 && !DesktopThumbnail.CanUseLiveSource(_sourceWindow)) || !ApplyFrame(time))
+        var time = UiFrameLoop.Progress(_start, 420);
+        if (!ApplyFrame(time))
         {
             Finish();
             return;
@@ -161,10 +143,6 @@ internal sealed class WindowTransitionWindow : Window
     private bool ApplyFrame(double time)
     {
         var rect = ToLocal(BoundsAt(time));
-        var progress = IsOpening ? time : 1 - time;
-        var opacity = _kind == WindowTransitionKind.Close ? 1 - UiFrameLoop.Ease(time)
-            : UsesIcon ? Mix(0.25, 1, UiFrameLoop.Ease(Math.Min(1, progress * 2.4)))
-            : 1;
         var radius = Math.Min(12, Math.Min(rect.Width, rect.Height) / 2);
         var backdropOpacity = (byte)Math.Round(UiFrameLoop.Ease(Math.Clamp((time - 0.06) / 0.56, 0, 1)) * 255);
         var includeBackdrops = _backdrops.Count > 0 && backdropOpacity > 0;
@@ -173,7 +151,7 @@ internal sealed class WindowTransitionWindow : Window
             if (!thumbnail.UpdateBounds(area.X, area.Y, area.Width, area.Height, backdropOpacity, fit: false)) return false;
         }
         if (_thumbnail?.UpdateBounds(rect.X, rect.Y, rect.Width, rect.Height,
-            (byte)Math.Round(opacity * 255), fit: false) != true) return false;
+            byte.MaxValue, fit: false) != true) return false;
 
         if (rect != _lastRegion || includeBackdrops != _backdropsInRegion)
         {
@@ -197,23 +175,9 @@ internal sealed class WindowTransitionWindow : Window
         var width = Mix(_origin.Width, _target.Width, travel);
         var height = Mix(_origin.Height, _target.Height, travel);
 
-        if (UsesIcon)
-        {
-            width = Mix(Math.Clamp((double)_origin.Width, 12, 96), _target.Width, travel);
-            height = Mix(3, _target.Height, travel);
-        }
-        else if (_kind == WindowTransitionKind.Close)
-        {
-            travel = 1;
-            width = _target.Width * Mix(1, 0.95, UiFrameLoop.Ease(time));
-            height = _target.Height * Mix(1, 0.95, UiFrameLoop.Ease(time));
-        }
-
         var x = Mix(_origin.X + _origin.Width / 2.0, _target.X + _target.Width / 2.0, travel);
         var y = Mix(_origin.Y + _origin.Height / 2.0, _target.Y + _target.Height / 2.0, travel);
-        var top = UsesIcon
-            ? Mix(_origin.Y + _origin.Height / 2.0, _target.Y + _target.Height, travel) - height
-            : y - height / 2;
+        var top = y - height / 2;
         return new PixelRect((int)Math.Round(x - width / 2), (int)Math.Round(top),
             Math.Max(1, (int)Math.Round(width)), Math.Max(1, (int)Math.Round(height)));
     }

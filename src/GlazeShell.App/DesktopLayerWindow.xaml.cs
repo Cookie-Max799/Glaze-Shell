@@ -34,7 +34,7 @@ public sealed partial class DesktopLayerWindow : Window
     private readonly IDisposable _foregroundChanged;
     private readonly FileLogger _logger;
     private double _topInset;
-    private double _bottomInset;
+    private RectInt32? _dockBounds;
     private nint _hwnd;
 
     internal bool OwnsWindow(nint hwnd) => hwnd != 0 && hwnd == _hwnd && !_closed;
@@ -119,15 +119,15 @@ public sealed partial class DesktopLayerWindow : Window
 
     public DesktopLayerViewModel ViewModel { get; }
     internal Action? OpenGlazeSettings { get; set; }
-    internal Func<string, bool>? PinToDock { get; set; }
-    internal bool DockReplacesTaskbar { get; set; }
+    internal delegate bool PinApplication(string id, out bool added);
+    internal PinApplication? PinToDock { get; set; }
+    internal Func<string, RectInt32?>? GetDockTileBounds { get; set; }
     internal bool DockAvailable { get; private set; }
 
-    internal void UpdateAppearance(bool topBar, bool dock, int dockSizePercent)
+    internal void UpdateAppearance(bool topBar, bool dock)
     {
         _topInset = topBar ? 50 : 20;
         DockAvailable = dock;
-        _bottomInset = dock ? Math.Clamp(72 * dockSizePercent / 100.0, 56, 126) : 20;
         _themes.ApplyFromSettings(Root);
         UpdateGridInsets();
         UpdatePlacement();
@@ -137,8 +137,91 @@ public sealed partial class DesktopLayerWindow : Window
     {
         var available = Math.Max(0, Root.ActualHeight - 122);
         var top = Math.Min(_topInset, available / 2);
-        IconsHost.Margin = new Thickness(16, top, 16, Math.Min(_bottomInset, available - top));
+        var side = _grid.IconSize <= DesktopGridPreferences.SmallIconSize ? 4 : 16;
+        IconsHost.Margin = new Thickness(side, top, side, 8);
         ConfigureGrid();
+    }
+
+    internal void UpdateDockBounds(RectInt32? bounds)
+    {
+        _dockBounds = bounds;
+        ConfigureGrid();
+    }
+
+    private global::Windows.Foundation.Rect DockExclusion()
+    {
+        if (_dockBounds is not { } dock || !OverlayWindow.TryGetWindowBounds(_hwnd, out var desktop))
+            return default;
+
+        var scale = Root.XamlRoot?.RasterizationScale ?? 1;
+        var left = (dock.X - desktop.X) / scale - IconsHost.Margin.Left - 4;
+        var top = (dock.Y - desktop.Y) / scale - IconsHost.Margin.Top - 4;
+        var viewport = new global::Windows.Foundation.Rect(0, 0, IconsHost.ActualWidth, IconsHost.ActualHeight);
+        var exclusion = new global::Windows.Foundation.Rect(left, top, dock.Width / scale + 8, dock.Height / scale + 8);
+        exclusion.Intersect(viewport);
+        return exclusion.IsEmpty ? default : exclusion;
+    }
+
+    private async Task AnimatePinAsync(DesktopIconViewModel icon, string applicationId)
+    {
+        if (_themes.ReduceMotion ||
+            IconsHost.ContainerFromItem(icon) is not GridViewItem tile ||
+            !OverlayWindow.TryGetWindowBounds(_hwnd, out var desktop)) return;
+
+        var bounds = tile.TransformToVisual(InteractionOverlay)
+            .TransformBounds(new global::Windows.Foundation.Rect(0, 0, tile.ActualWidth, tile.ActualHeight));
+        var scale = Root.XamlRoot?.RasterizationScale ?? 1;
+        var size = Math.Max(24, icon.IconSlotSize - 14);
+        var fromX = bounds.X + (bounds.Width - size) / 2;
+        var fromY = bounds.Y + 7;
+        var copy = new Border
+        {
+            Width = size,
+            Height = size,
+            CornerRadius = new CornerRadius(10),
+            Background = icon.Icon is null ? icon.FallbackBrush : null,
+            Child = icon.Icon is { } source ? new Image { Source = source } : new TextBlock
+            {
+                Text = icon.Initial,
+                Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        Canvas.SetLeft(copy, fromX);
+        Canvas.SetTop(copy, fromY);
+        InteractionOverlay.Children.Add(copy);
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        var motion = new UiFrameLoop(DispatcherQueue, () =>
+        {
+            var progress = UiFrameLoop.Progress(start, 360);
+            if (_closed || progress >= 1)
+            {
+                finished.TrySetResult();
+                return;
+            }
+
+            var target = GetDockTileBounds?.Invoke(applicationId) ?? _dockBounds;
+            if (target is not { } dock) return;
+            var eased = UiFrameLoop.Ease(progress);
+            var toX = (dock.X + dock.Width / 2.0 - desktop.X) / scale;
+            var toY = (dock.Y + dock.Height / 2.0 - desktop.Y) / scale;
+            var currentSize = size + (28 - size) * eased;
+            copy.Width = currentSize;
+            copy.Height = currentSize;
+            Canvas.SetLeft(copy, fromX + (toX - size / 2 - fromX) * eased + (size - currentSize) / 2);
+            Canvas.SetTop(copy, fromY + (toY - size / 2 - fromY) * eased + (size - currentSize) / 2
+                - 34 * Math.Sin(Math.PI * progress));
+            copy.Opacity = Math.Min(1, (1 - progress) * 5);
+        });
+        motion.Start();
+        try { await finished.Task; }
+        finally
+        {
+            motion.Stop();
+            InteractionOverlay.Children.Remove(copy);
+        }
     }
 
     private async Task InitializeDesktopAsync()
@@ -223,6 +306,7 @@ public sealed partial class DesktopLayerWindow : Window
         var bounds = monitor.Bounds;
         AppWindow.MoveAndResize(new RectInt32(bounds.X, bounds.Y, bounds.Width, bounds.Height));
         QueueWallpaperRefresh();
+        UpdateGridInsets();
 
         // MoveAndResize поднимает окно в Z-порядке: уровень рабочего стола возвращается
         // после каждого перемещения.
@@ -280,14 +364,6 @@ public sealed partial class DesktopLayerWindow : Window
         });
     }
 
-    private void OnIconDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
-    {
-        if (!_suppressDesktopTap && sender is FrameworkElement { DataContext: DesktopIconViewModel icon })
-        {
-            _ = ViewModel.ActivateAsync(icon);
-        }
-    }
-
     private void OnIconsKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (HandleGridShortcut(e)) return;
@@ -332,16 +408,43 @@ public sealed partial class DesktopLayerWindow : Window
 
     private void OnIconRightTapped(object sender, RightTappedRoutedEventArgs e)
     {
-        if (sender is not FrameworkElement { DataContext: DesktopIconViewModel icon } tile)
+        if (sender is not FrameworkElement { DataContext: DesktopIconViewModel icon })
         {
             return;
         }
 
         if (!IconsHost.SelectedItems.Contains(icon)) IconsHost.SelectedItem = icon;
-        ShowDesktopMenu(CreateItemMenu(icon), tile, e);
+        ShowItemMenu(icon, e);
     }
 
     private MenuFlyout CreateDesktopMenu() => new() { MenuFlyoutPresenterStyle = (Style)Root.Resources["DesktopMenuStyle"] };
+
+    private void ShowItemMenu(DesktopIconViewModel icon, RightTappedRoutedEventArgs e)
+    {
+        const double edgeGap = 12;
+        var menu = CreateItemMenu(icon);
+        var content = (ScrollViewer)menu.Content;
+        var click = e.GetPosition(Root);
+        var top = IconsHost.Margin.Top + edgeGap;
+        var bottom = Root.ActualHeight - edgeGap;
+        content.Padding = new Thickness(6);
+        content.MaxWidth = Math.Max(1, Root.ActualWidth - edgeGap * 2);
+        content.Measure(new global::Windows.Foundation.Size(content.MaxWidth, double.PositiveInfinity));
+        var x = Math.Clamp(click.X, edgeGap, Math.Max(edgeGap, Root.ActualWidth - edgeGap - content.DesiredSize.Width));
+        var dock = DockExclusion();
+        if (dock.Width > 0 && x < dock.Right + IconsHost.Margin.Left &&
+            x + content.DesiredSize.Width > dock.Left + IconsHost.Margin.Left)
+            bottom = dock.Top + IconsHost.Margin.Top - edgeGap;
+
+        content.MaxHeight = Math.Max(1, bottom - top);
+        var height = Math.Min(content.DesiredSize.Height, content.MaxHeight);
+        var y = click.Y + height > bottom && click.Y - height >= top ? click.Y - height : click.Y;
+        Canvas.SetLeft(ItemMenuAnchor, x);
+        Canvas.SetTop(ItemMenuAnchor, Math.Clamp(y, top, Math.Max(top, bottom - height)));
+        InteractionOverlay.UpdateLayout();
+        ShowDesktopMenu(menu, ItemMenuAnchor, e,
+            new FlyoutShowOptions { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft });
+    }
 
     private static void AddMenuItem(MenuFlyout menu, string label, string glyph, Action action)
     {
@@ -350,7 +453,7 @@ public sealed partial class DesktopLayerWindow : Window
         menu.Items.Add(item);
     }
 
-    private void ShowDesktopMenu(FlyoutBase menu, FrameworkElement anchor, RightTappedRoutedEventArgs e)
+    private void ShowDesktopMenu(FlyoutBase menu, FrameworkElement anchor, RightTappedRoutedEventArgs e, FlyoutShowOptions? options = null)
     {
         e.Handled = true;
         _contextFlyout?.Hide();
@@ -372,7 +475,7 @@ public sealed partial class DesktopLayerWindow : Window
                 PlaceAtDesktopLevel();
             }
         };
-        menu.ShowAt(anchor, new FlyoutShowOptions { Position = e.GetPosition(anchor) });
+        menu.ShowAt(anchor, options ?? new FlyoutShowOptions { Position = e.GetPosition(anchor) });
     }
 
     /// <summary>

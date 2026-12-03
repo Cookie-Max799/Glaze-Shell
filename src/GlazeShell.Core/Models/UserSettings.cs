@@ -119,7 +119,7 @@ public sealed record UserSettings
         bool altTabRestoreMinimized = false,
         int dockSizePercent = DefaultDockSizePercent,
         int dockMaxWidthPercent = DefaultDockMaxWidthPercent,
-        StartMenuPosition? startMenuPosition = null)
+        StartMenuPosition? startMenuPosition = null, bool overviewDesktopDrag = true, bool edgeDesktopDrag = true)
     {
         Language = ModelValidation.Required(language, nameof(language));
         ActiveThemeId = ModelValidation.Optional(activeThemeId, nameof(activeThemeId));
@@ -145,6 +145,8 @@ public sealed record UserSettings
         DockTransparency = NormalizeTransparency(dockTransparency);
         StartMenuTransparency = NormalizeTransparency(startMenuTransparency);
         StartMenuPosition = startMenuPosition;
+        OverviewDesktopDrag = overviewDesktopDrag;
+        EdgeDesktopDrag = edgeDesktopDrag;
         HidePanelsInGlazeShell = hidePanelsInGlazeShell;
         TopBarHidesWithQuickSettings = topBarHidesWithQuickSettings;
         TopBarVolumePercent = topBarVolumePercent;
@@ -290,6 +292,8 @@ public sealed record UserSettings
     public int StartMenuTransparency { get; }
 
     public StartMenuPosition? StartMenuPosition { get; }
+    public bool OverviewDesktopDrag { get; }
+    public bool EdgeDesktopDrag { get; }
 
     /// <summary>
     /// Скрывать верхнюю и нижнюю панели, пока активно окно Glaze Shell. Когда фокус уходит

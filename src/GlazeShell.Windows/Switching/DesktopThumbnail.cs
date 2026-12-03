@@ -85,7 +85,9 @@ public sealed class DesktopThumbnail : IDisposable
         {
             Flags = 0x1 | 0x2 | 0x4 | 0x8,
             Destination = new Rect { Left = visible.X, Top = visible.Y, Right = visible.X + visible.Width, Bottom = visible.Y + visible.Height },
-            Source = new Rect { Left = (int)left, Top = (int)top, Right = (int)Math.Ceiling(right), Bottom = (int)Math.Ceiling(bottom) },
+            Source = new Rect { Left = (int)left, Top = (int)top,
+                Right = Math.Min(_sourceSize.Width, (int)Math.Ceiling(right)),
+                Bottom = Math.Min(_sourceSize.Height, (int)Math.Ceiling(bottom)) },
             Visible = opacity != 0 && visible.Width > 0 && visible.Height > 0,
             Opacity = opacity,
         };

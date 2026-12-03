@@ -4,6 +4,7 @@ using GlazeShell.Windows.Shell;
 using GlazeShell.Windows.WindowManagement;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using global::Windows.System;
 
@@ -21,7 +22,8 @@ public sealed partial class DesktopLayerWindow
         var view = AddSubmenu(menu.Items, "Просмотр", "");
         AddToggle(view.Items, "Крупные значки", _grid.IconSize == 68, () => ChangeGrid(_grid with { IconSize = 68 }));
         AddToggle(view.Items, "Обычные значки", _grid.IconSize == 48, () => ChangeGrid(_grid with { IconSize = 48 }));
-        AddToggle(view.Items, "Мелкие значки", _grid.IconSize == 36, () => ChangeGrid(_grid with { IconSize = 36 }));
+        AddToggle(view.Items, "Мелкие значки", _grid.IconSize == DesktopGridPreferences.SmallIconSize,
+            () => ChangeGrid(_grid with { IconSize = DesktopGridPreferences.SmallIconSize }));
         var spacing = AddSubmenu(view.Items, "Расстояние между значками");
         AddToggle(spacing.Items, "Маленькое", _grid.Spacing == 4, () => ChangeGrid(_grid with { Spacing = 4 }));
         AddToggle(spacing.Items, "Обычное", _grid.Spacing == 8, () => ChangeGrid(_grid with { Spacing = 8 }));
@@ -62,9 +64,10 @@ public sealed partial class DesktopLayerWindow
         menu.Items.Add(new MenuFlyoutSeparator());
     }
 
-    private CommandBarFlyout CreateItemMenu(DesktopIconViewModel icon)
+    private Flyout CreateItemMenu(DesktopIconViewModel icon)
     {
-        var menu = new CommandBarFlyout { AlwaysExpanded = true };
+        var primary = new StackPanel { Orientation = Orientation.Horizontal };
+        var secondary = new StackPanel { Spacing = 2 };
         var selection = GetSelection();
         var paths = GetFilePaths(selection);
         var allFiles = paths.Length > 0 && paths.Length == selection.Length;
@@ -76,71 +79,111 @@ public sealed partial class DesktopLayerWindow
         var shortcut = extension?.Equals(".lnk", StringComparison.OrdinalIgnoreCase) == true;
         var url = extension?.Equals(".url", StringComparison.OrdinalIgnoreCase) == true;
 
-        AddItemCommand(menu.PrimaryCommands, "Вырезать", "", () => CopyAsync(paths, cut: true), allFiles, iconOnly: true);
-        AddItemCommand(menu.PrimaryCommands, "Копировать", "", () => CopyAsync(paths, cut: false), allFiles, iconOnly: true);
-        AddItemCommand(menu.PrimaryCommands, "Переименовать", "", () => RenameIconAsync(icon), selection.Length == 1, iconOnly: true);
-        AddItemCommand(menu.PrimaryCommands, "Поделиться", "", () => ShareAsync(paths), allFiles && paths.All(File.Exists), iconOnly: true);
-        AddItemCommand(menu.PrimaryCommands, "Удалить", "", () => DeleteAsync(selection), selection.Length > 0, iconOnly: true);
+        AddItemCommand(primary.Children, "Вырезать", "", () => CopyAsync(paths, cut: true), allFiles, iconOnly: true);
+        AddItemCommand(primary.Children, "Копировать", "", () => CopyAsync(paths, cut: false), allFiles, iconOnly: true);
+        AddItemCommand(primary.Children, "Переименовать", "", () => RenameIconAsync(icon), selection.Length == 1, iconOnly: true);
+        AddItemCommand(primary.Children, "Поделиться", "", () => ShareAsync(paths), allFiles && paths.All(File.Exists), iconOnly: true);
+        AddItemCommand(primary.Children, "Удалить", "", () => DeleteAsync(selection), selection.Length > 0, iconOnly: true);
 
-        AddItemCommand(menu.SecondaryCommands, "Открыть", "", () => ViewModel.ActivateAsync(icon));
+        AddItemCommand(secondary.Children, "Открыть", "", () => ViewModel.ActivateAsync(icon));
         if (selection.Length == 1 && icon.IsDesktopFile && path is not null && File.Exists(path) && !executable && !shortcut && !url)
-            AddItemCommand(menu.SecondaryCommands, "Открыть с помощью", "", () => OpenWithAsync(path));
+            AddItemCommand(secondary.Children, "Открыть с помощью", "", () => OpenWithAsync(path));
         if (path is not null && (executable || shortcut))
         {
-            AddItemAction(menu, "Запуск от имени администратора", "", () => ShellTargets.RunAsAdministrator(path));
+            AddItemAction(secondary.Children, "Запуск от имени администратора", "", () => ShellTargets.RunAsAdministrator(path));
         }
         if (path is not null)
         {
-            AddItemCommand(menu.SecondaryCommands, "Открыть расположение файла", "", () => OpenItemLocationAsync(path, shortcut));
+            AddItemCommand(secondary.Children, "Открыть расположение файла", "", () => OpenItemLocationAsync(path, shortcut));
         }
         if (shellItem is not null && (executable || shortcut || icon.ApplicationUserModelId is not null))
         {
-            AddItemCommand(menu.SecondaryCommands, "Закрепить на начальном экране", "",
+            AddItemCommand(secondary.Children, "Закрепить на начальном экране", "",
                 () => PinWindowsAsync(shellItem, "startpin", "pintostartscreen"));
-            AddItemCommand(menu.SecondaryCommands, "Закрепить на панели задач", "",
-                () => PinTaskbarAsync(icon, shellItem));
         }
+        if (DockAvailable && (!icon.IsDesktopFile || executable || shortcut || url))
+            AddItemCommand(secondary.Children, "Закрепить в Dock", "",
+                () => PinTaskbarAsync(icon, shellItem));
+        else if (shellItem is not null && (executable || shortcut || icon.ApplicationUserModelId is not null))
+            AddItemCommand(secondary.Children, "Закрепить на панели задач", "",
+                () => PinTaskbarAsync(icon, shellItem));
         if (allFiles)
         {
-            AddItemCommand(menu.SecondaryCommands, "Сжать в ZIP-файл", "", () => CompressAsync(paths));
+            AddItemCommand(secondary.Children, "Сжать в ZIP-файл", "", () => CompressAsync(paths));
             if (paths.Length == 1 && Directory.Exists(paths[0]))
-                AddItemCommand(menu.SecondaryCommands, "Вставить в папку", "", () => PasteAsync(paths[0]), HasFileClipboard());
-            AddItemCommand(menu.SecondaryCommands, "Дублировать", "", () => DuplicateAsync(paths));
-            AddItemCommand(menu.SecondaryCommands, "Создать ярлык", "", () => CreateFileShortcutsAsync(paths));
+                AddItemCommand(secondary.Children, "Вставить в папку", "", () => PasteAsync(paths[0]), HasFileClipboard());
+            AddItemCommand(secondary.Children, "Дублировать", "", () => DuplicateAsync(paths));
+            AddItemCommand(secondary.Children, "Создать ярлык", "", () => CreateFileShortcutsAsync(paths));
         }
         if (path is not null)
         {
-            AddItemAction(menu, "Копировать как путь", "", () => ShellTargets.CopyToClipboard($"\"{path}\""));
-            AddItemAction(menu, "Свойства", "", () => ShellTargets.ShowProperties(path));
+            AddItemAction(secondary.Children, "Копировать как путь", "", () => ShellTargets.CopyToClipboard($"\"{path}\""));
+            AddItemAction(secondary.Children, "Свойства", "", () => ShellTargets.ShowProperties(path));
         }
         if (!icon.IsDesktopFile)
-            AddItemAction(menu, "Убрать из сетки", "", () => ViewModel.Remove(icon));
+            AddItemAction(secondary.Children, "Убрать из сетки", "", () => ViewModel.Remove(icon));
         if (shellItem is not null)
         {
-            menu.SecondaryCommands.Add(new AppBarSeparator());
-            AddItemCommand(menu.SecondaryCommands, "Показать дополнительные параметры", "", () => ShowClassicMenuAsync(shellItem));
+            secondary.Children.Add(new Border
+            {
+                Height = 1,
+                Margin = new Thickness(4),
+                Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["GlazeBorderBrush"],
+            });
+            AddItemCommand(secondary.Children, "Показать дополнительные параметры", "", () => ShowClassicMenuAsync(shellItem));
         }
-        return menu;
+        var content = new StackPanel { Spacing = 4 };
+        content.Children.Add(primary);
+        content.Children.Add(secondary);
+        return new Flyout
+        {
+            FlyoutPresenterStyle = (Style)Root.Resources["DesktopItemMenuStyle"],
+            Content = new ScrollViewer
+            {
+                Content = content,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            },
+        };
     }
 
-    private void AddItemAction(CommandBarFlyout menu, string label, string glyph, Action execute) =>
-        AddItemCommand(menu.SecondaryCommands, label, glyph, () =>
+    private void AddItemAction(IList<UIElement> commands, string label, string glyph, Action execute) =>
+        AddItemCommand(commands, label, glyph, () =>
         {
             execute();
             return Task.CompletedTask;
         });
 
-    private void AddItemCommand(IList<ICommandBarElement> commands, string label, string glyph, Func<Task> execute,
+    private void AddItemCommand(IList<UIElement> commands, string label, string glyph, Func<Task> execute,
         bool enabled = true, bool iconOnly = false)
     {
-        var button = new AppBarButton { Label = label, Icon = new FontIcon { Glyph = glyph }, IsEnabled = enabled };
+        ButtonBase button;
         if (iconOnly)
         {
-            button.LabelPosition = CommandBarLabelPosition.Collapsed;
+            button = new AppBarButton { Icon = new FontIcon { Glyph = glyph }, Label = label,
+                LabelPosition = CommandBarLabelPosition.Collapsed };
             ToolTipService.SetToolTip(button, label);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
         }
-        button.Click += async (_, _) => await RunDesktopCommandAsync(execute);
+        else
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            row.Children.Add(new FontIcon { Glyph = glyph, FontSize = 14 });
+            row.Children.Add(new TextBlock { Text = label });
+            button = new Button
+            {
+                Content = row,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                BorderThickness = new Thickness(0),
+            };
+        }
+        button.IsEnabled = enabled;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
+        button.Click += async (_, _) =>
+        {
+            _contextFlyout?.Hide();
+            await RunDesktopCommandAsync(execute);
+        };
         commands.Add(button);
     }
 

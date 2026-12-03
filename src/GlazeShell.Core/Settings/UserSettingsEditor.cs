@@ -65,7 +65,7 @@ public static class UserSettingsEditor
         int? dockSizePercent = null,
         int? dockMaxWidthPercent = null,
         StartMenuPosition? startMenuPosition = null,
-        bool clearStartMenuPosition = false)
+        bool clearStartMenuPosition = false, bool? overviewDesktopDrag = null, bool? edgeDesktopDrag = null)
     {
         ArgumentNullException.ThrowIfNull(source);
 
@@ -108,6 +108,8 @@ public static class UserSettingsEditor
             altTabRestoreMinimized: altTabRestoreMinimized ?? source.AltTabRestoreMinimized,
             dockSizePercent: dockSizePercent ?? source.DockSizePercent,
             dockMaxWidthPercent: dockMaxWidthPercent ?? source.DockMaxWidthPercent,
-            startMenuPosition: clearStartMenuPosition ? null : startMenuPosition ?? source.StartMenuPosition);
+            startMenuPosition: clearStartMenuPosition ? null : startMenuPosition ?? source.StartMenuPosition,
+            overviewDesktopDrag: overviewDesktopDrag ?? source.OverviewDesktopDrag,
+            edgeDesktopDrag: edgeDesktopDrag ?? source.EdgeDesktopDrag);
     }
 }

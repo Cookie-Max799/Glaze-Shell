@@ -368,16 +368,18 @@ public sealed partial class DesktopLayerWindow
         return ShellContextMenu.TryInvoke(_hwnd, parsingName, verbs) ? Task.CompletedTask : ShowClassicMenuAsync(parsingName);
     }
 
-    private async Task PinTaskbarAsync(DesktopIconViewModel icon, string parsingName)
+    private async Task PinTaskbarAsync(DesktopIconViewModel icon, string? parsingName)
     {
-        if (!DockReplacesTaskbar && ShellContextMenu.TryInvoke(_hwnd, parsingName, "taskbarpin")) return;
+        _contextFlyout?.Hide();
         if (DockAvailable && PinToDock is { } pin && await ViewModel.FindApplicationIdAsync(icon) is { } applicationId)
         {
-            if (!pin(applicationId)) throw new IOException("В Dock больше нет места для закреплённых приложений.");
+            if (_closed) return;
+            if (!pin(applicationId, out var added))
+                throw new IOException("В Dock больше нет места для закреплённых приложений.");
+            if (added) await AnimatePinAsync(icon, applicationId);
             return;
         }
-        if (DockReplacesTaskbar) await PinWindowsAsync(parsingName, "taskbarpin");
-        else await ShowClassicMenuAsync(parsingName);
+        if (parsingName is not null) await PinWindowsAsync(parsingName, "taskbarpin");
     }
 
     private async Task ShareAsync(string[] paths)

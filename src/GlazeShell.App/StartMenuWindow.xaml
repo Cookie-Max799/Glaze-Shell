@@ -29,7 +29,6 @@
                 <Grid Margin="0,0,0,18" ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <StackPanel
@@ -53,14 +52,8 @@
                             Foreground="{StaticResource GlazePanelTextPrimaryBrush}"
                             Text="Приложения" />
                     </StackPanel>
-                    <Button Grid.Column="1" VerticalAlignment="Center"
-                        Click="OnResetPositionClick"
-                        AutomationProperties.Name="Вернуть меню на исходное место"
-                        ToolTipService.ToolTip="Вернуть меню на исходное место">
-                        <FontIcon FontSize="14" Glyph="&#xE72B;" />
-                    </Button>
                     <ToggleButton
-                        Grid.Column="2"
+                        Grid.Column="1"
                         x:Name="PinnedButton"
                         HorizontalAlignment="Right"
                         VerticalAlignment="Center"
@@ -194,8 +187,15 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Button Click="OnMainWindowClick" Content="Glaze Shell"
-                            HorizontalAlignment="Left" VerticalAlignment="Center" />
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Button Click="OnMainWindowClick" Content="Glaze Shell" VerticalAlignment="Center" />
+                            <Button VerticalAlignment="Center"
+                                Click="OnResetPositionClick"
+                                AutomationProperties.Name="Сбросить положение и размер меню"
+                                ToolTipService.ToolTip="Сбросить положение и размер меню">
+                                <FontIcon FontSize="14" Glyph="&#xE72B;" />
+                            </Button>
+                        </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
                             <Button Click="OnExplorerClick" AutomationProperties.Name="Проводник"
                                 ToolTipService.ToolTip="Проводник">
@@ -230,6 +230,15 @@
                     </Grid>
                 </Border>
             </Grid>
+        </Border>
+        <Border x:Name="ResizeGrip" Width="22" Height="22"
+            HorizontalAlignment="Right" VerticalAlignment="Bottom"
+            Background="Transparent" ToolTipService.ToolTip="Потяните угол, чтобы изменить ширину или высоту"
+            PointerPressed="OnDragPressed" PointerMoved="OnDragMoved" PointerReleased="OnDragReleased"
+            PointerCanceled="OnDragCaptureLost" PointerCaptureLost="OnDragCaptureLost">
+            <TextBlock Text="◢" FontSize="11" Margin="0,0,4,2" IsHitTestVisible="False"
+                HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                Foreground="{StaticResource GlazePanelTextSecondaryBrush}" />
         </Border>
     </Grid>
 </Window>

@@ -150,6 +150,8 @@ public sealed partial class DockWindow : Window
     private int _dockLeft;
     private int _dockTop;
     private int _dockWidth;
+    private bool _itemsUpdateQueued;
+    internal event Action? BoundsChanged;
     private int _dockSizePercent;
     private int _dockMaxWidthPercent;
     private double _layoutScale = 1;
@@ -157,6 +159,7 @@ public sealed partial class DockWindow : Window
     private RectInt32 _appliedPlacement;
 
     /// <summary>Состав плиток на прошлом проходе: по нему видно, какие плитки появились.</summary>
+    private bool _tileEntrancePending;
     private readonly HashSet<string> _knownKeys = new(StringComparer.Ordinal);
 
     /// <summary>Плитка, у которой проигрывается анимация появления, чтобы не запускать её дважды.</summary>
@@ -215,6 +218,7 @@ public sealed partial class DockWindow : Window
         ViewModel.StartRequested += OnStartRequested;
         ViewModel.Items.CollectionChanged += OnItemsChanged;
         Tiles.SizeChanged += OnTilesSizeChanged;
+        Tiles.LayoutUpdated += OnTilesLayoutUpdated;
         DockScroll.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnDockWheel), true);
         _settingsChanged = events.Subscribe<SettingsChanged>(OnSettingsChanged);
         _displayChanged = events.Subscribe<DisplayChanged>(OnDisplayChanged);
@@ -235,6 +239,7 @@ public sealed partial class DockWindow : Window
             ViewModel.StartRequested -= OnStartRequested;
             ViewModel.Items.CollectionChanged -= OnItemsChanged;
             Tiles.SizeChanged -= OnTilesSizeChanged;
+            Tiles.LayoutUpdated -= OnTilesLayoutUpdated;
             _settingsChanged.Dispose();
             _displayChanged.Dispose();
             _backdrop?.Dispose();
@@ -273,6 +278,18 @@ public sealed partial class DockWindow : Window
     /// </summary>
     private bool _pinned;
     private bool _overviewVisible;
+    private bool _movingWindow;
+
+    internal void SetWindowMove(bool moving)
+    {
+        _movingWindow = moving;
+        if (moving)
+        {
+            _windowSwitch.Allow();
+            OverlayWindow.RaiseTopMost(_hwnd);
+        }
+        UpdateReveal();
+    }
     private readonly PanelSwitchState _windowSwitch = new();
 
     internal RectInt32? OverviewBounds => _dockWidth > 0 && _dockHeight > 0
@@ -459,15 +476,14 @@ public sealed partial class DockWindow : Window
             top = bounds.Y + bounds.Height - height;
         }
 
+        var previous = OverviewBounds;
         _dockLeft = left;
         _dockTop = top;
         _dockWidth = width;
         _dockHeight = height;
 
-        ApplyDockPlacement();
-
-        _windowLeft = left;
-        _windowTop = _appliedPlacement.Y;
+        ApplyDockFrame();
+        if (previous != OverviewBounds) BoundsChanged?.Invoke();
 
         if (!_cursorWatchRunning)
         {
@@ -475,13 +491,21 @@ public sealed partial class DockWindow : Window
             _cursorWatch.Start();
         }
 
+    }
+
+    private void ApplyDockFrame()
+    {
+        ApplyDockPlacement();
+        _windowLeft = _appliedPlacement.X;
+        _windowTop = _appliedPlacement.Y;
+
         // Капсула: окно обрезается прямоугольником со скруглённым верхом, поэтому
         // acrylic-backdrop заполняет только саму панель, а не прямоугольник вокруг неё.
         // Нижний край остаётся прямым — панель прижата к краю экрана.
         OverlayWindow.ApplyTopRoundedRegion(
             _hwnd,
-            new PixelRect(0, 0, width, height),
-            (int)Math.Round(PillRadius * scale * _layoutScale));
+            new PixelRect(0, 0, _dockWidth, _dockHeight),
+            (int)Math.Round(PillRadius * _deviceScale * _layoutScale));
     }
 
     /// <summary>
@@ -513,19 +537,38 @@ public sealed partial class DockWindow : Window
 
     private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        _centersDirty = true;
-        _glowIndex = -1;
-        UpdateDockSize();
+        if (_itemsUpdateQueued) return;
+        _itemsUpdateQueued = DispatcherQueue.TryEnqueue(() =>
+        {
+            _itemsUpdateQueued = false;
+            if (_closed) return;
+            _centersDirty = true;
+            _glowIndex = -1;
+            UpdateDockSize();
+            AnimateNewTiles();
+        });
+    }
 
-        // Появление плитки — отдельная анимация: она проигрывается после раскладки, когда
-        // у контейнера уже есть размер, иначе стартовый масштаб применился бы к нулевой
-        // геометрии и эффект не был бы виден.
-        _ = DispatcherQueue.TryEnqueue(AnimateNewTiles);
+    internal RectInt32? GetPinnedTileBounds(string applicationId)
+    {
+        var index = ViewModel.Items.ToList().FindIndex(item => item.IsPinned &&
+            string.Equals(item.ApplicationId, applicationId, StringComparison.OrdinalIgnoreCase));
+        if (index < 0 || Tiles.ContainerFromIndex(index) is not FrameworkElement container ||
+            container.ActualWidth <= 0 || !OverlayWindow.TryGetWindowBounds(_hwnd, out var dock)) return null;
+
+        var center = container.TransformToVisual(Root)
+            .TransformPoint(new Point(container.ActualWidth / 2, container.ActualHeight / 2));
+        return new RectInt32(dock.X + (int)(center.X * _deviceScale),
+            dock.Y + (int)(center.Y * _deviceScale), 1, 1);
+    }
+
+    private void OnTilesLayoutUpdated(object? sender, object args)
+    {
+        if (_tileEntrancePending) AnimateNewTiles();
     }
 
     /// <summary>
-    /// Показывает плитки, которых не было на прошлом проходе: новая плитка «выпрыгивает»
-    /// из-под панели с лёгким перелётом, как это делает dock macOS при запуске приложения.
+    /// Поднимает новую плитку снизу после раскладки её контейнера.
     /// </summary>
     private void AnimateNewTiles()
     {
@@ -533,6 +576,7 @@ public sealed partial class DockWindow : Window
         {
             return;
         }
+        _tileEntrancePending = false;
         var present = new HashSet<string>(StringComparer.Ordinal);
 
         for (var index = 0; index < ViewModel.Items.Count; index++)
@@ -544,16 +588,21 @@ public sealed partial class DockWindow : Window
                 continue;
             }
 
-            present.Add(item.Key);
-
-            if (_knownKeys.Contains(item.Key) || !_enteringKeys.Add(item.Key))
+            if (_knownKeys.Contains(item.Key) || _enteringKeys.Contains(item.Key))
             {
+                present.Add(item.Key);
                 continue;
             }
 
-            if (TileAt(index) is { } tile)
+            if (TileAt(index) is { ActualWidth: > 0 } tile && ReferenceEquals(tile.DataContext, item))
             {
+                present.Add(item.Key);
+                _enteringKeys.Add(item.Key);
                 PlayEntrance(tile, item.Key);
+            }
+            else
+            {
+                _tileEntrancePending = true;
             }
         }
 
@@ -602,7 +651,8 @@ public sealed partial class DockWindow : Window
 
         var lift = new DoubleAnimation
         {
-            From = -18,
+            From = tile.ActualHeight,
+            EnableDependentAnimation = true,
             To = 0,
             Duration = duration,
             EasingFunction = easing,
@@ -698,7 +748,7 @@ public sealed partial class DockWindow : Window
     {
         _monitorTarget.Update(changed.Monitors);
 
-        _ = DispatcherQueue.TryEnqueue(UpdateDockSize);
+        _ = DispatcherQueue.TryEnqueue(() => UpdateDockSize());
     }
 
     /// <summary>
@@ -762,8 +812,7 @@ public sealed partial class DockWindow : Window
     }
 
     /// <summary>
-    /// Применяет классификацию активного окна. Уход в чужое приложение убирает dock сразу,
-    /// без ожидания, чтобы панель не висела над окном браузера.
+    /// Применяет классификацию активного окна и сбрасывает временный показ dock.
     /// </summary>
     private void ApplyForegroundState(bool own, bool foreign)
     {
@@ -784,15 +833,18 @@ public sealed partial class DockWindow : Window
     }
 
     /// <summary>
-    /// Видимость панели. На рабочем столе dock виден всегда; в чужом приложении уезжает
-    /// за нижний край и вызывается клавишей Windows или касанием нижней кромки экрана.
+    /// Видимость панели. При перекрытии dock уезжает за нижний край и вызывается
+    /// клавишей Windows или касанием нижней кромки экрана.
     /// Пока курсор над панелью, она остаётся раскрытой, чтобы не исчезать под рукой.
     /// Здесь считается только цель: движение выполняет <see cref="RenderReveal"/>,
     /// чтобы шаг анимации не зависел от частоты таймера курсора.
     /// </summary>
     private void UpdateReveal()
     {
-        if (_desktopForeground)
+        var autoHide = (_ownForeground && _hideInOwnProcess) ||
+            (_foreignForeground && (_foregroundHwnd == 0 || ShellForeground.IsTaskSwitchUi(_foregroundHwnd))) ||
+            PanelOcclusion.IntersectsWindow(new PixelRect(_dockLeft, _dockTop, _dockWidth, _dockHeight));
+        if (_movingWindow || (_desktopForeground && !autoHide))
         {
             SetRevealTarget(1);
             return;
@@ -803,7 +855,7 @@ public sealed partial class DockWindow : Window
             return;
         }
 
-        if (!_overviewVisible && _windowSwitch.ShouldStayHidden(IsCursorOverBottomHotZone()))
+        if (!_overviewVisible && _windowSwitch.ShouldStayHidden(IsCursorOverBottomHotZone(), autoHide))
         {
             SetRevealTarget(0);
             return;
@@ -821,7 +873,7 @@ public sealed partial class DockWindow : Window
 
         if (_pinned)
         {
-            SetRevealTarget(_suppressed ? 0 : 1);
+            SetRevealTarget(_suppressed && autoHide ? 0 : 1);
             return;
         }
 
@@ -835,14 +887,7 @@ public sealed partial class DockWindow : Window
 
         var target = 0.0;
 
-        // На рабочем столе и в окнах оболочки dock открыт всегда. В чужом приложении или
-        // при потере фокуса (Task View, свайп) прячется. Собственное окно (настройка этапа 4)
-        // либо оставляет панель видимой, либо убирает её — зависит от HidePanelsInGlazeShell.
-        if (_ownForeground && _hideInOwnProcess)
-        {
-            target = now < _revealUntil || now < _cursorExitUntil ? 1.0 : 0.0;
-        }
-        else if (!_foreignForeground)
+        if (!autoHide)
         {
             target = 1.0;
         }
@@ -859,7 +904,7 @@ public sealed partial class DockWindow : Window
             OverlayWindow.RaiseTopMost(_hwnd);
         }
 
-        SetRevealTarget(_suppressed ? 0 : target);
+        SetRevealTarget(_suppressed && autoHide ? 0 : target);
     }
 
     /// <summary>
@@ -1208,27 +1253,8 @@ public sealed partial class DockWindow : Window
         _centersDirty = false;
     }
 
-    internal Func<nint, PixelRect?, WindowTransitionKind, Task>? PlayWindowTransition { get; set; }
     private Border? _bouncingTile;
     private Storyboard? _bounce;
-
-    private Task ActivateDockItemAsync(Border tile, DockItemViewModel item)
-    {
-        if (_themes.ReduceMotion || PlayWindowTransition is not { } play || !OverlayWindow.TryGetWindowBounds(_hwnd, out var bounds))
-        {
-            return ViewModel.ActivateItemAsync(item);
-        }
-
-        var scale = OverlayWindow.GetScaleFactor(_hwnd);
-        var center = tile.TransformToVisual(Root).TransformPoint(new Point(tile.ActualWidth / 2, tile.ActualHeight / 2));
-        var width = Math.Max(1, (int)Math.Round(tile.ActualWidth * scale));
-        var origin = new PixelRect(bounds.X + (int)Math.Round(center.X * scale) - width / 2,
-            bounds.Y + (int)Math.Round(center.Y * scale), width, 1);
-        return ViewModel.ActivateItemAsync(item, (id, kind) =>
-            !_closed && long.TryParse(id, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var handle)
-                ? play((nint)handle, origin, kind)
-                : Task.CompletedTask);
-    }
 
     private async void OnTileTapped(object sender, TappedRoutedEventArgs e)
     {
@@ -1242,7 +1268,7 @@ public sealed partial class DockWindow : Window
 
         try
         {
-            await ActivateDockItemAsync(tile, item);
+            await ViewModel.ActivateItemAsync(item);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -1254,7 +1280,7 @@ public sealed partial class DockWindow : Window
     /// Отклик на нажатие: плитка коротко проседает и возвращается. Работает независимо от
     /// состояния наведения, поэтому клик виден и тогда, когда магнификация уже сброшена.
     /// </summary>
-    private async Task CloseDockWindowsAsync(DockItemViewModel item, bool all)
+    private void CloseDockWindows(DockItemViewModel item, bool all)
     {
         var windows = ViewModel.GetWindows(item);
         if (windows.Count == 0)
@@ -1262,16 +1288,9 @@ public sealed partial class DockWindow : Window
             return;
         }
 
-        var window = windows[0];
-        if (!_themes.ReduceMotion && PlayWindowTransition is { } play &&
-            long.TryParse(window.Id, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var handle))
-        {
-            await play((nint)handle, null, WindowTransitionKind.Close);
-        }
-
         if (!_closed)
         {
-            ViewModel.CloseWindows(all ? windows : [window]);
+            ViewModel.CloseWindows(all ? windows : [windows[0]]);
         }
     }
     private void PlayPress(Border tile)
@@ -1337,7 +1356,7 @@ public sealed partial class DockWindow : Window
 
         try
         {
-            await ActivateDockItemAsync(tile, item);
+            await ViewModel.ActivateItemAsync(item);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -1466,13 +1485,13 @@ public sealed partial class DockWindow : Window
         flyout.Items.Add(new MenuFlyoutSeparator());
 
         var close = new MenuFlyoutItem { Text = "Закрыть окно" };
-        close.Click += async (_, _) => await CloseDockWindowsAsync(item, all: false);
+        close.Click += (_, _) => CloseDockWindows(item, all: false);
         flyout.Items.Add(close);
 
         if (windows.Count > 1)
         {
             var closeAll = new MenuFlyoutItem { Text = $"Закрыть все окна ({windows.Count})" };
-            closeAll.Click += async (_, _) => await CloseDockWindowsAsync(item, all: true);
+            closeAll.Click += (_, _) => CloseDockWindows(item, all: true);
             flyout.Items.Add(closeAll);
         }
     }

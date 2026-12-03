@@ -373,7 +373,7 @@ public sealed class DesktopLayerViewModel
         var applications = await _applications.DiscoverAsync();
         var comparer = StringComparer.OrdinalIgnoreCase;
         return applications.FirstOrDefault(app => comparer.Equals(app.ExecutablePath, targetPath) &&
-            comparer.Equals(app.Arguments ?? "", link?.Arguments ?? ""))?.Id;
+            comparer.Equals(app.Arguments ?? "", link?.Arguments ?? ""))?.Id ?? DockViewModel.DesktopFilePrefix + path;
     }
 
     public void Dispose()

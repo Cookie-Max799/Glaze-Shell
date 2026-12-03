@@ -361,6 +361,20 @@ public static class SettingsCatalog
             [],
             IsEnabledBy: "altTabSwitcherEnabled"),
 
+        new(
+            "overviewDesktopDrag", SwitcherPageId, "Перенос окон в Alt+Tab",
+            "Перетащите миниатюру к краю экрана или на карточку другого рабочего стола.",
+            ["рабочие столы", "перетаскивание"], SettingKind.Toggle,
+            settings => settings.OverviewDesktopDrag,
+            (settings, value) => UserSettingsEditor.With(settings, overviewDesktopDrag: AsBool(value)), [],
+            IsEnabledBy: "altTabSwitcherEnabled"),
+        new(
+            "edgeDesktopDrag", SwitcherPageId, "Перенос окон через край",
+            "При перетаскивании обычного окна задержите указатель у края и отпустите его для переноса на соседний рабочий стол.",
+            ["рабочие столы", "перетаскивание"], SettingKind.Toggle,
+            settings => settings.EdgeDesktopDrag,
+            (settings, value) => UserSettingsEditor.With(settings, edgeDesktopDrag: AsBool(value)), []),
+
         // Проводник.
         new(
             "explorerViewMode",

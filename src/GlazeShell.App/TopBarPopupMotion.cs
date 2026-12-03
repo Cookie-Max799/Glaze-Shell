@@ -10,15 +10,17 @@ internal static class TopBarPopupMotion
     internal const double HideMilliseconds = 255;
     private static readonly ConditionalWeakTable<UIElement, Storyboard> Running = new();
 
-    internal static void Show(UIElement element, bool reduceMotion) => Animate(element, true, reduceMotion, null);
+    internal static void Show(UIElement element, bool reduceMotion, bool expand = false) =>
+        Animate(element, true, reduceMotion, null, expand);
 
     internal static void Hide(UIElement element, bool reduceMotion, Action completed) =>
         Animate(element, false, reduceMotion, completed);
 
-    private static void Animate(UIElement element, bool showing, bool reduceMotion, Action? completed)
+    private static void Animate(UIElement element, bool showing, bool reduceMotion, Action? completed, bool expand = false)
     {
         var opacity = element.Opacity;
-        var previousOffset = (element.RenderTransform as TranslateTransform)?.Y ?? 0;
+        var previousTransform = element.RenderTransform as CompositeTransform;
+        var previousOffset = previousTransform?.TranslateY ?? 0;
         var reversing = Running.TryGetValue(element, out var previous);
         if (previous is not null)
         {
@@ -37,7 +39,8 @@ internal static class TopBarPopupMotion
         var fromOpacity = showing && !reversing ? 0 : opacity;
         var fromOffset = showing && !reversing ? -8 : previousOffset;
         element.Opacity = fromOpacity;
-        var translation = new TranslateTransform { Y = fromOffset };
+        var scale = expand && !reversing ? 0.9 : previousTransform?.ScaleY ?? 1;
+        var translation = new CompositeTransform { TranslateY = fromOffset, ScaleY = scale };
         element.RenderTransform = translation;
         var time = TimeSpan.FromMilliseconds(showing ? 300 : HideMilliseconds);
         var storyboard = new Storyboard();
@@ -49,8 +52,22 @@ internal static class TopBarPopupMotion
             EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
         };
         Storyboard.SetTarget(slide, translation);
-        Storyboard.SetTargetProperty(slide, nameof(TranslateTransform.Y));
+        Storyboard.SetTargetProperty(slide, nameof(CompositeTransform.TranslateY));
         storyboard.Children.Add(slide);
+
+        if (expand || scale != 1)
+        {
+            var expandAnimation = new DoubleAnimation
+            {
+                From = scale,
+                To = 1,
+                Duration = time,
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            };
+            Storyboard.SetTarget(expandAnimation, translation);
+            Storyboard.SetTargetProperty(expandAnimation, nameof(CompositeTransform.ScaleY));
+            storyboard.Children.Add(expandAnimation);
+        }
 
         var fade = new DoubleAnimation
         {
@@ -73,7 +90,8 @@ internal static class TopBarPopupMotion
 
             Running.Remove(element);
             element.Opacity = showing ? 1 : 0;
-            translation.Y = showing ? 0 : -6;
+            translation.TranslateY = showing ? 0 : -6;
+            translation.ScaleY = 1;
             storyboard.Stop();
             completed?.Invoke();
         };

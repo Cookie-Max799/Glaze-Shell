@@ -119,7 +119,6 @@ public partial class App : Application
     private GlobalHotkey? _hotkey;
     private GlobalHotkey? _gestureHotkey;
     private GlobalHotkey? _desktopGestureHotkey;
-    private bool _desktopTransitionActive;
 
     /// <summary>
     /// Редкая горячая клавиша восстановления интерфейса Windows (I2). Регистрируется всегда,
@@ -178,6 +177,7 @@ public partial class App : Application
     /// Работает ли оболочка в безопасном режиме (I2): без хуков и оверлеев.
     /// </summary>
     private bool _safeMode;
+    private DesktopEdgeTransfer? _desktopEdgeTransfer;
 
     /// <summary>
     /// Источники системных событий: в безопасном режиме не запускаются, а кнопка
@@ -289,6 +289,8 @@ public partial class App : Application
         var eventLatency = new EventLatencyRecorder();
 
         var (store, configuration) = CreateUserDataStore();
+        var arrangementMarker = Path.Combine(store.RootDirectory, "window-arrangement.pending");
+        DesktopEdgeTransfer.RestoreWindowArrangement(arrangementMarker);
 
         var options = ApplicationDiscoveryOptions.Default;
         var eventManager = new EventManager(
@@ -504,7 +506,7 @@ public partial class App : Application
                     _dock.StartRequested -= OnDockStartRequested;
                     _dock.StartRequested += OnDockStartRequested;
                     _dock.SetOverviewVisible(_windowOverviewVisible);
-                    _dock.PlayWindowTransition = PlayWindowTransitionAsync;
+                    _dock.BoundsChanged += () => _desktopLayer?.UpdateDockBounds(_dock?.OverviewBounds);
                 }
             }
             else
@@ -534,6 +536,7 @@ public partial class App : Application
                     _logger);
                 _desktopLayer.OpenGlazeSettings = OpenSettings;
                 _desktopLayer.PinToDock = TryPinToDock;
+                _desktopLayer.GetDockTileBounds = id => _dock?.GetPinnedTileBounds(id);
             }
             else
             {
@@ -572,6 +575,7 @@ public partial class App : Application
             controller.KeepPanelsAbove = KeepPanelsAbove;
             controller.PlayWindowTransition = PlayWindowTransitionAsync;
             controller.HasCompactDesktopStrip = monitor => _topBar?.IsOnMonitor(monitor.Id) == true;
+            controller.FindTopBarDesktop = (x, y) => _topBar?.FindOverviewDesktop(x, y);
             controller.GetOverviewBarBounds = () => _topBar?.GetOverviewBarBounds() ?? [];
             controller.DesktopListChanged = () => _topBar?.RefreshOverviewDesktops();
             controller.OverviewVisibilityChanged += SetWindowOverviewVisible;
@@ -602,7 +606,7 @@ public partial class App : Application
         }
 
         void ToggleDesktopRequested(object? sender, EventArgs args) =>
-            RunOnUiThread(() => _ = ToggleDesktopAsync(themeApplicator));
+            RunOnUiThread(ToggleDesktop);
 
         void ApplyStartMenu(bool enabled)
         {
@@ -748,10 +752,28 @@ public partial class App : Application
             ApplyTaskbarReplacement(IsShellUiActive);
             ApplySystemMenuReplacement(IsShellUiActive, _replaceTaskbar);
             ApplyDesktopLayer(!_safeMode && current.GlazeDesktopLayerEnabled);
-            _desktopLayer?.UpdateAppearance(current.TopBarEnabled, current.DockEnabled, current.DockSizePercent);
-            if (_desktopLayer is { } layer)
-                layer.DockReplacesTaskbar = _replaceTaskbar;
+            _desktopLayer?.UpdateAppearance(current.TopBarEnabled, current.DockEnabled);
+            _desktopLayer?.UpdateDockBounds(_dock?.OverviewBounds);
             if (!_safeMode) ApplyAppSwitcher(current.AltTabSwitcherEnabled);
+            if (!_safeMode && (current.EdgeDesktopDrag || current.TopBarEnabled))
+                _desktopEdgeTransfer ??= new DesktopEdgeTransfer(DispatcherQueue.GetForCurrentThread(),
+                    moving =>
+                    {
+                        _topBar?.SetWindowMove(moving);
+                        _dock?.SetWindowMove(moving);
+                    },
+                    (x, y) => _topBar?.GetMoveLayout(x, y),
+                    layout => _topBar?.SetMoveLayout(layout),
+                    () => themeApplicator.ReduceMotion,
+                    KeepPanelsAbove,
+                    visible => _topBar?.SetMoveZonesVisible(visible),
+                    () => settingsManager.GetSettings().EdgeDesktopDrag,
+                    arrangementMarker);
+            else
+            {
+                _desktopEdgeTransfer?.Dispose();
+                _desktopEdgeTransfer = null;
+            }
             UpdateSearchHotkey();
         }
 
@@ -825,7 +847,8 @@ public partial class App : Application
                 "The tray icon could not be created; the main window will close the app as usual.");
         }
 
-        window.Activate();
+        if (_desktopLayer is null || _trayIcon is null)
+            window.Activate();
 
         // Baseline снимается после активации окна: время работы процесса в этом снимке —
         // фактическое время запуска приложения, а не только время композиции объектов.
@@ -1121,6 +1144,7 @@ public partial class App : Application
         {
             var (store, _) = CreateUserDataStore();
 
+            DesktopEdgeTransfer.RestoreWindowArrangement(Path.Combine(store.RootDirectory, "window-arrangement.pending"));
             new SystemAppearance(Path.Combine(store.RootDirectory, "system-appearance.json")).Restore();
 
             var wallpaper = new GlazeWallpaper(
@@ -1402,60 +1426,11 @@ public partial class App : Application
         _ = window.DispatcherQueue.TryEnqueue(() => action());
     }
 
-    private async Task ToggleDesktopAsync(ThemeApplicator themes)
+    private void ToggleDesktop()
     {
-        if (!IsShellUiActive || _desktopTransitionActive)
-        {
-            return;
-        }
-
-        _desktopTransitionActive = true;
-        try
-        {
-            _startMenu?.HideMenu();
-            if (themes.ReduceMotion ||
-                !OverlayWindow.TryGetForegroundWindow(out var active, out var processId) || IsStartMenuWindow(active))
-            {
-                _ = DesktopActions.ToggleDesktop();
-                return;
-            }
-
-            if (!IsDesktopWindow(active, processId))
-            {
-                await PlayWindowTransitionAsync(active, null, WindowTransitionKind.Close);
-                if (IsShellUiActive)
-                {
-                    _ = DesktopActions.ToggleDesktop();
-                }
-
-                return;
-            }
-
-            if (!DesktopActions.ToggleDesktop())
-            {
-                return;
-            }
-
-            for (var attempt = 0; attempt < 12 && IsShellUiActive; attempt++)
-            {
-                await Task.Delay(20);
-                if (IsShellUiActive && OverlayWindow.TryGetForegroundWindow(out var restored, out var restoredProcess) &&
-                    restored != active && !IsStartMenuWindow(restored) && !IsPanelWindow(restored) &&
-                    !IsDesktopWindow(restored, restoredProcess))
-                {
-                    await PlayWindowTransitionAsync(restored, null, WindowTransitionKind.OpenQuick);
-                    return;
-                }
-            }
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
-        {
-            _logger.Write(GlazeLogLevel.Warning, "WindowTransition", "The desktop transition could not complete.", exception);
-        }
-        finally
-        {
-            _desktopTransitionActive = false;
-        }
+        if (!IsShellUiActive) return;
+        _startMenu?.HideMenu();
+        _ = DesktopActions.ToggleDesktop();
     }
 
     private Task PlayWindowTransitionAsync(nint handle, PixelRect? origin, WindowTransitionKind kind)
@@ -1538,7 +1513,7 @@ public partial class App : Application
         }
         else if (pinned.Count < Core.Models.UserSettings.MaxDockPinnedApps)
         {
-            _ = TryPinToDock(item.ApplicationId);
+            _ = TryPinToDock(item.ApplicationId, out _);
             return;
         }
         else
@@ -1549,14 +1524,16 @@ public partial class App : Application
         _settingsManager.SetSettings(Core.Settings.UserSettingsEditor.With(settings, dockPinnedApps: pinned));
     }
 
-    private bool TryPinToDock(string applicationId)
+    private bool TryPinToDock(string applicationId, out bool added)
     {
+        added = false;
         if (_settingsManager is null) return false;
         var settings = _settingsManager.GetSettings();
         if (settings.DockPinnedApps.Contains(applicationId, StringComparer.OrdinalIgnoreCase)) return true;
         if (settings.DockPinnedApps.Count >= Core.Models.UserSettings.MaxDockPinnedApps) return false;
         _settingsManager.SetSettings(Core.Settings.UserSettingsEditor.With(settings,
             dockPinnedApps: settings.DockPinnedApps.Append(applicationId).ToArray()));
+        added = true;
         return true;
     }
 
@@ -1762,6 +1739,11 @@ public partial class App : Application
         {
             _windowTransition?.Close();
             _windowTransition = null;
+        });
+        TryShutdownStep("desktop edge transfer", () =>
+        {
+            _desktopEdgeTransfer?.Dispose();
+            _desktopEdgeTransfer = null;
         });
 
         TryShutdownStep("top bar", () =>

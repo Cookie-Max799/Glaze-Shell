@@ -185,6 +185,10 @@ internal sealed class AppSwitcherWindow : Window
     public event Action<VirtualDesktopSlot, bool>? EditDesktopRequested;
 
     public event Action<Guid>? DesktopSwitchRequested;
+    internal Func<int, Guid, bool>? MovePreviewToDesktop { get; set; }
+    internal Func<bool>? CanMovePreviewToDesktop { get; set; }
+    internal Func<double, double, Guid?>? FindTopBarDesktop { get; set; }
+    private readonly Dictionary<Button, Guid> _desktopDropTargets = [];
 
     public event Action? DesktopListChanged;
 
@@ -517,6 +521,7 @@ internal sealed class AppSwitcherWindow : Window
     {
         var windowsByDesktop = VirtualDesktopStrip.ReadWindows();
         _desktopActions.Clear();
+        _desktopDropTargets.Clear();
         _desktops.Children.Clear();
         foreach (var desktop in desktops)
         {
@@ -598,6 +603,7 @@ internal sealed class AppSwitcherWindow : Window
                 {
                     if (!desktop.IsCurrent) DesktopSwitchRequested?.Invoke(id);
                 });
+                if (!desktop.IsCurrent) _desktopDropTargets.Add(open, id);
                 var actions = new Grid();
                 actions.Children.Add(open);
                 if (desktop.CanEdit && desktops.Count > 1)
@@ -1253,6 +1259,19 @@ internal sealed class AppSwitcherWindow : Window
         _pressed = null;
         if (_dragging)
         {
+            if (!_resizing && CanMovePreviewToDesktop?.Invoke() == true && MovePreviewToDesktop is { } move)
+            {
+                var (button, _) = FindDesktopAction(clientX, clientY);
+                var target = button is not null && _desktopDropTargets.TryGetValue(button, out var desktop)
+                    ? desktop : FindTopBarDesktop?.Invoke(_screen.X + x, _screen.Y + y);
+                if (target is null && (x <= 16 || x >= _screen.Width - 16))
+                    target = VirtualDesktopStrip.AdjacentDesktop(VirtualDesktopStrip.Read(), x <= 16 ? -1 : 1);
+                if (target is { } id && move(tile.Index, id))
+                {
+                    PreviewInteractionCompleted?.Invoke();
+                    return;
+                }
+            }
             SavePlacements();
         }
         else if (wasDown && tile == HitTile(point))
@@ -1529,10 +1548,7 @@ internal sealed class AppSwitcherWindow : Window
         if (tile.Thumbnail is null && tile.PreviewAttempts < 4)
         {
             tile.PreviewAttempts++;
-            if (DesktopThumbnail.CanUseLiveSource((nint)tile.Handle))
-            {
-                tile.Thumbnail = CreateThumbnail(tile);
-            }
+            tile.Thumbnail = CreateThumbnail(tile);
         }
 
         if (tile.Thumbnail is not { } thumbnail)
@@ -1602,8 +1618,9 @@ internal sealed class AppSwitcherWindow : Window
 
             if (!tile.ExtraThumbnails[i - 1].UpdateClippedBounds(full, fragments[i], opacity))
             {
-                ShowThumbnailFallback(tile);
-                return;
+                tile.ExtraThumbnails[i - 1].Dispose();
+                tile.ExtraThumbnails.RemoveAt(i - 1);
+                break;
             }
         }
 

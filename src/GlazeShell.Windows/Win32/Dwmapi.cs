@@ -4,6 +4,7 @@ namespace GlazeShell.Windows.Win32;
 
 internal static class Dwmapi
 {
+    internal const uint DwmwaExtendedFrameBounds = 9;
     internal const uint DwmwaCloaked = 14;
     internal const uint DwmwaWindowCornerPreference = 33;
     internal const uint DwmwaBorderColor = 34;
@@ -18,6 +19,9 @@ internal static class Dwmapi
 
     [DllImport("dwmapi.dll", ExactSpelling = true)]
     internal static extern int DwmGetWindowAttribute(nint hwnd, uint attribute, out int value, int size);
+
+    [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute", ExactSpelling = true)]
+    internal static extern int DwmGetWindowFrame(nint hwnd, uint attribute, out Rect value, int size);
 
     [DllImport("dwmapi.dll", ExactSpelling = true)]
     internal static extern int DwmSetWindowAttribute(nint hwnd, uint attribute, ref int value, int size);

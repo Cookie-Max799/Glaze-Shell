@@ -95,7 +95,7 @@ public sealed class JsonUserDataStoreTests
         var store = data.CreateStore();
         var expected = GlazeShell.Core.Settings.UserSettingsEditor.With(
             TempUserData.CreateSettings(), dockSizePercent: 145, dockMaxWidthPercent: 90,
-            startMenuPosition: new StartMenuPosition(@"\\.\DISPLAY2", 0.25, 0.75));
+            startMenuPosition: new StartMenuPosition(@"\\.\DISPLAY2", 0.25, 0.75, WidthDips: 420, HeightDips: 360));
 
         store.SaveSettings(expected);
 
@@ -111,7 +111,7 @@ public sealed class JsonUserDataStoreTests
         using var data = new TempUserData();
         var source = TempUserData.CreateSettings();
         var positioned = GlazeShell.Core.Settings.UserSettingsEditor.With(source,
-            startMenuPosition: new StartMenuPosition(@"\\.\DISPLAY2", 0.25, 0.75));
+            startMenuPosition: new StartMenuPosition(@"\\.\DISPLAY2", 0.25, 0.75, WidthDips: 420, HeightDips: 360));
         var store = data.CreateStore();
         store.SaveSettings(positioned);
         var reset = GlazeShell.Core.Settings.UserSettingsEditor.With(store.LoadSettings().Value,
