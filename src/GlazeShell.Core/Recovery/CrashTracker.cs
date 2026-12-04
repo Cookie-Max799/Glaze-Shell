@@ -50,7 +50,7 @@ public sealed class CrashTracker
 
         foreach (var crash in _crashes)
         {
-            if (now - crash <= CrashWindow)
+            if (crash <= now && now - crash <= CrashWindow)
             {
                 count++;
             }
@@ -71,7 +71,7 @@ public sealed class CrashTracker
     /// </summary>
     public IReadOnlyList<DateTimeOffset> Prune(DateTimeOffset now)
     {
-        _crashes.RemoveAll(crash => now - crash > CrashWindow);
+        _crashes.RemoveAll(crash => crash > now || now - crash > CrashWindow);
         return _crashes;
     }
 }

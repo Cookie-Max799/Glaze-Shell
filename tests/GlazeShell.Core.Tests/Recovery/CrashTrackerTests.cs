@@ -55,6 +55,16 @@ public sealed class CrashTrackerTests
     }
 
     [TestMethod]
+    public void FutureCrashesAfterClockRollbackDoNotEnterSafeMode()
+    {
+        var tracker = new CrashTracker([Now.AddMinutes(-1), Now.AddMinutes(1), Now.AddHours(1)]);
+
+        Assert.AreEqual(1, tracker.CountRecent(Now));
+        Assert.IsFalse(tracker.ShouldEnterSafeMode(Now));
+        CollectionAssert.AreEqual(new[] { Now.AddMinutes(-1) }, tracker.Prune(Now).ToArray());
+    }
+
+    [TestMethod]
     public void PruneDropsCrashesOutsideTheWindow()
     {
         var tracker = new CrashTracker([Now.AddMinutes(-30), Now.AddMinutes(-2)]);
