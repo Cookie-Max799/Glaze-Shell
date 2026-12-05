@@ -62,6 +62,14 @@ public static class GlazePalette
     public static bool UseLightInsets(bool lightTheme, double? backgroundLuminance) =>
         backgroundLuminance is { } luminance ? luminance >= 0.30 : lightTheme;
 
+    /// <summary>Подбирает согласованную палитру плотной карточки по яркости фона.</summary>
+    public static GlazeTheme ResolveInsetTheme(
+        GlazeTheme theme, string? baseColorId, string? accentId, double? backgroundLuminance)
+    {
+        var light = UseLightInsets(theme.IsLight, backgroundLuminance);
+        return light == theme.IsLight ? theme : Create(light, baseColorId, accentId, 0);
+    }
+
     public static GlazeColor InsetSurface(GlazeTheme theme) =>
         GlazeColor.Mix(theme.Surface, theme.Elevated, theme.IsLight ? 0.28 : 0.65);
 

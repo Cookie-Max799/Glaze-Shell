@@ -182,27 +182,54 @@
 
                 <Border Grid.Row="4" Margin="0,10,0,0" Padding="0,12,0,0"
                     BorderBrush="{StaticResource GlazeBorderBrush}" BorderThickness="0,1,0,0">
+                    <Border.Resources>
+                        <Style x:Key="StartFooterButton" TargetType="Button">
+                            <Setter Property="Height" Value="36" />
+                            <Setter Property="MinWidth" Value="38" />
+                            <Setter Property="VerticalAlignment" Value="Center" />
+                            <Setter Property="HorizontalContentAlignment" Value="Center" />
+                            <Setter Property="VerticalContentAlignment" Value="Center" />
+                            <Setter Property="Padding" Value="10,0" />
+                            <Setter Property="CornerRadius" Value="10" />
+                        </Style>
+                        <Style x:Key="StartFooterIconButton" TargetType="Button" BasedOn="{StaticResource StartFooterButton}">
+                            <Setter Property="Width" Value="40" />
+                            <Setter Property="Padding" Value="0" />
+                        </Style>
+                    </Border.Resources>
                     <Grid ColumnSpacing="10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Orientation="Horizontal" Spacing="6">
-                            <Button Click="OnMainWindowClick" Content="Glaze Shell" VerticalAlignment="Center" />
-                            <Button VerticalAlignment="Center"
+                            <Button Style="{StaticResource StartFooterButton}" Click="OnMainWindowClick" Content="Glaze Shell" />
+                            <Button x:Name="ResetPositionButton" Style="{StaticResource StartFooterIconButton}"
                                 Click="OnResetPositionClick"
                                 AutomationProperties.Name="Сбросить положение и размер меню"
                                 ToolTipService.ToolTip="Сбросить положение и размер меню">
-                                <FontIcon FontSize="14" Glyph="&#xE72B;" />
+                                <Button.Resources>
+                                    <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="GlazePressedBrush" />
+                                    <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="GlazeSelectionBrush" />
+                                    <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="GlazeAccentBrush" />
+                                    <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="GlazeAccentBrush" />
+                                    <StaticResource x:Key="ButtonBorderBrushPointerOver" ResourceKey="GlazeAccentBrush" />
+                                    <StaticResource x:Key="ButtonBorderBrushPressed" ResourceKey="GlazeAccentBrush" />
+                                </Button.Resources>
+                                <FontIcon FontSize="18" Glyph="&#xE72B;">
+                                    <FontIcon.RenderTransform>
+                                        <TranslateTransform x:Name="ResetArrowMotion" />
+                                    </FontIcon.RenderTransform>
+                                </FontIcon>
                             </Button>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                            <Button Click="OnExplorerClick" AutomationProperties.Name="Проводник"
+                            <Button Style="{StaticResource StartFooterIconButton}" Click="OnExplorerClick" AutomationProperties.Name="Проводник"
                                 ToolTipService.ToolTip="Проводник">
-                                <FontIcon FontSize="16" Glyph="&#xE8B7;" />
+                                <Image Width="21" Height="21"><Image.Source><SvgImageSource UriSource="ms-appx:///Assets/SystemIcons/explorer.svg" /></Image.Source></Image>
                             </Button>
-                            <Button AutomationProperties.Name="Быстрые папки" ToolTipService.ToolTip="Быстрые папки">
-                                <FontIcon FontSize="16" Glyph="&#xE8B9;" />
+                            <Button Style="{StaticResource StartFooterIconButton}" AutomationProperties.Name="Быстрые папки" ToolTipService.ToolTip="Быстрые папки">
+                                <FontIcon FontSize="18" Glyph="&#xE8B9;" />
                                 <Button.Flyout>
                                     <MenuFlyout Placement="Top" Opened="OnFlyoutOpened" Closed="OnFlyoutClosed">
                                         <MenuFlyoutItem Text="Загрузки" Tag="shell:Downloads" Click="OnFolderClick" />
@@ -211,12 +238,12 @@
                                     </MenuFlyout>
                                 </Button.Flyout>
                             </Button>
-                            <Button Click="OnSettingsClick" AutomationProperties.Name="Параметры"
+                            <Button Style="{StaticResource StartFooterIconButton}" Click="OnSettingsClick" AutomationProperties.Name="Параметры"
                                 ToolTipService.ToolTip="Параметры">
-                                <FontIcon FontSize="16" Glyph="&#xE713;" />
+                                <Image Width="21" Height="21"><Image.Source><SvgImageSource UriSource="ms-appx:///Assets/SystemIcons/settings.svg" /></Image.Source></Image>
                             </Button>
-                            <Button AutomationProperties.Name="Питание" ToolTipService.ToolTip="Питание">
-                                <FontIcon FontSize="16" Glyph="&#xE7E8;" />
+                            <Button Style="{StaticResource StartFooterIconButton}" AutomationProperties.Name="Питание" ToolTipService.ToolTip="Питание">
+                                <FontIcon FontSize="18" Glyph="&#xE7E8;" />
                                 <Button.Flyout>
                                     <MenuFlyout Placement="Top" Opened="OnFlyoutOpened" Closed="OnFlyoutClosed">
                                         <MenuFlyoutItem Text="Заблокировать" Click="OnLockClick" />

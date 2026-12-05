@@ -25,11 +25,14 @@ public sealed class ExplorerSidebarItemViewModel
         string glyph,
         bool isFavorite = false,
         double? usedFraction = null,
-        string? toolTip = null)
+        string? toolTip = null, string? systemIcon = null)
     {
         Name = name;
         Path = path;
         Glyph = glyph;
+        Icon = SystemIcons.TryGetUri(systemIcon) is { } uri
+            ? new Microsoft.UI.Xaml.Media.Imaging.SvgImageSource { UriSource = uri }
+            : null;
         IsFavorite = isFavorite;
         UsedFraction = usedFraction;
         ToolTip = toolTip ?? path;
@@ -41,6 +44,9 @@ public sealed class ExplorerSidebarItemViewModel
 
     /// <summary>Глиф Segoe Fluent Icons: папка, дом или диск.</summary>
     public string Glyph { get; }
+    public ImageSource? Icon { get; }
+    public bool HasIcon => Icon is not null;
+    public bool UseGlyph => Icon is null;
 
     /// <summary>Избранное пользователя: такую строку можно убрать из сайдбара.</summary>
     public bool IsFavorite { get; }

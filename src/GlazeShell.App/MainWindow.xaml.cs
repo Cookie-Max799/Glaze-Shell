@@ -99,6 +99,7 @@ public sealed partial class MainWindow : Window
     public event EventHandler? RestoreGlazeRequested;
 
     private AppWindow? _appWindow;
+    private Storyboard? _openingMotion;
     private bool _allowClose;
     private bool _closingWithAnimation;
 
@@ -140,6 +141,7 @@ public sealed partial class MainWindow : Window
 
         if (_appWindow is not null)
         {
+            var animate = !_appWindow.IsVisible && !_themes.ReduceMotion && !_closingWithAnimation;
             _appWindow.IsShownInSwitchers = true;
             if (_appWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
             {
@@ -161,6 +163,21 @@ public sealed partial class MainWindow : Window
             catch
             {
                 // Best-effort: если активация не удалась, окно всё равно показано.
+            }
+            if (animate)
+            {
+                try
+                {
+                    AnimateOpen();
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+                {
+                    _openingMotion?.Stop();
+                    _openingMotion = null;
+                    Root.RenderTransform = null;
+                    Root.Opacity = 1;
+                    System.Diagnostics.Trace.WriteLine($"GlazeShell.MainWindow: opening animation failed. {exception}");
+                }
             }
         }
     }
@@ -438,21 +455,35 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task AnimateCloseAsync()
+    private void AnimateOpen()
     {
-        var transform = new ScaleTransform();
+        var storyboard = CreateWindowMotion(0.18, 1, 0, 1,
+            TimeSpan.FromMilliseconds(230), EasingMode.EaseOut);
+        _openingMotion = storyboard;
+        storyboard.Completed += (_, _) =>
+        {
+            if (_openingMotion != storyboard) return;
+            _openingMotion = null;
+            ResetWindowMotion(storyboard);
+        };
+        storyboard.Begin();
+    }
+
+    private Storyboard CreateWindowMotion(double fromScale, double toScale, double fromOpacity, double toOpacity,
+        TimeSpan duration, EasingMode easingMode)
+    {
+        var transform = new ScaleTransform { ScaleX = fromScale, ScaleY = fromScale };
         Root.RenderTransform = transform;
         Root.RenderTransformOrigin = new global::Windows.Foundation.Point(0.5, 0.5);
-        Root.IsHitTestVisible = false;
-        var duration = TimeSpan.FromMilliseconds(195);
+        Root.Opacity = fromOpacity;
         var storyboard = new Storyboard();
         foreach (var property in new[] { nameof(ScaleTransform.ScaleX), nameof(ScaleTransform.ScaleY) })
         {
             var scale = new DoubleAnimation
             {
-                To = 0.001,
+                To = toScale,
                 Duration = duration,
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut },
+                EasingFunction = new CubicEase { EasingMode = easingMode },
             };
             Storyboard.SetTarget(scale, transform);
             Storyboard.SetTargetProperty(scale, property);
@@ -461,26 +492,38 @@ public sealed partial class MainWindow : Window
 
         var fade = new DoubleAnimation
         {
-            To = 0,
+            To = toOpacity,
             Duration = duration,
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
+            EasingFunction = new CubicEase { EasingMode = easingMode },
         };
         Storyboard.SetTarget(fade, Root);
         Storyboard.SetTargetProperty(fade, nameof(UIElement.Opacity));
         storyboard.Children.Add(fade);
+        return storyboard;
+    }
+
+    private async Task AnimateCloseAsync()
+    {
+        _openingMotion?.Stop();
+        _openingMotion = null;
+        Root.IsHitTestVisible = false;
+        var storyboard = CreateWindowMotion(1, 0.001, 1, 0,
+            TimeSpan.FromMilliseconds(195), EasingMode.EaseInOut);
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         storyboard.Completed += (_, _) => completed.TrySetResult();
         storyboard.Begin();
         await Task.WhenAny(completed.Task, Task.Delay(275));
-        if (TrayAvailable)
-        {
-            HideToTray();
-        }
+        if (TrayAvailable) HideToTray();
 
+        ResetWindowMotion(storyboard);
+        Root.IsHitTestVisible = true;
+    }
+
+    private void ResetWindowMotion(Storyboard storyboard)
+    {
         storyboard.Stop();
         Root.RenderTransform = null;
         Root.Opacity = 1;
-        Root.IsHitTestVisible = true;
     }
 
     private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)

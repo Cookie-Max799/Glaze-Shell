@@ -29,4 +29,8 @@
     <ProjectReference Include="..\GlazeShell.Windows\GlazeShell.Windows.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Include="Assets\SystemIcons\*.svg" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

@@ -1,6 +1,7 @@
-﻿using System.Runtime.InteropServices;
+using System.Runtime.InteropServices;
 using System.Globalization;
 using GlazeShell.Windows.Win32;
+using GlazeShell.Windows.WindowManagement;
 
 namespace GlazeShell.Windows.Applications;
 
@@ -108,40 +109,70 @@ public static class ShellIconProvider
         var count = Shell32.ExtractIconExW(path, index, out var large, out var small, 1);
         try
         {
-            if (count == 0 || (large == 0 && small == 0) || !User32.GetIconInfo(large != 0 ? large : small, out var icon))
-                return null;
-            try
-            {
-                var pixels = ReadBitmap(icon.ColorBitmap);
-                if (pixels is null || HasVisibleAlpha(pixels)) return pixels;
-                var mask = ReadBitmap(icon.MaskBitmap);
-                if (mask is null || mask.Width != pixels.Width || mask.Height != pixels.Height) return null;
-                for (var offset = 0; offset < pixels.Bgra.Length; offset += BytesPerPixel)
-                    pixels.Bgra[offset + 3] = mask.Bgra[offset] == 0 ? byte.MaxValue : (byte)0;
-                return HasVisibleAlpha(pixels) ? pixels : null;
-            }
-            finally
-            {
-                if (icon.ColorBitmap != 0) _ = Gdi32.DeleteObject(icon.ColorBitmap);
-                if (icon.MaskBitmap != 0) _ = Gdi32.DeleteObject(icon.MaskBitmap);
-            }
+            return count == 0 ? null : ReadIcon(large) ?? ReadIcon(small);
         }
         finally
         {
             if (large != 0) _ = User32.DestroyIcon(large);
-            if (small != 0) _ = User32.DestroyIcon(small);
+            if (small != 0 && small != large) _ = User32.DestroyIcon(small);
         }
     }
+
+    /// <summary>Reads the app's own current window icon without waiting on a hung application.</summary>
+    public static IconPixels? TryGetWindowIcon(string? windowId)
+    {
+        if (windowId is null || !NativeWindowEnumerator.TryParseId(windowId, out var hwnd) || !User32.IsWindow(hwnd))
+            return null;
+
+        const uint getIcon = 0x007F;
+        const uint abortIfHungOrClosed = 0x0022;
+        for (var kind = 1; kind >= 0; kind--)
+        {
+            if (SendIconMessage(hwnd, getIcon, kind, 0, abortIfHungOrClosed, 45, out var icon) == 0)
+                break;
+            if (ReadIcon(icon) is { } pixels) return pixels;
+        }
+
+        // These HICONs belong to the window/class. ReadIcon copies the bitmaps;
+        // it must not destroy the original icon.
+        return ReadIcon(GetClassLongPtr(hwnd, -14)) ?? ReadIcon(GetClassLongPtr(hwnd, -34));
+    }
+
+    private static IconPixels? ReadIcon(nint handle)
+    {
+        if (handle == 0 || !User32.GetIconInfo(handle, out var icon)) return null;
+        try
+        {
+            var pixels = ReadBitmap(icon.ColorBitmap);
+            if (pixels is null || HasVisibleAlpha(pixels)) return pixels;
+            var mask = ReadBitmap(icon.MaskBitmap);
+            if (mask is null || mask.Width != pixels.Width || mask.Height != pixels.Height) return null;
+            for (var offset = 0; offset < pixels.Bgra.Length; offset += BytesPerPixel)
+                pixels.Bgra[offset + 3] = mask.Bgra[offset] == 0 ? byte.MaxValue : (byte)0;
+            return HasVisibleAlpha(pixels) ? pixels : null;
+        }
+        finally
+        {
+            if (icon.ColorBitmap != 0) _ = Gdi32.DeleteObject(icon.ColorBitmap);
+            if (icon.MaskBitmap != 0) _ = Gdi32.DeleteObject(icon.MaskBitmap);
+        }
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", ExactSpelling = true)]
+    private static extern nint SendIconMessage(nint hwnd, uint message, nint wParam,
+        nint lParam, uint flags, uint timeout, out nint result);
+
+    [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW", ExactSpelling = true)]
+    private static extern nint GetClassLongPtr(nint hwnd, int index);
+
 
     public static IconPixels? TryReadInternetShortcutIcon(string shortcut, int size)
     {
         var buffer = new char[2048];
         var length = GetPrivateProfileString("InternetShortcut", "IconFile", null, buffer, (uint)buffer.Length, shortcut);
         if (length == 0 || length >= buffer.Length - 1) return null;
-        var path = Environment.ExpandEnvironmentVariables(new string(buffer, 0, (int)length).Trim());
-        if (!Path.IsPathFullyQualified(path))
-            path = Path.GetFullPath(path, Path.GetDirectoryName(shortcut)!);
-        if (path.StartsWith(@"\\", StringComparison.Ordinal)) return null;
+        var path = DockIconResolver.LocalPath(new string(buffer, 0, (int)length), Path.GetDirectoryName(shortcut));
+        if (path is null) return null;
         length = GetPrivateProfileString("InternetShortcut", "IconIndex", "0", buffer, (uint)buffer.Length, shortcut);
         _ = int.TryParse(buffer.AsSpan(0, (int)length), NumberStyles.Integer, CultureInfo.InvariantCulture, out var index);
         return TryReadResourceIcon(path, index) ?? TryGetIcon(path, size);
@@ -151,7 +182,7 @@ public static class ShellIconProvider
     private static extern uint GetPrivateProfileString(string section, string key, string? defaultValue,
         [Out] char[] result, uint size, string file);
 
-    private static bool HasVisibleAlpha(IconPixels pixels)
+    internal static bool HasVisibleAlpha(IconPixels pixels)
     {
         for (var offset = 3; offset < pixels.Bgra.Length; offset += BytesPerPixel)
         {

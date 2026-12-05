@@ -92,8 +92,13 @@ public sealed class ThemeApplicator
 
     private readonly ISettingsManager _settings;
 
-    public ThemeApplicator(ISettingsManager settings) =>
+    private readonly GlazeShell.Infrastructure.Logging.FileLogger? _materialLog;
+
+    public ThemeApplicator(ISettingsManager settings, GlazeShell.Infrastructure.Logging.FileLogger? materialLog = null)
+    {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _materialLog = materialLog;
+    }
 
     /// <summary>
     /// Режим, выбранный пользователем (не разрешённый во светлую/тёмную).
@@ -250,6 +255,8 @@ public sealed class ThemeApplicator
             {
                 pillBrush.Color = ToColor(palette.Background);
                 SetBarText(root, ToColor(palette.Foreground), ToColor(palette.Foreground));
+                SetLocalBrush(root, "GlazeBarCardBorderBrush", ToColor(palette.Foreground));
+                SetLocalBrush(root, "GlazeBarCardAccentBrush", ToColor(palette.Highlight));
             }
             ApplyLocalGlassText(root, theme, false, ToColor(palette.Foreground));
             RememberLocalText(root, theme, false, ToColor(palette.Foreground));
@@ -310,11 +317,13 @@ public sealed class ThemeApplicator
             if (pillBrush is not null)
             {
                 var luminance = ReadSurfaceLuminance(root, SurfaceProbe.BelowTopBar) ?? DesktopWallpaper.Luminance;
-                var pillLight = CorePalette.UseLightInsets(light, luminance);
-                var pillTheme = pillLight == light ? coreTheme : CorePalette.Create(pillLight, baseColorId, accentId, 0);
-                pillBrush.Color = GlazePalette.InsetSurface(pillTheme);
+                var pillTheme = CorePalette.ResolveInsetTheme(coreTheme, baseColorId, accentId, luminance);
+                var pillAlpha = backdropAvailable ? GlazePalette.SurfaceAlphaFor(topBarTransparency) : byte.MaxValue;
+                pillBrush.Color = GlazePalette.WithAlpha(GlazePalette.InsetSurface(pillTheme), pillAlpha);
                 var pillText = GlazePalette.FromCore(pillTheme);
                 SetBarText(root, pillText.TextPrimary, pillText.TextSecondary);
+                SetLocalBrush(root, "GlazeBarCardBorderBrush", pillText.Border);
+                SetLocalBrush(root, "GlazeBarCardAccentBrush", pillText.AccentForeground);
                 surfaceText = pillText with { TextMuted = pillText.TextSecondary };
             }
 
@@ -376,7 +385,9 @@ public sealed class ThemeApplicator
         var tint = theme.Glass;
         var opacity = 1 - (transparency / 100.0);
 
-        return new PanelBackdrop(Color.FromArgb(0xFF, tint.R, tint.G, tint.B), opacity);
+        return new PanelBackdrop(Color.FromArgb(0xFF, tint.R, tint.G, tint.B), opacity,
+            state => _materialLog?.Write(GlazeShell.Infrastructure.Logging.GlazeLogLevel.Information,
+                "Acrylic", $"{surface}: {state} (transparency {transparency}%)."));
     }
 
     /// <summary>
@@ -532,7 +543,8 @@ public sealed class ThemeApplicator
         SetBrush(TopBarGlassKey, GlazePalette.WithAlpha(theme.Glass, topBarAlpha));
         SetBrush(DockGlassKey, GlazePalette.WithAlpha(theme.Glass, dockAlpha));
         SetBrush(StartMenuGlassKey, GlazePalette.WithAlpha(theme.Glass, startMenuAlpha));
-        SetBrush(PillKey, insetSurface);
+        var pillAlpha = Math.Max(topBarAlpha, GlazePalette.SurfaceAlphaFor(topBarTransparency));
+        SetBrush(PillKey, GlazePalette.WithAlpha(insetSurface, pillAlpha));
 
         // Карточки раскрытых панелей (сети Wi-Fi, устройства Bluetooth) лежат на
         // непрозрачной поверхности, поэтому их текст берётся из темы, а не из схемы
@@ -585,15 +597,36 @@ public sealed class ThemeApplicator
     /// </summary>
     private static void SetBarText(FrameworkElement root, Color primary, Color secondary)
     {
-        if (root.Resources.TryGetValue("GlazeBarTextPrimaryBrush", out var first) && first is SolidColorBrush primaryBrush)
+        SetLocalBrush(root, "GlazeBarTextPrimaryBrush", primary);
+        SetLocalBrush(root, "GlazeBarTextSecondaryBrush", secondary);
+    }
+
+    private static void SetLocalBrush(FrameworkElement root, string key, Color color)
+    {
+        if (root.Resources.TryGetValue(key, out var resource) && resource is SolidColorBrush brush)
         {
-            primaryBrush.Color = primary;
+            brush.Color = color;
+        }
+    }
+
+    // В отдельном окне Alt+Tab фон рисуется из обоев. Не берём цвета карточек
+    // из общих ресурсов приложения: другое окно могло применить к ним тёмную тему.
+    internal (Color Fill, Color Primary, Color Secondary, Color Border, Color Accent) GetDesktopStripColors()
+    {
+        var settings = _settings.GetSettings();
+        var system = SystemAccessibilityProvider.GetInfo();
+        if (AccessibilityResolver.Resolve(settings, system.HighContrast, system.AnimationsEnabled).HighContrast)
+        {
+            var background = ToColor(system.Palette.Background);
+            var foreground = ToColor(system.Palette.Foreground);
+            return (background, foreground, foreground, foreground, ToColor(system.Palette.Highlight));
         }
 
-        if (root.Resources.TryGetValue("GlazeBarTextSecondaryBrush", out var second) && second is SolidColorBrush secondaryBrush)
-        {
-            secondaryBrush.Color = secondary;
-        }
+        var light = ThemeModeResolver.Resolve(settings.ThemeMode, SystemUsesLightTheme()) == ThemeMode.Light;
+        var coreTheme = CorePalette.Create(light, settings.BaseColorId, settings.AccentId, 0);
+        var inset = CorePalette.ResolveInsetTheme(coreTheme, settings.BaseColorId, settings.AccentId, DesktopWallpaper.Luminance);
+        var colors = GlazePalette.FromCore(inset);
+        return (GlazePalette.InsetSurface(inset), colors.TextPrimary, colors.TextSecondary, colors.Border, colors.AccentForeground);
     }
 
     private static void ApplyPanelGlassText(GlazeTheme glassText)

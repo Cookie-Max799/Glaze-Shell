@@ -12,6 +12,10 @@ public sealed class DesktopThumbnail : IDisposable
 
     private DesktopThumbnail(nint handle) => _handle = handle;
 
+    public static bool IsMinimizedSource(nint source) =>
+        User32.IsWindowVisible(source) && User32.IsIconic(source) &&
+        Dwmapi.DwmGetWindowAttribute(source, Dwmapi.DwmwaCloaked, out var cloak, sizeof(int)) >= 0 && cloak == 0;
+
     public static bool CanUseLiveSource(nint source) =>
         User32.IsWindowVisible(source) && !User32.IsIconic(source) && !User32.IsHungAppWindow(source) &&
         Dwmapi.DwmGetWindowAttribute(source, Dwmapi.DwmwaCloaked, out var cloak, sizeof(int)) >= 0 && cloak == 0;
@@ -55,6 +59,22 @@ public sealed class DesktopThumbnail : IDisposable
         return UpdateClippedBounds(bounds, bounds, opacity);
     }
 
+    public bool RefreshSourceSize()
+    {
+        if (_handle == 0 || DwmQueryThumbnailSourceSize(_handle, out var size) < 0 ||
+            size.Width <= 0 || size.Height <= 0)
+        {
+            return false;
+        }
+
+        if (size.Width != _sourceSize.Width || size.Height != _sourceSize.Height)
+        {
+            _sourceSize = size;
+            _lastUpdate = null;
+        }
+        return true;
+    }
+
     public PixelRect GetFittedBounds(PixelRect bounds)
     {
         var scale = Math.Min((double)bounds.Width / _sourceSize.Width, (double)bounds.Height / _sourceSize.Height);
@@ -74,6 +94,14 @@ public sealed class DesktopThumbnail : IDisposable
         var next = (full, visible, opacity);
         if (_lastUpdate == next || (opacity == 0 && _lastUpdate is { Opacity: 0 }))
         {
+            return true;
+        }
+
+        if (opacity == 0 || visible.Width <= 0 || visible.Height <= 0)
+        {
+            var hidden = new ThumbnailProperties { Flags = 0x8, Visible = false };
+            if (DwmUpdateThumbnailProperties(_handle, in hidden) < 0) return false;
+            _lastUpdate = (full, visible, 0);
             return true;
         }
 

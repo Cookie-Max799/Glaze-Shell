@@ -85,7 +85,7 @@ public sealed partial class DesktopLayerWindow
         AddItemCommand(primary.Children, "Поделиться", "", () => ShareAsync(paths), allFiles && paths.All(File.Exists), iconOnly: true);
         AddItemCommand(primary.Children, "Удалить", "", () => DeleteAsync(selection), selection.Length > 0, iconOnly: true);
 
-        AddItemCommand(secondary.Children, "Открыть", "", () => ViewModel.ActivateAsync(icon));
+        AddItemCommand(secondary.Children, "Открыть", "", () => ActivateIconAsync(icon));
         if (selection.Length == 1 && icon.IsDesktopFile && path is not null && File.Exists(path) && !executable && !shortcut && !url)
             AddItemCommand(secondary.Children, "Открыть с помощью", "", () => OpenWithAsync(path));
         if (path is not null && (executable || shortcut))

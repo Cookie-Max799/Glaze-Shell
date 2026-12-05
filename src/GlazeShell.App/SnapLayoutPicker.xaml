@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="GlazeShell.App.SnapLayoutPicker"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <Style x:Key="SnapPetalStyle" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource GlazePanelCardBrush}" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="BorderBrush" Value="{StaticResource GlazeBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+        </Style>
+        <Style x:Key="SnapHaloStyle" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource GlazeHoverBrush}" />
+            <Setter Property="CornerRadius" Value="13" />
+            <Setter Property="BorderBrush" Value="{StaticResource GlazeAccentBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Opacity" Value="0" />
+        </Style>
+        <Style x:Key="SnapDiagramStyle" TargetType="Border">
+            <Setter Property="Width" Value="39" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="3" />
+            <Setter Property="BorderBrush" Value="{StaticResource GlazePanelCardTextSecondaryBrush}" />
+            <Setter Property="Background" Value="{StaticResource GlazeHoverBrush}" />
+        </Style>
+        <Style x:Key="SnapLabelStyle" TargetType="TextBlock">
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{StaticResource GlazePanelCardTextPrimaryBrush}" />
+        </Style>
+    </UserControl.Resources>
+    <Grid MinHeight="82">
+        <Border x:Name="PickerBackdrop" CornerRadius="18"
+                BorderThickness="1" BorderBrush="{StaticResource GlazeBorderBrush}"
+                Background="{StaticResource GlazeTopBarGlassBrush}"
+                IsHitTestVisible="False" />
+        <Grid Margin="8" ColumnSpacing="7">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition /><ColumnDefinition /><ColumnDefinition />
+            </Grid.ColumnDefinitions>
+                <Grid x:Name="LeftTarget" Grid.Column="0" Background="Transparent">
+                    <Border x:Name="LeftPetal" Style="{StaticResource SnapPetalStyle}">
+                        <Grid>
+                            <Border x:Name="LeftHalo" Style="{StaticResource SnapHaloStyle}" />
+                            <StackPanel Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Border Style="{StaticResource SnapDiagramStyle}">
+                                    <Border x:Name="LeftFill" Background="{StaticResource GlazeAccentBrush}" CornerRadius="3" Width="14" HorizontalAlignment="Left" />
+                                </Border>
+                                <TextBlock Text="Слева" Style="{StaticResource SnapLabelStyle}" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
+                <Grid x:Name="FullTarget" Grid.Column="1" Background="Transparent">
+                    <Border x:Name="FullPetal" Style="{StaticResource SnapPetalStyle}">
+                        <Grid>
+                            <Border x:Name="FullHalo" Style="{StaticResource SnapHaloStyle}" />
+                            <StackPanel Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Border Style="{StaticResource SnapDiagramStyle}">
+                                    <Border x:Name="FullFill" Background="{StaticResource GlazeAccentBrush}" CornerRadius="3" />
+                                </Border>
+                                <TextBlock Text="Целиком" Style="{StaticResource SnapLabelStyle}" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
+                <Grid x:Name="RightTarget" Grid.Column="2" Background="Transparent">
+                    <Border x:Name="RightPetal" Style="{StaticResource SnapPetalStyle}">
+                        <Grid>
+                            <Border x:Name="RightHalo" Style="{StaticResource SnapHaloStyle}" />
+                            <StackPanel Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Border Style="{StaticResource SnapDiagramStyle}">
+                                    <Border x:Name="RightFill" Background="{StaticResource GlazeAccentBrush}" CornerRadius="3" Width="14" HorizontalAlignment="Right" />
+                                </Border>
+                                <TextBlock Text="Справа" Style="{StaticResource SnapLabelStyle}" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

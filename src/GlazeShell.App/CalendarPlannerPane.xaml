@@ -1,0 +1,163 @@
+<UserControl
+    x:Class="GlazeShell.App.CalendarPlannerPane"
+    xmlns:local="using:GlazeShell.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <Style x:Key="CalendarCommand" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource GlazeElevatedBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource GlazePanelTextPrimaryBrush}" />
+            <Setter Property="CornerRadius" Value="11" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="{StaticResource GlazeBorderBrush}" />
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="MinHeight" Value="32" />
+        </Style>
+    </UserControl.Resources>
+    <ScrollViewer x:Name="CalendarScroll" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Hidden">
+        <StackPanel x:Name="CalendarContent" Spacing="12">
+            <Grid ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="3">
+                    <TextBlock Text="КАЛЕНДАРЬ" FontSize="10" CharacterSpacing="180" FontWeight="SemiBold"
+                        Foreground="{StaticResource GlazePanelTextAccentBrush}" />
+                    <TextBlock x:Name="HeaderText" FontSize="23" FontWeight="SemiBold"
+                        Foreground="{StaticResource GlazePanelTextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="SelectedDateText" FontSize="12"
+                        Foreground="{StaticResource GlazePanelTextSecondaryBrush}" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                    <Button ToolTipService.ToolTip="Предыдущий период" AutomationProperties.Name="Предыдущий период"
+                        Style="{StaticResource CalendarCommand}" Click="OnPrevious" Content="‹" />
+                    <Button Style="{StaticResource CalendarCommand}" Click="OnToday" Content="Сегодня" />
+                    <Button ToolTipService.ToolTip="Следующий период" AutomationProperties.Name="Следующий период"
+                        Style="{StaticResource CalendarCommand}" Click="OnNext" Content="›" />
+                </StackPanel>
+            </Grid>
+            <Border x:Name="DateCard" Padding="10" VerticalAlignment="Top"
+                Background="{StaticResource GlazePanelCardBrush}" BorderBrush="{StaticResource GlazeBorderBrush}"
+                BorderThickness="1" CornerRadius="18">
+                <Grid x:Name="DayGrid" />
+            </Border>
+            <Button x:Name="PlannerToggle" Style="{StaticResource CalendarCommand}"
+                HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                AutomationProperties.Name="Развернуть планировщик" Click="OnTogglePlanner">
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Планировщик" VerticalAlignment="Center" FontWeight="SemiBold" />
+                    <TextBlock x:Name="ReminderBadge" Grid.Column="1" Visibility="Collapsed"
+                        Foreground="{StaticResource GlazePanelTextAccentBrush}" VerticalAlignment="Center"
+                        AutomationProperties.LiveSetting="Polite" />
+                    <FontIcon Grid.Column="2" Glyph="&#xE70D;" FontSize="12"
+                        VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                        <FontIcon.RenderTransform>
+                            <RotateTransform x:Name="PlannerChevron" />
+                        </FontIcon.RenderTransform>
+                    </FontIcon>
+                </Grid>
+            </Button>
+            <local:CalendarDisclosureViewport x:Name="PlannerViewport" Visibility="Collapsed">
+                <StackPanel x:Name="PlannerSection" Spacing="8" VerticalAlignment="Top">
+                    <ComboBox x:Name="ViewPicker" HorizontalAlignment="Stretch" AutomationProperties.Name="Режим календаря"
+                        SelectionChanged="OnViewChanged">
+                        <ComboBoxItem Content="Месяц" />
+                        <ComboBoxItem Content="Неделя" />
+                        <ComboBoxItem Content="Повестка" />
+                    </ComboBox>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="SearchBox" PlaceholderText="Поиск по календарю" AutomationProperties.Name="Поиск по календарю"
+                            TextChanged="OnSearchChanged" CornerRadius="11" />
+                        <Button Grid.Column="1" x:Name="AddButton" Style="{StaticResource CalendarCommand}"
+                            Foreground="{StaticResource GlazePanelTextAccentBrush}" Click="OnAdd" Content="+ Добавить" />
+                    </Grid>
+                    <Border x:Name="ReminderPanel" Visibility="Collapsed" Padding="10,6"
+                        Background="{StaticResource GlazeElevatedBrush}" BorderBrush="{StaticResource GlazeBorderBrush}"
+                        BorderThickness="1" CornerRadius="14">
+                        <Grid ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="ReminderText" VerticalAlignment="Center" TextWrapping="Wrap" MaxLines="2"
+                                Foreground="{StaticResource GlazePanelTextAccentBrush}" />
+                            <Button Grid.Column="1" Style="{StaticResource CalendarCommand}" Click="OnAcknowledge" Content="Понятно" />
+                        </Grid>
+                    </Border>
+                    <Border x:Name="DetailCard" Padding="12" VerticalAlignment="Top"
+                        Background="{StaticResource GlazePanelCardBrush}" BorderBrush="{StaticResource GlazeBorderBrush}"
+                        BorderThickness="1" CornerRadius="18">
+                        <Grid>
+                            <StackPanel x:Name="AgendaFace" Spacing="8">
+                                <TextBlock x:Name="AgendaTitle" FontSize="16" FontWeight="SemiBold"
+                                    Foreground="{StaticResource GlazePanelCardTextPrimaryBrush}" />
+                                <TextBlock x:Name="AgendaHint" FontSize="12" TextWrapping="Wrap"
+                                    Foreground="{StaticResource GlazePanelCardTextSecondaryBrush}" />
+                                <StackPanel x:Name="AgendaItems" Spacing="6" />
+                            </StackPanel>
+                            <StackPanel x:Name="EditorFace" Spacing="8" Visibility="Collapsed">
+                                <TextBlock x:Name="EditorTitle" Text="Новая запись" FontSize="16" FontWeight="SemiBold"
+                                    Foreground="{StaticResource GlazePanelCardTextPrimaryBrush}" />
+                                <Grid ColumnSpacing="6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="KindPicker" Header="Тип" HorizontalAlignment="Stretch" SelectionChanged="OnKindChanged" />
+                                    <ComboBox x:Name="CategoryPicker" Grid.Column="1" Header="Категория" HorizontalAlignment="Stretch" />
+                                </Grid>
+                                <TextBox x:Name="TitleInput" Header="Название" MaxLength="120" PlaceholderText="О чём нужно помнить?" />
+                                <Grid ColumnSpacing="6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="StartDateInput" Header="Начало" PlaceholderText="дд.мм.гггг" MaxLength="10" />
+                                    <TextBox x:Name="EndDateInput" Grid.Column="1" Header="Конец" PlaceholderText="В тот же день" MaxLength="10" />
+                                </Grid>
+                                <Grid x:Name="TimeFields" ColumnSpacing="6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="StartTimeInput" Header="С" PlaceholderText="чч:мм" MaxLength="5" />
+                                    <TextBox x:Name="EndTimeInput" Grid.Column="1" Header="До" PlaceholderText="чч:мм" MaxLength="5" />
+                                </Grid>
+                                <Grid x:Name="RepeatFields" ColumnSpacing="6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="RepeatPicker" Header="Повтор" HorizontalAlignment="Stretch" />
+                                    <TextBox x:Name="RepeatUntilInput" Grid.Column="1" Header="Повторять до" PlaceholderText="Без конца" MaxLength="10" />
+                                </Grid>
+                                <ComboBox x:Name="ReminderPicker" Header="Напоминание · без времени в 09:00" HorizontalAlignment="Stretch" />
+                                <TextBox x:Name="DetailsInput" Header="Заметка" PlaceholderText="Место, ссылки, подробности…" AcceptsReturn="True"
+                                    TextWrapping="Wrap" MinHeight="55" MaxHeight="104" MaxLength="3000" />
+                                <CheckBox x:Name="CompletedInput" Content="Задача выполнена" Visibility="Collapsed" />
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <Button x:Name="SaveButton" Style="{StaticResource CalendarCommand}" Click="OnSave" Content="Сохранить" />
+                                    <Button Style="{StaticResource CalendarCommand}" Click="OnCancelEdit" Content="Отмена" />
+                                    <Button x:Name="DeleteButton" Style="{StaticResource CalendarCommand}" Click="OnDelete" Content="Удалить"
+                                        Visibility="Collapsed" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                    <TextBlock x:Name="StatusText" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                        Foreground="{StaticResource GlazePanelTextAccentBrush}" FontSize="12" />
+                </StackPanel>
+            </local:CalendarDisclosureViewport>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

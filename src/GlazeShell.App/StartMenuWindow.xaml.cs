@@ -36,6 +36,7 @@ public sealed partial class StartMenuWindow : Window
 
     private const double SlideInMilliseconds = 200;
     private const double SlideOutMilliseconds = 145;
+    private const double ResetMilliseconds = 385;
     private const int ContentRiseDips = 10;
     private const int ContentFallDips = 6;
     private const double ContentStartScale = 0.965;
@@ -48,11 +49,16 @@ public sealed partial class StartMenuWindow : Window
     private readonly IDisposable _settingsChanged;
     private readonly List<StartMenuItemViewModel> _items = [];
     private readonly UiFrameLoop _animation;
+    private readonly UiFrameLoop _resetMotion;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _outsideWatch;
     private readonly Stopwatch _watch = new();
 
     private nint _hwnd;
     private RectInt32 _shownBounds;
+    private RectInt32 _resetFrom;
+    private RectInt32 _resetTarget;
+    private long _resetStarted;
+    private double _resetTargetScale;
     private bool _slidingIn;
     private bool _closing;
     private volatile bool _closed;
@@ -118,6 +124,7 @@ public sealed partial class StartMenuWindow : Window
         });
 
         _animation = new UiFrameLoop(DispatcherQueue, RenderAnimation);
+        _resetMotion = new UiFrameLoop(DispatcherQueue, RenderResetMotion);
         _outsideWatch = DispatcherQueue.CreateTimer();
         _outsideWatch.Interval = TimeSpan.FromMilliseconds(50);
         _outsideWatch.Tick += (_, _) => CheckOutsideClick();
@@ -151,6 +158,7 @@ public sealed partial class StartMenuWindow : Window
             MenuVisibilityChanged?.Invoke(this, false);
             _powerDialog?.Hide();
             _animation.Stop();
+            StopResetMotion();
             _outsideWatch.Stop();
             _settingsChanged.Dispose();
             _backdrop?.Dispose();
@@ -217,12 +225,13 @@ public sealed partial class StartMenuWindow : Window
 
         var scale = monitor.ScaleFactor;
         var reversing = AppWindow.IsVisible && _closing;
+        var previousBounds = _shownBounds;
         _shownBounds = ResolveBounds(monitor, placement);
         _slidingIn = true;
         _closing = false;
         _animation.Stop();
 
-        if (!reversing)
+        if (!reversing || _shownBounds != previousBounds)
         {
             AppWindow.MoveAndResize(_shownBounds);
         }
@@ -314,7 +323,8 @@ public sealed partial class StartMenuWindow : Window
 
     private void OnResetPositionClick(object sender, RoutedEventArgs args)
     {
-        if (_closing || _monitors.GetPrimaryMonitor() is not { } monitor)
+        if (_closed || _closing || _dragPointerId is not null || _resetMotion.IsRunning ||
+            _monitors.GetPrimaryMonitor() is not { IsConnected: true } monitor)
         {
             return;
         }
@@ -324,20 +334,73 @@ public sealed partial class StartMenuWindow : Window
         Root.Opacity = PanelContent.Opacity = 1;
         PanelContent.Translation = System.Numerics.Vector3.Zero;
         SetContentScale(1);
-        _shownBounds = ResolveBounds(monitor, null);
-        AppWindow.MoveAndResize(_shownBounds);
-        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
-        {
-            OverlayWindow.ApplyRoundedRegions(_hwnd, [new PixelRect(0, 0, _shownBounds.Width, _shownBounds.Height)],
-                (int)Math.Round(8 * monitor.ScaleFactor));
-        }
+        _resetFrom = _shownBounds;
+        _resetTarget = ResolveBounds(monitor, null);
+        _resetTargetScale = monitor.ScaleFactor;
 
         var settings = _settings.GetSettings();
         if (settings.StartMenuPosition is not null)
         {
             _settings.SetSettings(UserSettingsEditor.With(settings, clearStartMenuPosition: true));
         }
+
+        if (_themes.ReduceMotion)
+        {
+            ApplyResetBounds(_resetTarget);
+            return;
+        }
+
+        ResetPositionButton.BorderBrush = (Brush)Application.Current.Resources["GlazeAccentBrush"];
+        ResetPositionButton.BorderThickness = new Thickness(1);
+        _resetStarted = Stopwatch.GetTimestamp();
+        _resetMotion.Start();
     }
+
+    private void RenderResetMotion()
+    {
+        var progress = _themes.ReduceMotion ? 1 : UiFrameLoop.Progress(_resetStarted, ResetMilliseconds);
+        ResetArrowMotion.X = -4 * Math.Sin(Math.PI * progress);
+        var movement = EaseOutCubic(Math.Clamp((progress - 0.1) / 0.9, 0, 1));
+        var bounds = progress >= 1 ? _resetTarget : new RectInt32(
+            (int)Math.Round(Lerp(_resetFrom.X, _resetTarget.X, movement)),
+            (int)Math.Round(Lerp(_resetFrom.Y, _resetTarget.Y, movement)),
+            (int)Math.Round(Lerp(_resetFrom.Width, _resetTarget.Width, movement)),
+            (int)Math.Round(Lerp(_resetFrom.Height, _resetTarget.Height, movement)));
+        ApplyResetBounds(bounds);
+        if (progress >= 1) StopResetMotion();
+    }
+
+    private void ApplyResetBounds(RectInt32 bounds)
+    {
+        if (bounds == _shownBounds) return;
+
+        var resized = bounds.Width != _shownBounds.Width || bounds.Height != _shownBounds.Height;
+        _shownBounds = bounds;
+        if (resized)
+        {
+            AppWindow.MoveAndResize(bounds);
+            if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+            {
+                OverlayWindow.ApplyRoundedRegions(_hwnd, [new PixelRect(0, 0, bounds.Width, bounds.Height)],
+                    (int)Math.Round(8 * _resetTargetScale));
+            }
+        }
+        else
+        {
+            AppWindow.Move(new PointInt32(bounds.X, bounds.Y));
+        }
+    }
+
+    private void StopResetMotion()
+    {
+        if (!_resetMotion.IsRunning) return;
+
+        _resetMotion.Stop();
+        ResetArrowMotion.X = 0;
+        ResetPositionButton.ClearValue(Control.BorderBrushProperty);
+        ResetPositionButton.ClearValue(Control.BorderThicknessProperty);
+    }
+
 
     private void OnDragPressed(object sender, PointerRoutedEventArgs args)
     {
@@ -354,6 +417,7 @@ public sealed partial class StartMenuWindow : Window
         Root.Opacity = PanelContent.Opacity = 1;
         PanelContent.Translation = System.Numerics.Vector3.Zero;
         SetContentScale(1);
+        StopResetMotion();
         _dragMonitors = _monitors.GetMonitors();
         _dragPointerId = args.Pointer.PointerId;
         _dragStartCursor = new PointInt32(x, y);
@@ -524,6 +588,7 @@ public sealed partial class StartMenuWindow : Window
         }
 
         _openFlyout?.Hide();
+        StopResetMotion();
         if (_themes.ReduceMotion)
         {
             _animating = false;

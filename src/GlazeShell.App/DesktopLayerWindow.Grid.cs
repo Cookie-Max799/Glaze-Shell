@@ -42,9 +42,11 @@ public sealed partial class DesktopLayerWindow
         Root.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnGridPointerMoved), true);
         Root.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnGridPointerReleased), true);
         Root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(OnGridKeyDown), true);
+        Root.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(OnGridPointerCanceled), true);
         Root.PointerCaptureLost += (_, e) =>
         {
-            if (ReferenceEquals(e.OriginalSource, Root)) ResetGridInteraction();
+            if (ReferenceEquals(e.OriginalSource, Root) && _pointerStart is not null && e.Pointer.PointerId == _pointerId)
+                CancelGridInteraction();
         };
         IconsHost.SizeChanged += (_, _) => ConfigureGrid();
         ViewModel.Icons.CollectionChanged += OnDesktopItemsChanged;
@@ -128,7 +130,7 @@ public sealed partial class DesktopLayerWindow
     private void OnGridPointerPressed(object sender, PointerRoutedEventArgs e)
     {
         var pointer = e.GetCurrentPoint(Root);
-        if (_pointerStart is not null || _desktopDialog is not null || _contextFlyout is not null ||
+        if (_pointerStart is not null || _desktopDialog is not null || _contextFlyout?.IsOpen == true ||
             IconsHost.ItemsPanelRoot is not DesktopTilePanel panel || !pointer.Properties.IsLeftButtonPressed)
         {
             return;
@@ -140,17 +142,19 @@ public sealed partial class DesktopLayerWindow
             return;
         }
 
+        var start = e.GetCurrentPoint(panel).Position;
+        var selection = IconsHost.SelectedItems.OfType<DesktopIconViewModel>().ToArray();
         if (!Root.CapturePointer(e.Pointer)) return;
         e.Handled = true;
         var icon = (sender as FrameworkElement)?.DataContext as DesktopIconViewModel ?? hit;
         _pressedIcon = icon;
         _suppressDesktopTap = true;
-        _pointerStart = e.GetCurrentPoint(panel).Position;
+        _pointerStart = start;
         _pointerId = e.Pointer.PointerId;
         _dragKey = icon is null ? null : DesktopTilePanel.Key(icon);
         _toggleSelection = KeyIsDown(VirtualKey.Control);
         _addToMarquee = _toggleSelection || KeyIsDown(VirtualKey.Shift);
-        _dragSelection = IconsHost.SelectedItems.OfType<DesktopIconViewModel>().ToArray();
+        _dragSelection = selection;
         if (icon is not null && !_dragSelection.Contains(icon))
         {
             _dragSelection = [icon];
@@ -278,47 +282,55 @@ public sealed partial class DesktopLayerWindow
             return;
         }
         e.Handled = true;
-        if (IconsHost.ItemsPanelRoot is DesktopTilePanel panel)
-            _ = UpdateGridDrag(panel, e.GetCurrentPoint(panel).Position);
-        if (_dragging)
+        DesktopIconViewModel? launch = null;
+        try
         {
-            _lastClickedKey = null;
-            if (_dropPositions is { } placements)
+            if (IconsHost.ItemsPanelRoot is DesktopTilePanel panel)
+                _ = UpdateGridDrag(panel, e.GetCurrentPoint(panel).Position);
+            if (_dragging)
             {
-                var moving = _dragSelection.Select(DesktopTilePanel.Key).ToHashSet(StringComparer.Ordinal);
-                var changed = placements.Where(p => !_grid.Snap || _grid.AutoArrange || moving.Contains(p.Key))
-                    .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
-                ChangeGrid(_grid with
+                _lastClickedKey = null;
+                if (_dropPositions is { } placements)
                 {
-                    AutoArrange = false,
-                    Placements = _grid.Placements.Where(p => !changed.ContainsKey(p.Key))
-                        .Concat(changed.Select(p => new DesktopGridPlacement(p.Key, p.Value.X, p.Value.Y))).ToArray(),
-                });
+                    var moving = _dragSelection.Select(DesktopTilePanel.Key).ToHashSet(StringComparer.Ordinal);
+                    var changed = placements.Where(p => !_grid.Snap || _grid.AutoArrange || moving.Contains(p.Key))
+                        .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+                    ChangeGrid(_grid with
+                    {
+                        AutoArrange = false,
+                        Placements = _grid.Placements.Where(p => !changed.ContainsKey(p.Key))
+                            .Concat(changed.Select(p => new DesktopGridPlacement(p.Key, p.Value.X, p.Value.Y))).ToArray(),
+                    });
+                }
+                if (_pressedIcon is { } icon && IconsHost.ContainerFromItem(icon) is FrameworkElement tile)
+                    _ = tile.Focus(FocusState.Pointer);
             }
-            if (_pressedIcon is { } icon && IconsHost.ContainerFromItem(icon) is FrameworkElement tile)
-                _ = tile.Focus(FocusState.Pointer);
+            else
+            {
+                launch = ApplyGridClick(e.GetCurrentPoint(Root));
+            }
         }
-        else
+        finally
         {
-            ApplyGridClick(e.GetCurrentPoint(Root));
+            ResetGridInteraction();
+            Root.ReleasePointerCapture(e.Pointer);
         }
-        ResetGridInteraction();
-        Root.ReleasePointerCapture(e.Pointer);
         PlaceAtDesktopLevel();
+        if (launch is not null) _ = ActivateIconAsync(launch);
     }
 
-    private void ApplyGridClick(PointerPoint pointer)
+    private DesktopIconViewModel? ApplyGridClick(PointerPoint pointer)
     {
         if (_pressedIcon is not { } icon)
         {
             if (!_addToMarquee) IconsHost.SelectedItems.Clear();
             _lastClickedKey = null;
             _ = IconsHost.Focus(FocusState.Pointer);
-            return;
+            return null;
         }
 
         var end = ViewModel.Icons.IndexOf(icon);
-        if (end < 0) return;
+        if (end < 0) return null;
         var container = IconsHost.ContainerFromItem(icon) as FrameworkElement;
         var shiftRange = _addToMarquee && !_toggleSelection && _selectionAnchor is { } anchor
             ? ViewModel.Icons.IndexOf(anchor) : -1;
@@ -345,17 +357,30 @@ public sealed partial class DesktopLayerWindow
         var key = DesktopTilePanel.Key(icon);
         var time = unchecked((uint)Environment.TickCount);
         var point = pointer.Position;
-        if (!_addToMarquee && container is not null && key == _lastClickedKey &&
+        if (!_addToMarquee && key == _lastClickedKey &&
             unchecked(time - _lastClickTime) <= OverlayWindow.DoubleClickTime &&
             Math.Abs(point.X - _lastClickPoint.X) <= 5 && Math.Abs(point.Y - _lastClickPoint.Y) <= 5)
         {
             _lastClickedKey = null;
-            _ = ViewModel.ActivateAsync(icon);
-            return;
+            return icon;
         }
         _lastClickedKey = _addToMarquee ? null : key;
         _lastClickTime = time;
         _lastClickPoint = point;
+        return null;
+    }
+
+    private void OnGridPointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        if (_pointerStart is not null && e.Pointer.PointerId == _pointerId) CancelGridInteraction();
+    }
+
+    private void CancelGridInteraction()
+    {
+        if (_pointerStart is null) return;
+        ResetGridInteraction();
+        _suppressDesktopTap = false;
+        Root.ReleasePointerCaptures();
     }
 
     private void ResetGridInteraction()

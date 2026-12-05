@@ -36,6 +36,34 @@ public sealed class WindowsUiRestorerTests
     }
 
     [TestMethod]
+    public void OverlayStaysOutOfSwitchersWhileItsSearchCanTakeFocus()
+    {
+        var window = User32.CreateWindowExW((uint)User32.WsExAppWindow, "Static", "Test top bar", 0,
+            0, 0, 100, 100, 0, 0, 0, 0);
+        Assert.AreNotEqual(nint.Zero, window);
+        try
+        {
+            OverlayWindow.MakeTopMostToolWindow(window);
+            var style = User32.GetWindowLongPtr(window, User32.GwlExStyle);
+            Assert.AreEqual(User32.WsExToolWindow, style & (User32.WsExAppWindow | User32.WsExToolWindow));
+
+            // A presenter can overwrite the native styles when it changes the window.
+            _ = User32.SetWindowLongPtr(window, User32.GwlExStyle, (nint)(User32.WsExAppWindow | User32.WsExNoActivate));
+            Assert.IsFalse(SwitchableApplicationProvider.TryGetGroupId(window, out _));
+
+            OverlayWindow.SetNonActivating(window, false);
+            style = User32.GetWindowLongPtr(window, User32.GwlExStyle);
+            Assert.AreEqual(User32.WsExToolWindow,
+                style & (User32.WsExAppWindow | User32.WsExToolWindow | User32.WsExNoActivate));
+            Assert.IsFalse(SwitchableApplicationProvider.TryGetGroupId(window, out _));
+        }
+        finally
+        {
+            _ = User32.DestroyWindow(window);
+        }
+    }
+
+    [TestMethod]
     public void WindowBehindTheMonitorEdgeIsOutside()
     {
         var monitor = new Rect { Left = 0, Top = 0, Right = 1920, Bottom = 1080 };

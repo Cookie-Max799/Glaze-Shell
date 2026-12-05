@@ -50,8 +50,11 @@ public sealed class AppSwitcherController : IDisposable
     private bool _disposed;
 
     public event Action<bool>? OverviewVisibilityChanged;
+    private bool _overviewChromeVisible;
     internal event Action? PanelSwitchStarted;
     internal event Action<bool>? PanelSwitchEnded;
+    internal event Action<bool>? PanelActivationFinished;
+    private bool _panelActivationPending;
     internal event Action<Guid, string>? DesktopChanged;
 
     internal Func<nint, PixelRect?, WindowTransitionKind, Task>? PlayWindowTransition { get; set; }
@@ -225,7 +228,7 @@ public sealed class AppSwitcherController : IDisposable
 
     private void OnResizeRequested(int direction) => RunOnUi(() =>
     {
-        if (_panelRevealed && _session is { } session)
+        if (_panelRevealed && _committingSession is null && _session is { } session)
         {
             _window?.ResizeSelection(session.SelectedIndex, direction);
         }
@@ -253,7 +256,6 @@ public sealed class AppSwitcherController : IDisposable
             return;
         }
 
-        _activationVersion++;
         _ = OverlayWindow.TryGetForegroundWindow(out var foreground, out _);
         _sourceForeground = foreground;
         _recent.Touch((long)foreground);
@@ -277,6 +279,8 @@ public sealed class AppSwitcherController : IDisposable
             return;
         }
 
+        _activationVersion++;
+        _panelActivationPending = false;
         _session = new WindowSwitchSession(windows, (long)foreground, backwards);
         PanelSwitchStarted?.Invoke();
 
@@ -311,7 +315,7 @@ public sealed class AppSwitcherController : IDisposable
                 HasCompactDesktopStrip?.Invoke(monitor) == true);
             if (_panelRevealed)
             {
-                OverviewVisibilityChanged?.Invoke(true);
+                SetOverviewChromeVisible(true);
             }
         }
         catch
@@ -345,10 +349,12 @@ public sealed class AppSwitcherController : IDisposable
         var foreground = _sourceForeground;
         var version = _activationVersion;
         _showTimer.Stop();
-        if (selected is not null && _panelRevealed && !_themes.ReduceMotion &&
-            PlayWindowTransition is { } play && _window?.GetSelectionBounds(session.SelectedIndex) is { } origin)
+        var origin = selected is not null && _panelRevealed && !_themes.ReduceMotion
+            ? _window?.GetSelectionBounds(session.SelectedIndex) : null;
+        if (selected is not null) BeginPanelDismissal();
+        if (selected is not null && origin is { } bounds && PlayWindowTransition is { } play)
         {
-            var transition = play((nint)selected.Handle, origin, WindowTransitionKind.OpenFromOverview);
+            var transition = play((nint)selected.Handle, bounds, WindowTransitionKind.OpenFromOverview);
             if (!transition.IsCompleted) _window?.BeginCommitTransition();
             await transition;
             if (_session != session || version != _activationVersion) return;
@@ -369,6 +375,7 @@ public sealed class AppSwitcherController : IDisposable
             (canActivate && ApplicationActivationService.Activate(selected, restore, retry: true)))
         {
             _recent.Touch(selected.Handle);
+            FinishPanelActivation(succeeded: true);
         }
         else
         {
@@ -389,12 +396,14 @@ public sealed class AppSwitcherController : IDisposable
             if (ApplicationActivationService.IsForeground(selected))
             {
                 _recent.Touch(selected.Handle);
+                FinishPanelActivation(succeeded: true);
                 return;
             }
 
             _ = OverlayWindow.TryGetForegroundWindow(out var active, out var processId);
             if (active != 0 && active != foreground && processId != selected.ProcessId && !ShellForeground.IsDesktopOrShellUi(active, processId))
             {
+                FinishPanelActivation(succeeded: false);
                 return;
             }
 
@@ -403,6 +412,10 @@ public sealed class AppSwitcherController : IDisposable
                 if (attempt < 8)
                 {
                     _ = RetryActivationAsync(selected, restore, foreground, version, attempt + 1, keyboard);
+                }
+                else
+                {
+                    FinishPanelActivation(succeeded: false);
                 }
 
                 return;
@@ -416,6 +429,7 @@ public sealed class AppSwitcherController : IDisposable
             if (ApplicationActivationService.Activate(selected, restore, retry: attempt > 0 || !keyboard))
             {
                 _recent.Touch(selected.Handle);
+                FinishPanelActivation(succeeded: true);
             }
             else if (attempt < 5)
             {
@@ -423,9 +437,36 @@ public sealed class AppSwitcherController : IDisposable
             }
             else
             {
+                FinishPanelActivation(succeeded: false);
                 _logger.Write(GlazeLogLevel.Warning, "AltTab", "Windows did not activate the selected window.");
             }
         }));
+    }
+
+    private void BeginPanelDismissal()
+    {
+        if (_panelActivationPending) return;
+
+        _panelActivationPending = true;
+        _window?.PrepareCommitHandoff();
+        PanelSwitchEnded?.Invoke(true);
+        SetOverviewChromeVisible(false);
+    }
+
+    private void SetOverviewChromeVisible(bool visible)
+    {
+        if (_overviewChromeVisible == visible) return;
+
+        _overviewChromeVisible = visible;
+        OverviewVisibilityChanged?.Invoke(visible);
+    }
+
+    private void FinishPanelActivation(bool succeeded)
+    {
+        if (!_panelActivationPending) return;
+
+        _panelActivationPending = false;
+        PanelActivationFinished?.Invoke(succeeded);
     }
 
     private void Cancel() => EndSession(null);
@@ -448,7 +489,18 @@ public sealed class AppSwitcherController : IDisposable
 
         if (hadSession)
         {
-            PanelSwitchEnded?.Invoke(selected is not null);
+            if (selected is not null)
+                BeginPanelDismissal();
+            else
+            {
+                _panelActivationPending = false;
+                PanelSwitchEnded?.Invoke(false);
+            }
+        }
+        else if (selected is null && _panelActivationPending)
+        {
+            _activationVersion++;
+            FinishPanelActivation(succeeded: false);
         }
 
         if (_panelRevealed)
@@ -460,7 +512,7 @@ public sealed class AppSwitcherController : IDisposable
             }
             finally
             {
-                OverviewVisibilityChanged?.Invoke(false);
+                SetOverviewChromeVisible(false);
             }
         }
 
@@ -674,7 +726,11 @@ public sealed class AppSwitcherController : IDisposable
 
         window.ItemActivated += OnWindowItemActivated;
         window.PreviewInteractionCompleted += FinishDeferredKeyboardCommit;
-        window.KeepPanelsAbove = KeepPanelsAbove;
+        window.KeepPanelsAbove = hwnd =>
+        {
+            if (_overviewChromeVisible && _committingSession is null && !_panelActivationPending)
+                KeepPanelsAbove?.Invoke(hwnd);
+        };
         window.EditDesktopRequested += OnEditDesktopRequested;
         window.DesktopSwitchRequested += SwitchOverviewDesktop;
         window.DesktopListChanged += () => DesktopListChanged?.Invoke();

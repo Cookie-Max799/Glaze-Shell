@@ -6,6 +6,7 @@ internal static class Dwmapi
 {
     internal const uint DwmwaExtendedFrameBounds = 9;
     internal const uint DwmwaCloaked = 14;
+    internal const uint DwmwaUseHostBackdropBrush = 17;
     internal const uint DwmwaWindowCornerPreference = 33;
     internal const uint DwmwaBorderColor = 34;
 

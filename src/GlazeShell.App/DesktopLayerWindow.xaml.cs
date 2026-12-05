@@ -364,6 +364,30 @@ public sealed partial class DesktopLayerWindow : Window
         });
     }
 
+    private async Task ActivateIconAsync(DesktopIconViewModel icon)
+    {
+        if (_closed) return;
+        try
+        {
+            if (!_themes.ReduceMotion && IconsHost.ContainerFromItem(icon) is FrameworkElement tile)
+            {
+                var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(tile);
+                visual.CenterPoint = new System.Numerics.Vector3((float)(tile.ActualWidth / 2), (float)(tile.ActualHeight / 2), 0);
+                var scale = visual.Compositor.CreateVector3KeyFrameAnimation();
+                scale.InsertKeyFrame(0, new System.Numerics.Vector3(0.9f, 0.9f, 1));
+                scale.InsertKeyFrame(1, System.Numerics.Vector3.One);
+                scale.Duration = TimeSpan.FromMilliseconds(165);
+                visual.StartAnimation(nameof(visual.Scale), scale);
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            _logger.Write(GlazeLogLevel.Warning, "DesktopLayer", "The launch feedback could not be animated.", exception);
+        }
+
+        await ViewModel.ActivateAsync(icon);
+    }
+
     private void OnIconsKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (HandleGridShortcut(e)) return;
@@ -371,7 +395,7 @@ public sealed partial class DesktopLayerWindow : Window
             IconsHost.SelectedItem is DesktopIconViewModel icon)
         {
             e.Handled = true;
-            _ = ViewModel.ActivateAsync(icon);
+            _ = ActivateIconAsync(icon);
         }
     }
 
@@ -456,6 +480,7 @@ public sealed partial class DesktopLayerWindow : Window
     private void ShowDesktopMenu(FlyoutBase menu, FrameworkElement anchor, RightTappedRoutedEventArgs e, FlyoutShowOptions? options = null)
     {
         e.Handled = true;
+        CancelGridInteraction();
         _contextFlyout?.Hide();
         OverlayWindow.SetNonActivating(_hwnd, false);
         _ = OverlayWindow.ActivateForInput(_hwnd);
@@ -475,7 +500,16 @@ public sealed partial class DesktopLayerWindow : Window
                 PlaceAtDesktopLevel();
             }
         };
-        menu.ShowAt(anchor, options ?? new FlyoutShowOptions { Position = e.GetPosition(anchor) });
+        try
+        {
+            menu.ShowAt(anchor, options ?? new FlyoutShowOptions { Position = e.GetPosition(anchor) });
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            if (ReferenceEquals(_contextFlyout, menu)) _contextFlyout = null;
+            PlaceAtDesktopLevel();
+            _logger.Write(GlazeLogLevel.Warning, "DesktopLayer", "The context menu could not be opened.", exception);
+        }
     }
 
     /// <summary>
@@ -488,6 +522,7 @@ public sealed partial class DesktopLayerWindow : Window
             return;
         }
 
+        CancelGridInteraction();
         _contextFlyout?.Hide();
     }
 }

@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using GlazeShell.Core.Discovery;
@@ -16,6 +17,7 @@ using CoreApplication = GlazeShell.Core.Models.Application;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Foundation;
+using Windows.Storage;
 using Windows.UI;
 
 namespace GlazeShell.App.Presentation;
@@ -119,7 +121,7 @@ public sealed class DockItemViewModel : INotifyPropertyChanged
         Kind == DockItemKind.Separator ? Visibility.Visible : Visibility.Collapsed;
 
     public string Initial =>
-        string.IsNullOrEmpty(Name) ? "?" : char.ToUpperInvariant(Name[0]).ToString();
+        string.IsNullOrWhiteSpace(Name) ? "?" : StringInfo.GetNextTextElement(Name.TrimStart()).ToUpperInvariant();
 
     /// <summary>Запасной фон плитки: устойчивый пастельный градиент по ключу элемента.</summary>
     public Brush FallbackBrush { get; }
@@ -195,7 +197,9 @@ public sealed class DockItemViewModel : INotifyPropertyChanged
 
     private static LinearGradientBrush CreateFallbackBrush(string seed)
     {
-        var hash = seed.GetHashCode() & 0x7FFFFFFF;
+        // Stable across runs; darker pastel stops maintain contrast with the white letter.
+        var hash = 2166136261u;
+        foreach (var character in seed) hash = unchecked((hash ^ character) * 16777619);
         var hue = (double)(hash % 360);
 
         var brush = new LinearGradientBrush
@@ -204,8 +208,8 @@ public sealed class DockItemViewModel : INotifyPropertyChanged
             EndPoint = new Point(1, 1),
         };
 
-        brush.GradientStops.Add(new GradientStop { Color = FromHsl(hue, 0.58, 0.66), Offset = 0 });
-        brush.GradientStops.Add(new GradientStop { Color = FromHsl((hue + 28) % 360, 0.58, 0.54), Offset = 1 });
+        brush.GradientStops.Add(new GradientStop { Color = FromHsl(hue, 0.50, 0.31), Offset = 0 });
+        brush.GradientStops.Add(new GradientStop { Color = FromHsl((hue + 28) % 360, 0.56, 0.23), Offset = 1 });
 
         return brush;
     }
@@ -274,8 +278,7 @@ public sealed class DockViewModel : IDisposable
     private readonly HashSet<string> _pinnedSet = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _runningIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DockItemViewModel> _itemsByKey = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, ImageSource> _iconCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _iconRequested = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, IconLoad> _iconLoads = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _primaryWindowByAppId = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _windowCountByAppId = new(StringComparer.OrdinalIgnoreCase);
 
@@ -314,8 +317,6 @@ public sealed class DockViewModel : IDisposable
         }
 
         _iconScale = scale;
-        _iconCache.Clear();
-        _iconRequested.Clear();
 
         if (_initialized)
         {
@@ -380,6 +381,7 @@ public sealed class DockViewModel : IDisposable
             // Главное окно запускает сканирование первым, поэтому dock сначала ждёт готового
             // снимка: повторное сканирование здесь означало бы второй полный обход источников.
             var discovered = await DiscoverQuietlyAsync();
+            if (!_initialized) return;
 
             foreach (var application in discovered)
             {
@@ -402,7 +404,7 @@ public sealed class DockViewModel : IDisposable
     /// Обрабатывает нажатие плитки: «Пуск» открывает меню приложений, запущенное
     /// приложение переключает на своё окно, а незапущенное — запускается.
     /// </summary>
-    internal async Task ActivateItemAsync(DockItemViewModel item)
+    internal async Task ActivateItemAsync(DockItemViewModel item, Action? prepareFocusRetry = null)
     {
         ArgumentNullException.ThrowIfNull(item);
 
@@ -452,7 +454,8 @@ public sealed class DockViewModel : IDisposable
                     return;
                 }
 
-                await Task.Delay(35);
+                if (attempt == 0) prepareFocusRetry?.Invoke();
+                if (attempt < 2) await Task.Delay(35);
             }
 
             if (_windows.GetWindow(windowId) is not null)
@@ -514,9 +517,11 @@ public sealed class DockViewModel : IDisposable
     {
         ArgumentNullException.ThrowIfNull(item);
 
-        if (item.ExecutablePath is not { Length: > 0 } path)
+        if (item.ApplicationId is not { } applicationId) return [];
+        if (!TryResolvePinned(applicationId, out var application))
         {
-            return [];
+            if (item.ExecutablePath is not { Length: > 0 } path) return [];
+            application = new CoreApplication(applicationId, item.Name, executablePath: path);
         }
 
         try
@@ -532,7 +537,10 @@ public sealed class DockViewModel : IDisposable
                     continue;
                 }
 
-                if (string.Equals(window.ExecutablePath, path, StringComparison.OrdinalIgnoreCase))
+                var matches = string.IsNullOrWhiteSpace(window.ExecutablePath)
+                    ? ApplicationProcessMatcher.Matches(application, null, window.ProcessName)
+                    : ApplicationProcessMatcher.MatchesExecutable(application, window.ExecutablePath);
+                if (matches)
                 {
                     result.Add(window);
                 }
@@ -614,6 +622,7 @@ public sealed class DockViewModel : IDisposable
     public void Dispose()
     {
         _initialized = false;
+        _iconLoads.Clear();
         _settingsChanged.Dispose();
         _runningRefresh.Dispose();
         _windowOpened.Dispose();
@@ -712,7 +721,11 @@ public sealed class DockViewModel : IDisposable
             }
         }
 
-        LoadIcons(desired);
+        foreach (var key in _iconLoads.Keys.Where(key => !desiredKeys.Contains(key)).ToArray())
+        {
+            _iconLoads.Remove(key);
+        }
+        LoadIcons(desired, running);
     }
 
     /// <summary>
@@ -776,7 +789,10 @@ public sealed class DockViewModel : IDisposable
                 }
 
                 count++;
-                primary ??= window;
+                if (primary is null || WindowPriority(window, application.Name) > WindowPriority(primary, application.Name))
+                {
+                    primary = window;
+                }
                 matchedWindowIds.Add(window.Id);
             }
 
@@ -848,6 +864,13 @@ public sealed class DockViewModel : IDisposable
             _primaryWindowByAppId[application.Id] = entry.Primary.Id;
             _windowCountByAppId[application.Id] = entry.Count;
         }
+    }
+
+    private static int WindowPriority(WindowInfo window, string applicationName)
+    {
+        if (window.IsForeground) return 3;
+        if (window.Title.Equals(applicationName, StringComparison.OrdinalIgnoreCase)) return 2;
+        return window.OwnerId is null ? 1 : 0;
     }
 
     private sealed record UnknownApplication(WindowInfo Primary, int Count);
@@ -1044,10 +1067,6 @@ public sealed class DockViewModel : IDisposable
         item.SetLayoutScale(_layoutScale);
         _itemsByKey[item.Key] = item;
 
-        if (item.ApplicationId is { } id && _iconCache.TryGetValue(id, out var icon))
-        {
-            item.Icon = icon;
-        }
 
         return item;
     }
@@ -1062,74 +1081,143 @@ public sealed class DockViewModel : IDisposable
         return string.IsNullOrEmpty(application.IconPath) ? null : application.IconPath;
     }
 
-    /// <summary>
-    /// Загружает значки в фоне: извлечение значка системы — небыстрая операция, вынесенная
-    /// с потока интерфейса. Готовый значок кэшируется по пути и применяется сразу, а
-    /// готовое изображение создаётся на потоке интерфейса.
-    /// </summary>
-    private void LoadIcons(List<DockItemViewModel> desired)
+    private readonly record struct IconRequest(Uri? SystemIcon, DockIconIdentity Identity, int Size);
+
+    private sealed class IconLoad(IconRequest request, string? windowId, int attempt)
     {
+        internal readonly IconRequest Request = request;
+        internal readonly string? WindowId = windowId;
+        internal readonly int Attempt = attempt;
+        internal bool Finished;
+        internal bool HasIcon;
+        internal long RetryAt;
+    }
+
+    private void LoadIcons(List<DockItemViewModel> desired, List<CoreApplication> running)
+    {
+        var runningById = running.ToDictionary(app => app.Id, StringComparer.OrdinalIgnoreCase);
         foreach (var item in desired)
         {
-            if (item.ApplicationId is not { } id)
+            if (item.IsSeparator) continue;
+            CoreApplication? app = null;
+            CoreApplication? liveApp = null;
+            string? windowId = null;
+            if (item.ApplicationId is { } id)
             {
-                continue;
+                if (TryResolvePinned(id, out var known)) app = known;
+                runningById.TryGetValue(id, out liveApp);
+                _primaryWindowByAppId.TryGetValue(id, out windowId);
             }
 
-            if (_iconCache.ContainsKey(id) || !_iconRequested.Add(id))
+            var systemIcon = item.Kind switch
             {
-                continue;
-            }
-
-            TryResolvePinned(id, out var app);
-            var path = item.ExecutablePath;
-            var requestedSize = IconSize;
-
-            _ = Task.Run(() =>
+                DockItemKind.Start => SystemIcons.TryGetUri("start"),
+                DockItemKind.Folder => SystemIcons.TryGetUri("downloads"),
+                DockItemKind.Trash => SystemIcons.TryGetUri("recycle-bin"),
+                _ => SystemIcons.TryGetUri(app?.ApplicationUserModelId ?? liveApp?.ApplicationUserModelId)
+                    ?? SystemIcons.TryGetUri(app?.ExecutablePath ?? liveApp?.ExecutablePath),
+            };
+            // An existing real icon is reusable across focus changes. A different
+            // source/size, or a newly available HWND after failure, merits another read.
+            var identity = new DockIconIdentity(app?.ApplicationUserModelId ?? liveApp?.ApplicationUserModelId,
+                app?.PackageFamilyName ?? liveApp?.PackageFamilyName,
+                app?.IconPath ?? liveApp?.IconPath, app?.IconIndex ?? liveApp?.IconIndex ?? 0,
+                app?.ExecutablePath ?? item.ExecutablePath, liveApp?.ExecutablePath);
+            var request = new IconRequest(systemIcon, identity, IconSize);
+            var attempt = 1;
+            if (_iconLoads.TryGetValue(item.Key, out var existing) && existing.Request == request)
             {
-                var pixels = ShellIconProvider.TryGetApplicationIcon(app?.ApplicationUserModelId, requestedSize)
-                    ?? ShellIconProvider.TryReadResourceIcon(app?.IconPath, app?.IconIndex ?? 0)
-                    ?? ShellIconProvider.TryGetIcon(app?.IconPath, requestedSize)
-                    ?? (path is not null && Path.GetExtension(path).Equals(".url", StringComparison.OrdinalIgnoreCase)
-                        ? ShellIconProvider.TryReadInternetShortcutIcon(path, requestedSize) : null)
-                    ?? ShellIconProvider.TryGetIcon(path, requestedSize)
-                    ?? ShellIconProvider.TryReadResourceIcon(path, 0);
-
-                _ = _dispatcher.TryEnqueue(() =>
+                if (existing.HasIcon) continue;
+                if (existing.WindowId == windowId)
                 {
-                    if (!_initialized || requestedSize != IconSize)
-                    {
-                        return;
-                    }
-
-                    var source = pixels is null ? null : CreateImageSource(pixels);
-
-                    if (source is not null)
-                    {
-                        ApplyIcon(id, source);
-                    }
-                });
-            });
-        }
-    }
-
-    private void ApplyIcon(string id, ImageSource source)
-    {
-        _iconCache[id] = source;
-
-        foreach (var item in Items)
-        {
-            if (string.Equals(item.ApplicationId, id, StringComparison.OrdinalIgnoreCase))
-            {
-                item.Icon = source;
+                    if (!existing.Finished || existing.Attempt >= 3 || Environment.TickCount64 < existing.RetryAt)
+                        continue;
+                    attempt = existing.Attempt + 1;
+                }
             }
+
+            var load = new IconLoad(request, windowId, attempt);
+            _iconLoads[item.Key] = load;
+            _ = LoadIconAsync(item, load);
         }
     }
 
-    /// <summary>
-    /// Создаёт источник изображения из пикселей значка. Общий помощник с Explorer (E1):
-    /// <c>WriteableBitmap</c> обязан создаваться на потоке интерфейса, поэтому создание
-    /// вынесено в <see cref="IconBitmap"/>.
-    /// </summary>
-    private static WriteableBitmap? CreateImageSource(IconPixels pixels) => IconBitmap.Create(pixels);
+    private async Task LoadIconAsync(DockItemViewModel item, IconLoad load)
+    {
+        if (load.Request.SystemIcon is { } location &&
+            await TryLoadSystemIconAsync(location).ConfigureAwait(false) is { } branded)
+        {
+            _ = _dispatcher.TryEnqueue(() => ApplyIcon(item, load, branded));
+            return;
+        }
+
+        IconPixels? pixels = null;
+        try
+        {
+            pixels = await Task.Run(() =>
+                DockIconResolver.TryResolveAsync(load.Request.Identity, load.WindowId, load.Request.Size)).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            Trace.WriteLine($"GlazeShell.Dock: icon lookup failed. {exception}");
+        }
+
+        _ = _dispatcher.TryEnqueue(() =>
+        {
+            if (IsCurrent(item.Key, load))
+                ApplyIcon(item, load, pixels is null ? null : IconBitmap.Create(pixels));
+        });
+    }
+
+    private static async Task<SvgImageSource?> TryLoadSystemIconAsync(Uri uri)
+    {
+        try
+        {
+            // Validate the vector before replacing the monogram with a source that
+            // might fail to decode. These are packaged assets, never external URLs.
+            var asset = Uri.UnescapeDataString(uri.AbsolutePath).TrimStart('/');
+            var path = Path.Combine(AppContext.BaseDirectory, asset.Replace('/', Path.DirectorySeparatorChar));
+            var image = new SvgImageSource();
+            var file = await StorageFile.GetFileFromPathAsync(path);
+            using var stream = await file.OpenReadAsync();
+            return await image.SetSourceAsync(stream) == SvgImageSourceLoadStatus.Success ? image : null;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            Trace.WriteLine($"GlazeShell.Dock: branded icon could not be opened. {exception}");
+            return null;
+        }
+    }
+
+    private bool IsCurrent(string key, IconLoad load) =>
+        _initialized && _iconLoads.TryGetValue(key, out var current) && ReferenceEquals(current, load);
+
+    private void ApplyIcon(DockItemViewModel item, IconLoad load, ImageSource? source)
+    {
+        if (!IsCurrent(item.Key, load)) return;
+
+        load.Finished = true;
+        load.HasIcon = source is not null;
+        if (source is not null)
+        {
+            item.Icon = source;
+            return;
+        }
+
+        if (load.Attempt < 3)
+        {
+            var delay = TimeSpan.FromSeconds(2 * load.Attempt);
+            load.RetryAt = Environment.TickCount64 + (long)delay.TotalMilliseconds;
+            _ = RetryIconAsync(item.Key, load, delay);
+        }
+    }
+
+    private async Task RetryIconAsync(string key, IconLoad load, TimeSpan delay)
+    {
+        await Task.Delay(delay).ConfigureAwait(false);
+        _ = _dispatcher.TryEnqueue(() =>
+        {
+            if (IsCurrent(key, load)) Rebuild();
+        });
+    }
 }

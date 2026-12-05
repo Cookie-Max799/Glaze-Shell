@@ -6,6 +6,7 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:presentation="using:GlazeShell.App.Presentation"
+    xmlns:local="using:GlazeShell.App"
     mc:Ignorable="d">
 
     <!--
@@ -19,12 +20,8 @@
             <SolidColorBrush x:Key="GlazeTopBarPillBrush" Color="#F5F2FC" />
             <SolidColorBrush x:Key="GlazeBarTextPrimaryBrush" Color="#201C28" />
             <SolidColorBrush x:Key="GlazeBarTextSecondaryBrush" Color="#46434E" />
-            <Style x:Key="MoveLayoutTileStyle" TargetType="Border">
-                <Setter Property="Background" Value="{StaticResource GlazeTopBarPillBrush}" />
-                <Setter Property="CornerRadius" Value="12" />
-                <Setter Property="BorderThickness" Value="2" />
-                <Setter Property="Padding" Value="6,8" />
-            </Style>
+            <SolidColorBrush x:Key="GlazeBarCardBorderBrush" Color="#406C4DFF" />
+            <SolidColorBrush x:Key="GlazeBarCardAccentBrush" Color="#5B3BE8" />
             <Style x:Key="TopBarActionStyle" TargetType="Button">
                 <Setter Property="Template">
                     <Setter.Value>
@@ -218,20 +215,6 @@
                         Foreground="{StaticResource GlazeBarTextPrimaryBrush}"
                         Text="{x:Bind ViewModel.AppName, Mode=OneWay}"
                         TextTrimming="CharacterEllipsis" />
-                    <FontIcon
-                        VerticalAlignment="Center"
-                        FontSize="8"
-                        Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
-                        Glyph="&#xE70D;"
-                        Visibility="{x:Bind ViewModel.HasLocation, Mode=OneWay}" />
-                    <TextBlock
-                        MaxWidth="240"
-                        VerticalAlignment="Center"
-                        FontSize="11"
-                        Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
-                        Text="{x:Bind ViewModel.AppLocation, Mode=OneWay}"
-                        TextTrimming="CharacterEllipsis"
-                        Visibility="{x:Bind ViewModel.HasLocation, Mode=OneWay}" />
                 </StackPanel>
             </Border>
             </StackPanel>
@@ -587,14 +570,13 @@
                 </Border>
             </StackPanel>
 
+            <Border x:Name="OverviewDesktops" Grid.Row="0" Grid.ColumnSpan="3" Height="20" Padding="12,0"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="10"
+                    IsHitTestVisible="False" Background="{StaticResource GlazeTopBarPillBrush}" Visibility="Collapsed">
+                <TextBlock Text="Рабочие столы" VerticalAlignment="Center" FontSize="11" FontWeight="SemiBold"
+                           Foreground="{StaticResource GlazeBarTextPrimaryBrush}" />
+            </Border>
         </Grid>
-
-        <Border x:Name="OverviewDesktops" Margin="0,1,0,0" Height="24" Padding="12,0"
-                HorizontalAlignment="Center" VerticalAlignment="Top" CornerRadius="10"
-                IsHitTestVisible="False" Background="{StaticResource GlazeTopBarPillBrush}" Visibility="Collapsed">
-            <TextBlock Text="Рабочие столы" VerticalAlignment="Center" FontSize="11"
-                       Foreground="{StaticResource GlazeBarTextPrimaryBrush}" />
-        </Border>
 
         <Border x:Name="OverviewDesktopPanel" HorizontalAlignment="Center" VerticalAlignment="Top"
                 Margin="0,26,0,0" Padding="8,11,8,8" CornerRadius="8,8,18,18" BorderThickness="0"
@@ -610,43 +592,8 @@
             </StackPanel>
         </Border>
 
-        <Border x:Name="MoveLayoutPanel" Width="330" Padding="8" CornerRadius="18"
-                HorizontalAlignment="Center" VerticalAlignment="Top" Visibility="Collapsed"
-                BorderThickness="1" BorderBrush="{StaticResource GlazeBorderBrush}"
-                Background="{StaticResource GlazeTopBarGlassBrush}">
-            <Grid ColumnSpacing="6">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition /><ColumnDefinition /><ColumnDefinition />
-                </Grid.ColumnDefinitions>
-                <Border x:Name="MoveLayoutLeft" Style="{StaticResource MoveLayoutTileStyle}">
-                    <StackPanel Spacing="4" HorizontalAlignment="Center">
-                        <Border Width="38" Height="22" CornerRadius="4" BorderThickness="1" Padding="2"
-                                BorderBrush="{StaticResource GlazeBarTextSecondaryBrush}">
-                            <Border Width="15" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource GlazeAccentBrush}" />
-                        </Border>
-                        <TextBlock Text="Слева" HorizontalAlignment="Center" Foreground="{StaticResource GlazeBarTextPrimaryBrush}" />
-                    </StackPanel>
-                </Border>
-                <Border x:Name="MoveLayoutFull" Grid.Column="1" Style="{StaticResource MoveLayoutTileStyle}">
-                    <StackPanel Spacing="4" HorizontalAlignment="Center">
-                        <Border Width="38" Height="22" CornerRadius="4" BorderThickness="1" Padding="2"
-                                BorderBrush="{StaticResource GlazeBarTextSecondaryBrush}">
-                            <Border CornerRadius="2" Background="{StaticResource GlazeAccentBrush}" />
-                        </Border>
-                        <TextBlock Text="Целиком" HorizontalAlignment="Center" Foreground="{StaticResource GlazeBarTextPrimaryBrush}" />
-                    </StackPanel>
-                </Border>
-                <Border x:Name="MoveLayoutRight" Grid.Column="2" Style="{StaticResource MoveLayoutTileStyle}">
-                    <StackPanel Spacing="4" HorizontalAlignment="Center">
-                        <Border Width="38" Height="22" CornerRadius="4" BorderThickness="1" Padding="2"
-                                BorderBrush="{StaticResource GlazeBarTextSecondaryBrush}">
-                            <Border Width="15" HorizontalAlignment="Right" CornerRadius="2" Background="{StaticResource GlazeAccentBrush}" />
-                        </Border>
-                        <TextBlock Text="Справа" HorizontalAlignment="Center" Foreground="{StaticResource GlazeBarTextPrimaryBrush}" />
-                    </StackPanel>
-                </Border>
-            </Grid>
-        </Border>
+        <local:SnapLayoutPicker x:Name="MoveLayoutPanel" Width="330"
+                    HorizontalAlignment="Center" VerticalAlignment="Top" Visibility="Collapsed" />
 
             <Border
                 x:Name="ResultsPanel"
@@ -789,13 +736,12 @@
                 </Grid>
             </Border>
 
-        <!--  Popover «Центр управления» (D1): слой поверх сетки, прижат к правому краю
-              (под правым pill). Отдельный слой нужен потому, что колонка статуса имеет
-              ширину Auto: широкий дочерний элемент растянул бы сам pill.  -->
+        <!--  «Центр управления» выровнен под правой плашкой статуса. Он живёт вне её
+              Auto-колонки, поэтому ширина панели не меняет ширину самой плашки.  -->
         <Border
             x:Name="QuickSettingsPanel"
             Width="380"
-            Margin="0,57,0,0"
+            Margin="0,36,12,0"
             Padding="16"
             HorizontalAlignment="Right"
             VerticalAlignment="Top"
@@ -804,6 +750,12 @@
             BorderThickness="1"
             CornerRadius="32"
             Visibility="Collapsed">
+            <ScrollViewer
+                HorizontalScrollBarVisibility="Disabled"
+                HorizontalScrollMode="Disabled"
+                VerticalScrollBarVisibility="Auto"
+                VerticalScrollMode="Enabled"
+                ZoomMode="Disabled">
             <StackPanel Spacing="16">
                 <TextBlock
                     FontSize="19"
@@ -891,15 +843,52 @@
                         FontSize="11.5"
                         Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
                         Text="СИСТЕМА" />
-                    <!--
-                        Сеть и Bluetooth открываются кликом по своим индикаторам в правой
-                        плашке: дублировать их кнопками здесь больше не нужно.
-                    -->
                     <Button
+                        MinHeight="44"
+                        Padding="12,7"
                         HorizontalAlignment="Stretch"
-                        Click="OnOpenSoundSettings"
-                        Content="Звук"
-                        CornerRadius="16" />
+                        HorizontalContentAlignment="Stretch"
+                        AutomationProperties.Name="Параметры Windows"
+                        Background="{StaticResource GlazeSelectionBrush}"
+                        Click="OnOpenWindowsSettings"
+                        CornerRadius="14">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon FontSize="16" Glyph="&#xE713;"
+                                      Foreground="{StaticResource GlazePanelTextPrimaryBrush}" />
+                            <TextBlock Grid.Column="1" VerticalAlignment="Center"
+                                       Text="Параметры Windows" FontWeight="SemiBold" TextWrapping="Wrap"
+                                       Foreground="{StaticResource GlazePanelTextPrimaryBrush}" />
+                            <FontIcon Grid.Column="2" FontSize="12" Glyph="&#xE76C;"
+                                      Foreground="{StaticResource GlazePanelTextSecondaryBrush}" />
+                        </Grid>
+                    </Button>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button HorizontalAlignment="Stretch" CornerRadius="12"
+                                AutomationProperties.Name="Параметры звука Windows"
+                                Click="OnOpenSoundSettings">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon FontSize="13" Glyph="&#xE767;" />
+                                <TextBlock Text="Звук" />
+                            </StackPanel>
+                        </Button>
+                        <Button Grid.Column="1" HorizontalAlignment="Stretch" CornerRadius="12"
+                                AutomationProperties.Name="Параметры экрана Windows"
+                                Click="OnOpenDisplaySettings">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon FontSize="13" Glyph="&#xE7F4;" />
+                                <TextBlock Text="Экран" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
                 </StackPanel>
 
                 <StackPanel Spacing="8">
@@ -940,16 +929,17 @@
                     </Grid>
                 </StackPanel>
             </StackPanel>
+            </ScrollViewer>
         </Border>
 
         <!--  Popover часов и календаря (D4): тот же слой, что и «Центр управления», и та же
-              геометрия (ширина 380, радиус 32, отступ 57 сверху). Календарь не примыкает
+              геометрия (ширина 360, радиус 24, отступ 57 сверху). Календарь не примыкает
               к полосе: между ними остаётся зазор, как у панелей Wi-Fi и Bluetooth, поэтому
               он «висит» под панелью отдельным островом. Открывается кликом по часам
               в правом pill; поиск и «Центр управления» при этом закрываются.  -->
         <Border
             x:Name="CalendarPanel"
-            Width="380"
+            Width="360"
             Margin="0,57,0,0"
             Padding="16"
             HorizontalAlignment="Right"
@@ -957,135 +947,9 @@
             Background="{StaticResource GlazeGlassBrush}"
             BorderBrush="{StaticResource GlazeBorderBrush}"
             BorderThickness="1"
-            CornerRadius="32"
+            CornerRadius="24"
             Visibility="Collapsed">
-            <StackPanel Spacing="12">
-                <Grid ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock
-                            FontSize="19"
-                            FontWeight="SemiBold"
-                            Foreground="{StaticResource GlazePanelTextPrimaryBrush}"
-                            Text="{x:Bind ViewModel.Calendar.MonthTitle, Mode=OneWay}" />
-                        <TextBlock
-                            FontSize="11.5"
-                            Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
-                            Text="{x:Bind ViewModel.Calendar.TodayLabel, Mode=OneWay}" />
-                    </StackPanel>
-
-                    <StackPanel
-                        Grid.Column="1"
-                        Orientation="Horizontal"
-                        Spacing="4"
-                        VerticalAlignment="Center">
-                        <Button
-                            Width="32"
-                            Height="32"
-                            Padding="0"
-                            AutomationProperties.Name="Предыдущий месяц"
-                            Background="{StaticResource GlazeElevatedBrush}"
-                            BorderThickness="0"
-                            Click="OnCalendarPreviousMonth"
-                            CornerRadius="16"
-                            ToolTipService.ToolTip="Предыдущий месяц">
-                            <FontIcon FontSize="12" Foreground="{StaticResource GlazePanelTextPrimaryBrush}" Glyph="&#xE76B;" />
-                        </Button>
-                        <Button
-                            Height="32"
-                            Padding="10,0"
-                            AutomationProperties.Name="Показать сегодняшний месяц"
-                            Background="{StaticResource GlazeElevatedBrush}"
-                            BorderThickness="0"
-                            Click="OnCalendarToday"
-                            Content="Сегодня"
-                            CornerRadius="16"
-                            IsEnabled="{x:Bind ViewModel.Calendar.CanGoToToday, Mode=OneWay}"
-                            ToolTipService.ToolTip="Показать сегодняшний месяц" />
-                        <Button
-                            Width="32"
-                            Height="32"
-                            Padding="0"
-                            AutomationProperties.Name="Следующий месяц"
-                            Background="{StaticResource GlazeElevatedBrush}"
-                            BorderThickness="0"
-                            Click="OnCalendarNextMonth"
-                            CornerRadius="16"
-                            ToolTipService.ToolTip="Следующий месяц">
-                            <FontIcon FontSize="12" Foreground="{StaticResource GlazePanelTextPrimaryBrush}" Glyph="&#xE76C;" />
-                        </Button>
-                    </StackPanel>
-                </Grid>
-
-                <ItemsControl
-                    HorizontalAlignment="Center"
-                    ItemsSource="{x:Bind ViewModel.Calendar.WeekdayLabels}">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <StackPanel Orientation="Horizontal" />
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <TextBlock
-                                Width="40"
-                                Margin="2,0"
-                                FontSize="11"
-                                Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
-                                Text="{Binding}"
-                                TextAlignment="Center" />
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-
-                <ItemsControl
-                    HorizontalAlignment="Center"
-                    ItemsSource="{x:Bind ViewModel.Calendar.Weeks, Mode=OneWay}">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <StackPanel Orientation="Vertical" />
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate x:DataType="presentation:CalendarWeekViewModel">
-                            <ItemsControl ItemsSource="{x:Bind Days}">
-                                <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate>
-                                        <StackPanel Orientation="Horizontal" />
-                                    </ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate x:DataType="presentation:CalendarDayViewModel">
-                                        <Grid
-                                            Width="40"
-                                            Height="40"
-                                            Margin="2"
-                                            AutomationProperties.Name="{x:Bind AutomationName}">
-                                            <Border Background="Transparent" CornerRadius="20" />
-                                            <Border
-                                                BorderBrush="{StaticResource GlazeAccentBrush}"
-                                                BorderThickness="1.5"
-                                                CornerRadius="20"
-                                                Visibility="{x:Bind IsToday}" />
-                                            <TextBlock
-                                                HorizontalAlignment="Center"
-                                                VerticalAlignment="Center"
-                                                FontSize="12.5"
-                                                Foreground="{StaticResource GlazePanelTextPrimaryBrush}"
-                                                Opacity="{x:Bind Opacity}"
-                                                Text="{x:Bind DayText}" />
-                                        </Grid>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </StackPanel>
+            <local:CalendarPlannerPane x:Name="PlannerPane" />
         </Border>
     </Grid>
 </Window>

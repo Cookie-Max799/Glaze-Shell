@@ -386,7 +386,7 @@ public sealed class ExplorerViewModel : INotifyPropertyChanged
         foreach (var folder in systemFolders)
         {
             known.Add(TrimRoot(folder.Path));
-            Favorites.Add(new ExplorerSidebarItemViewModel(folder.Name, folder.Path, GlyphFor(folder.Kind)));
+            Favorites.Add(new ExplorerSidebarItemViewModel(folder.Name, folder.Path, GlyphFor(folder.Kind), systemIcon: IconFor(folder.Kind)));
         }
 
         foreach (var favorite in _settings.GetSettings().ExplorerFavorites)
@@ -616,6 +616,17 @@ public sealed class ExplorerViewModel : INotifyPropertyChanged
 
         return $"{drive.RootPath} · свободно {ExplorerItemViewModel.FormatSize(free)} из {ExplorerItemViewModel.FormatSize(total)}";
     }
+
+    private static string IconFor(SystemFolderKind kind) => kind switch
+    {
+        SystemFolderKind.Desktop => "desktop",
+        SystemFolderKind.Documents => "documents",
+        SystemFolderKind.Downloads => "downloads",
+        SystemFolderKind.Pictures => "pictures",
+        SystemFolderKind.Music => "music",
+        SystemFolderKind.Videos => "videos",
+        _ => "explorer",
+    };
 
     private static string GlyphFor(SystemFolderKind kind) => kind switch
     {

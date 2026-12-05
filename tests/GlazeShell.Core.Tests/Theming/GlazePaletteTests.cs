@@ -33,6 +33,29 @@ public sealed class GlazePaletteTests
     }
 
     [TestMethod]
+    public void DesktopInsetChangesSurfaceAndTextTogetherAsTheBackdropChanges()
+    {
+        const string baseColor = "graphite";
+        const string accent = "blue";
+        var darkAppTheme = GlazePalette.Create(false, baseColor, accent);
+        var lightBackdrop = GlazePalette.ResolveInsetTheme(darkAppTheme, baseColor, accent, 0.8);
+        var darkBackdrop = GlazePalette.ResolveInsetTheme(darkAppTheme, baseColor, accent, 0.1);
+
+        Assert.IsTrue(lightBackdrop.IsLight);
+        Assert.IsFalse(darkBackdrop.IsLight);
+        Assert.AreSame(darkAppTheme, GlazePalette.ResolveInsetTheme(darkAppTheme, baseColor, accent, null));
+        Assert.IsGreaterThan(0.5, GlazePalette.InsetSurface(lightBackdrop).RelativeLuminance);
+        Assert.IsLessThan(0.3, GlazePalette.InsetSurface(darkBackdrop).RelativeLuminance);
+        foreach (var palette in new[] { lightBackdrop, darkBackdrop })
+        {
+            var fill = GlazePalette.InsetSurface(palette);
+            Assert.AreEqual(byte.MaxValue, fill.A);
+            Assert.IsGreaterThanOrEqualTo(4.5, palette.TextPrimary.ContrastRatio(fill));
+            Assert.IsGreaterThanOrEqualTo(4.5, palette.TextSecondary.ContrastRatio(fill));
+        }
+    }
+
+    [TestMethod]
     public void InsetTextHasContrastAcrossBaseColors()
     {
         foreach (var light in new[] { true, false })

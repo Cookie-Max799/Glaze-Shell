@@ -1,5 +1,6 @@
 using GlazeShell.App.Presentation;
 using GlazeShell.App.Theming;
+using GlazeShell.Core.Display;
 using GlazeShell.Windows.Shell;
 using GlazeShell.Windows.SystemStatus;
 using GlazeShell.Windows.WindowManagement;
@@ -37,19 +38,21 @@ public sealed partial class BluetoothPanelWindow : Window
 
     private readonly ThemeApplicator _themes;
     private bool _closed;
-    private bool _preloaded;
     private bool _presented;
-    private bool _closingPanel;
     private int _preparedWidth = 1;
     private int _preparedHeight = 1;
     private readonly uint _ownProcessId = (uint)Environment.ProcessId;
     private long _shownAtTick;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _dismissTimer;
     private PanelBackdrop? _backdrop;
-    private int _showVersion;
+    private readonly AnchoredPanelState _anchor = new();
+    private Task? _preparation;
+    private nint _returnFocus;
 
     /// <summary>Панель сейчас на экране: по этому признаку плашки встают ниже неё.</summary>
     public bool IsPresented => _presented;
+
+    internal bool IsOpenOrOpening => _anchor.WantsOpen;
 
     public BluetoothPanelWindow(ThemeApplicator themes)
     {
@@ -80,7 +83,11 @@ public sealed partial class BluetoothPanelWindow : Window
         _dismissTimer.Interval = TimeSpan.FromMilliseconds(120);
         _dismissTimer.Tick += (_, _) => DismissIfDeactivated();
 
-        Closed += (_, _) => _closed = true;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _dismissTimer?.Stop();
+        };
     }
 
     /// <summary>Пересоздаёт Acrylic-фон при смене прозрачности или темы.</summary>
@@ -104,13 +111,11 @@ public sealed partial class BluetoothPanelWindow : Window
     /// подключились до первого открытия. Без прогрева первый кадр панели рисовался без
     /// backdrop — плотной чёрной подложкой, и прозрачность расходилась с верхней полосой.
     /// </summary>
-    public async Task PrepareAsync(double scale)
-    {
-        if (_closed || _preloaded)
-        {
-            return;
-        }
+    public Task PrepareAsync(double scale) =>
+        _closed ? Task.CompletedTask : _preparation ??= PrepareCoreAsync(scale);
 
+    private async Task PrepareCoreAsync(double scale)
+    {
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         OverlayWindow.MakeTopMostToolWindow(hwnd);
         OverlayWindow.UseRoundedCorners(hwnd);
@@ -126,34 +131,33 @@ public sealed partial class BluetoothPanelWindow : Window
         // Пауза нужна, чтобы контроллер Acrylic успел подключиться к цели: подключение
         // асинхронное, и без ожидания первый кадр на экране будет уже без стекла.
         await Task.Delay(PreloadMilliseconds);
-
-        _preloaded = true;
     }
 
     /// <summary>Закрывает панель: окно уезжает за экран и остаётся готовым к следующему показу.</summary>
     public void ClosePanel()
     {
-        if (_closed || _closingPanel)
+        if (_closed || _anchor.BeginClose() is not { } version)
         {
             return;
         }
 
         _dismissTimer?.Stop();
-        var version = ++_showVersion;
         if (!_presented)
         {
             return;
         }
 
-        _closingPanel = true;
+        Root.IsHitTestVisible = false;
         TopBarPopupMotion.Hide(Root, _themes.ReduceMotion, () =>
         {
-            if (_closed || version != _showVersion) return;
+            if (_closed || !_anchor.IsCurrent(version)) return;
 
-            _closingPanel = false;
             _presented = false;
-
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            var restoreFocus = OverlayWindow.IsActiveWindow(hwnd) ? _returnFocus : 0;
+            _returnFocus = 0;
             AppWindow.MoveAndResize(new RectInt32(OffscreenX, OffscreenY, _preparedWidth, _preparedHeight));
+            if (restoreFocus != 0) OverlayWindow.RestoreForegroundWindow(restoreFocus);
         });
     }
 
@@ -202,19 +206,20 @@ public sealed partial class BluetoothPanelWindow : Window
     /// <summary>Показывает панель под индикатором Bluetooth.</summary>
     public async Task ShowNearIconAsync(int iconX, int popupTop, int screenLeft, int screenWidth, double scale)
     {
-        if (_closed)
+        if (_closed || _anchor.BeginOpen() is not { } version)
         {
             return;
         }
 
-        var version = ++_showVersion;
         await PrepareAsync(scale);
-        if (_closed || version != _showVersion)
+        if (_closed || !_anchor.IsCurrent(version))
         {
             return;
         }
 
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        if (!_presented && OverlayWindow.TryGetForegroundWindow(out var foreground, out _) && foreground != hwnd)
+            _returnFocus = foreground;
 
         var width = (int)Math.Round(WidthDips * scale);
         var height = (int)Math.Round(HeightDips * scale);
@@ -223,7 +228,7 @@ public sealed partial class BluetoothPanelWindow : Window
         AppWindow.MoveAndResize(new RectInt32(x, popupTop, width, height));
         _preparedWidth = Math.Max(1, width);
         _preparedHeight = Math.Max(1, height);
-        _closingPanel = false;
+        Root.IsHitTestVisible = true;
         _presented = true;
         TopBarPopupMotion.Show(Root, _themes.ReduceMotion);
         _shownAtTick = Environment.TickCount64;
@@ -232,15 +237,16 @@ public sealed partial class BluetoothPanelWindow : Window
         _dismissTimer?.Start();
         _themes.ApplyFromSettings(Root, Root);
 
-        await RefreshAsync();
+        await RefreshAsync(version);
     }
 
-    private async Task RefreshAsync()
+    private async Task RefreshAsync(long version)
     {
         StatusText.Text = "Проверка состояния…";
         SubtitleText.Text = string.Empty;
 
         var state = await BluetoothStatusProvider.GetStateAsync();
+        if (_closed || !_anchor.IsCurrent(version)) return;
 
         if (!state.HasAdapter)
         {
@@ -261,6 +267,7 @@ public sealed partial class BluetoothPanelWindow : Window
         }
 
         var devices = await BluetoothStatusProvider.GetPairedDevicesAsync();
+        if (_closed || !_anchor.IsCurrent(version)) return;
 
         StatusText.Text = state.ConnectedCount > 0
             ? $"Bluetooth включён · подключено {state.ConnectedCount}"

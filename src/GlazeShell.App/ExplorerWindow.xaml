@@ -183,11 +183,12 @@
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
-                                            <FontIcon
-                                                VerticalAlignment="Center"
-                                                FontSize="15"
-                                                Foreground="{StaticResource GlazeTextSecondaryBrush}"
-                                                Glyph="{x:Bind Glyph}" />
+                                            <Grid Width="22" Height="22" VerticalAlignment="Center">
+                                                <Image Source="{x:Bind Icon}" Visibility="{x:Bind HasIcon}" />
+                                                <FontIcon FontSize="15"
+                                                    Foreground="{StaticResource GlazeTextSecondaryBrush}"
+                                                    Glyph="{x:Bind Glyph}" Visibility="{x:Bind UseGlyph}" />
+                                            </Grid>
                                             <TextBlock
                                                 Grid.Column="1"
                                                 VerticalAlignment="Center"

@@ -79,31 +79,67 @@ internal static class VirtualDesktopEditor
         }
     }, false);
 
-    internal static bool TryInsert(Guid anchor, bool after) => WithManager(manager =>
-    {
-        var ids = ReadDesktops(manager, (desktop, _) => desktop.GetId());
-        var index = ids.IndexOf(anchor);
-        if (index < 0)
-        {
-            return false;
-        }
+    internal static bool TryInsert(Guid anchor, bool after) => TryInsert(anchor, after, out _);
 
-        var desktop = manager.CreateDesktop();
+    internal static bool TryInsert(Guid anchor, bool after, out Guid created)
+    {
+        created = anchor == Guid.Empty ? Guid.Empty : WithManager(manager =>
+        {
+            if (!ReadDesktops(manager, (desktop, _) => desktop.GetId()).Contains(anchor))
+                return Guid.Empty;
+
+            var desktop = manager.CreateDesktop();
+            var inserted = false;
+            try
+            {
+                var id = desktop.GetId();
+                if (id == Guid.Empty || id == anchor) return Guid.Empty;
+
+                var order = ReadDesktops(manager, (item, _) => item.GetId());
+                var from = order.IndexOf(id);
+                var anchorIndex = order.IndexOf(anchor);
+                if (from < 0 || anchorIndex < 0) return Guid.Empty;
+                var destination = anchorIndex - (from < anchorIndex ? 1 : 0) + (after ? 1 : 0);
+                if (destination != from)
+                {
+                    manager.MoveDesktop(desktop, destination);
+                    order = ReadDesktops(manager, (item, _) => item.GetId());
+                }
+
+                from = order.IndexOf(id);
+                anchorIndex = order.IndexOf(anchor);
+                inserted = from >= 0 && anchorIndex >= 0 && from - anchorIndex == (after ? 1 : -1);
+                return inserted ? id : Guid.Empty;
+            }
+            finally
+            {
+                if (!inserted) RollBackInsertion(manager, desktop, anchor);
+                _ = Marshal.ReleaseComObject(desktop);
+            }
+        }, Guid.Empty);
+        return created != Guid.Empty;
+    }
+
+    private static void RollBackInsertion(IDesktopManager manager, IDesktop desktop, Guid anchor)
+    {
         try
         {
-            var destination = index + (after ? 1 : 0);
-            if (destination < ids.Count)
+            var fallback = manager.FindDesktop(ref anchor);
+            try
             {
-                manager.MoveDesktop(desktop, destination);
+                manager.RemoveDesktop(desktop, fallback);
             }
-
-            return true;
+            finally
+            {
+                _ = Marshal.ReleaseComObject(fallback);
+            }
         }
-        finally
+        catch (Exception exception) when (exception is COMException or InvalidCastException or UnauthorizedAccessException)
         {
-            _ = Marshal.ReleaseComObject(desktop);
+            System.Diagnostics.Trace.WriteLine($"GlazeShell.VirtualDesktop: rollback failed: {exception.Message}");
         }
-    }, false);
+    }
+
 
     internal static bool TryRemove(Guid id) => WithManager(manager =>
     {

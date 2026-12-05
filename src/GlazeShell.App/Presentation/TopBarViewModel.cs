@@ -63,7 +63,6 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
     private readonly int _ownProcessId = Environment.ProcessId;
 
     private string _appName = DefaultAppName;
-    private string _appLocation = string.Empty;
     private ImageSource? _appIcon;
     private string? _appIconPath;
     private readonly Dictionary<string, ImageSource> _iconCache = new(StringComparer.OrdinalIgnoreCase);
@@ -312,20 +311,6 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         get => _appName;
         private set => Set(ref _appName, value);
     }
-
-    public string AppLocation
-    {
-        get => _appLocation;
-        private set
-        {
-            if (Set(ref _appLocation, value))
-            {
-                OnPropertyChanged(nameof(HasLocation));
-            }
-        }
-    }
-
-    public bool HasLocation => _appLocation.Length > 0;
 
     /// <summary>
     /// Значок активного приложения. Пока он не загружен, левая плитка показывает букву-инициал
@@ -874,7 +859,6 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         if (foreground is null)
         {
             AppName = DefaultAppName;
-            AppLocation = string.Empty;
             ApplyAppIcon(Environment.ProcessPath);
             return;
         }
@@ -884,7 +868,6 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         if (foreground.ProcessId == _ownProcessId)
         {
             AppName = DefaultAppName;
-            AppLocation = string.Empty;
             ApplyAppIcon(Environment.ProcessPath);
             return;
         }
@@ -897,7 +880,6 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         if (window is null)
         {
             AppName = DefaultAppName;
-            AppLocation = string.Empty;
             return;
         }
 
@@ -915,19 +897,15 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         if (IsDesktop(resolved))
         {
             AppName = DesktopName;
-            AppLocation = string.Empty;
             ApplyAppIcon(null);
             return;
         }
 
         var name = ApplicationNameResolver.GetFriendlyName(resolved.ProcessId)
-            ?? resolved.ProcessName
-            ?? resolved.Title;
+            ?? resolved.ProcessName;
 
         AppName = string.IsNullOrWhiteSpace(name) ? DefaultAppName : name;
 
-        var location = resolved.Title;
-        AppLocation = string.Equals(location, AppName, StringComparison.OrdinalIgnoreCase) ? string.Empty : location;
 
         ApplyAppIcon(resolved.ExecutablePath);
     }

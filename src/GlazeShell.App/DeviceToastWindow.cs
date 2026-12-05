@@ -56,6 +56,7 @@ internal sealed class DeviceToastWindow : Window
     private readonly FontIcon _icon;
     private readonly TextBlock _name;
     private readonly TextBlock _battery;
+    private readonly ProgressBar _batteryGauge;
     private readonly StackPanel _list;
     private readonly ThemeApplicator _themes;
     private readonly UiFrameLoop _timer;
@@ -104,15 +105,27 @@ internal sealed class DeviceToastWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
         };
 
+        _batteryGauge = new ProgressBar
+        {
+            Minimum = 0,
+            Maximum = 100,
+            Height = 3,
+            Foreground = (Brush)Application.Current.Resources["GlazeAccentBrush"],
+            IsHitTestVisible = false,
+        };
+        var batteryDetails = new StackPanel { Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
+        batteryDetails.Children.Add(_name);
+        batteryDetails.Children.Add(_batteryGauge);
+
         _single = new Grid { ColumnSpacing = 10 };
         _single.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
         _single.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         _single.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetColumn(_icon, 0);
-        Grid.SetColumn(_name, 1);
+        Grid.SetColumn(batteryDetails, 1);
         Grid.SetColumn(_battery, 2);
         _single.Children.Add(_icon);
-        _single.Children.Add(_name);
+        _single.Children.Add(batteryDetails);
         _single.Children.Add(_battery);
 
         _list = new StackPanel { Spacing = 6 };
@@ -197,6 +210,7 @@ internal sealed class DeviceToastWindow : Window
         _icon.Glyph = device.Glyph;
         _name.Text = device.Name;
         _battery.Text = device.BatteryText;
+        _batteryGauge.Value = Math.Clamp(device.Battery, 0, 100);
         _root.Child = _single;
         Show(SingleWidthDips, SingleHeightDips, monitor, iconCenterX, topOffsetDips);
     }
@@ -344,14 +358,12 @@ internal sealed class DeviceToastWindow : Window
         var scale = monitor.ScaleFactor;
         var area = monitor.Bounds;
 
-        var width = (int)Math.Round(widthDips * scale);
-        var height = (int)Math.Round(heightDips * scale);
-        var margin = (int)Math.Round(MarginDips * scale);
-
-        // Плашка центрируется под значком, но не выходит за края монитора.
+        var margin = Math.Min((int)Math.Round(MarginDips * scale), (area.Width - 1) / 2);
+        var width = Math.Clamp((int)Math.Round(widthDips * scale), 1, area.Width - margin * 2);
+        var height = Math.Clamp((int)Math.Round(heightDips * scale), 1, area.Height);
         var x = Math.Clamp(iconCenterX - (width / 2), area.X + margin, area.X + area.Width - width - margin);
-        var y = area.Y + (int)Math.Round(Math.Max(0, topOffsetDips) * scale);
-
+        var y = Math.Clamp(area.Y + (int)Math.Round(Math.Max(0, topOffsetDips) * scale),
+            area.Y, area.Y + area.Height - height);
         return new RectInt32(x, y, width, height);
     }
 

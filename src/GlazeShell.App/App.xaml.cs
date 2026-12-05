@@ -178,6 +178,8 @@ public partial class App : Application
     /// </summary>
     private bool _safeMode;
     private DesktopEdgeTransfer? _desktopEdgeTransfer;
+    private NativeSnapUi? _nativeSnapUi;
+    private MaximizeLayoutHover? _maximizeLayoutHover;
 
     /// <summary>
     /// Источники системных событий: в безопасном режиме не запускаются, а кнопка
@@ -291,6 +293,8 @@ public partial class App : Application
         var (store, configuration) = CreateUserDataStore();
         var arrangementMarker = Path.Combine(store.RootDirectory, "window-arrangement.pending");
         DesktopEdgeTransfer.RestoreWindowArrangement(arrangementMarker);
+        var nativeSnapUi = new NativeSnapUi(Path.Combine(store.RootDirectory, "native-snap-ui.json"));
+        _nativeSnapUi = nativeSnapUi;
 
         var options = ApplicationDiscoveryOptions.Default;
         var eventManager = new EventManager(
@@ -308,7 +312,8 @@ public partial class App : Application
 
         var launcher = new WindowsApplicationLauncher(
             discovery,
-            new ProcessInspector());
+            new ProcessInspector(),
+            error => _logger.Write(GlazeLogLevel.Warning, "ApplicationLauncher", error));
 
         // Плитки заглушки «Пуск» и запуск из неё используют общий лаунчер и каталог.
         _launcher = launcher;
@@ -341,7 +346,7 @@ public partial class App : Application
 
         _themeManager = CreateThemeManager(store, eventManager, settingsManager.GetSettings().ActiveThemeId);
 
-        var themeApplicator = new ThemeApplicator(settingsManager);
+        var themeApplicator = new ThemeApplicator(settingsManager, _logger);
 
         var window = new MainWindow(
             configuration.ApplicationName,
@@ -436,7 +441,8 @@ public partial class App : Application
                     eventManager,
                     monitorManager,
                     themeApplicator,
-                    window);
+                    window,
+                    store.RootDirectory);
 
                 _topBar.OverviewDesktopRequested += id => _appSwitcher?.SwitchOverviewDesktop(id);
                 _topBar.OverviewDesktopRenameRequested += desktop => _appSwitcher?.RenameOverviewDesktop(desktop);
@@ -588,6 +594,11 @@ public partial class App : Application
             {
                 _topBar?.EndPanelSwitch(dismiss);
                 _dock?.EndPanelSwitch(dismiss);
+            };
+            controller.PanelActivationFinished += succeeded =>
+            {
+                _topBar?.FinishPanelActivation(succeeded);
+                _dock?.FinishPanelActivation(succeeded);
             };
             controller.DesktopChanged += (id, name) =>
             {
@@ -747,6 +758,15 @@ public partial class App : Application
                 _windowTransition = null;
             }
             ApplyTopBar(!_safeMode && current.TopBarEnabled);
+            var useGlazeLayouts = !_safeMode && current.TopBarEnabled && _topBar is not null;
+            nativeSnapUi.SetSuppressed(useGlazeLayouts);
+            if (useGlazeLayouts && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+                _maximizeLayoutHover ??= new MaximizeLayoutHover(DispatcherQueue.GetForCurrentThread(), () => themeApplicator.ReduceMotion);
+            else
+            {
+                _maximizeLayoutHover?.Dispose();
+                _maximizeLayoutHover = null;
+            }
             ApplyDock(!_safeMode && current.DockEnabled);
             ApplyStartMenu(!_safeMode && (current.TopBarEnabled || current.DockEnabled));
             ApplyTaskbarReplacement(IsShellUiActive);
@@ -755,12 +775,12 @@ public partial class App : Application
             _desktopLayer?.UpdateAppearance(current.TopBarEnabled, current.DockEnabled);
             _desktopLayer?.UpdateDockBounds(_dock?.OverviewBounds);
             if (!_safeMode) ApplyAppSwitcher(current.AltTabSwitcherEnabled);
-            if (!_safeMode && (current.EdgeDesktopDrag || current.TopBarEnabled))
+            if (!_safeMode && (current.EdgeDesktopDrag || current.TopBarEnabled || current.DockEnabled))
                 _desktopEdgeTransfer ??= new DesktopEdgeTransfer(DispatcherQueue.GetForCurrentThread(),
-                    moving =>
+                    (window, bounds) =>
                     {
-                        _topBar?.SetWindowMove(moving);
-                        _dock?.SetWindowMove(moving);
+                        _topBar?.SetWindowMove(window, bounds);
+                        _dock?.SetWindowMove(window, bounds);
                     },
                     (x, y) => _topBar?.GetMoveLayout(x, y),
                     layout => _topBar?.SetMoveLayout(layout),
@@ -768,6 +788,7 @@ public partial class App : Application
                     KeepPanelsAbove,
                     visible => _topBar?.SetMoveZonesVisible(visible),
                     () => settingsManager.GetSettings().EdgeDesktopDrag,
+                    () => _topBar is not null,
                     arrangementMarker);
             else
             {
@@ -1145,6 +1166,7 @@ public partial class App : Application
             var (store, _) = CreateUserDataStore();
 
             DesktopEdgeTransfer.RestoreWindowArrangement(Path.Combine(store.RootDirectory, "window-arrangement.pending"));
+            new NativeSnapUi(Path.Combine(store.RootDirectory, "native-snap-ui.json")).SetSuppressed(false);
             new SystemAppearance(Path.Combine(store.RootDirectory, "system-appearance.json")).Restore();
 
             var wallpaper = new GlazeWallpaper(
@@ -1744,6 +1766,14 @@ public partial class App : Application
         {
             _desktopEdgeTransfer?.Dispose();
             _desktopEdgeTransfer = null;
+        });
+
+        TryShutdownStep("native snap UI", () =>
+        {
+            _maximizeLayoutHover?.Dispose();
+            _maximizeLayoutHover = null;
+            _nativeSnapUi?.SetSuppressed(false);
+            _nativeSnapUi = null;
         });
 
         TryShutdownStep("top bar", () =>

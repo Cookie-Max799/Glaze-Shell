@@ -25,10 +25,23 @@ public readonly record struct PixelRegion(PixelRect Bounds, int CornerRadius);
 public static class OverlayWindow
 {
     private const string DesktopLayerProperty = "GlazeShell.DesktopLayer";
+    private const string ToolWindowProperty = "GlazeShell.ToolWindow";
 
     internal static bool IsDesktopLayer(nint hwnd) => User32.GetPropW(hwnd, DesktopLayerProperty) != 0;
 
+    internal static bool IsGlazeToolWindow(nint hwnd) => User32.GetPropW(hwnd, ToolWindowProperty) != 0;
+
     public static uint DoubleClickTime => User32.GetDoubleClickTime();
+
+    public static void EnableHostBackdrop(nint hwnd)
+    {
+        if (hwnd == 0 || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+            return;
+
+        var enabled = 1;
+        Marshal.ThrowExceptionForHR(
+            Dwmapi.DwmSetWindowAttribute(hwnd, Dwmapi.DwmwaUseHostBackdropBrush, ref enabled, sizeof(int)));
+    }
 
     /// <summary>
     /// Помечает окно как topmost tool-window: оно не появляется в панели задач и в Alt+Tab,
@@ -42,18 +55,20 @@ public static class OverlayWindow
             return;
         }
 
+        _ = User32.SetPropW(hwnd, ToolWindowProperty, 1);
         var style = (nint)User32.GetWindowLongPtr(hwnd, User32.GwlExStyle);
         
-        // Убираем флаги, связанные с DWM-рамкой и shadow
-        style &= (nint)~(User32.WsExWindowEdge | User32.WsExDlgModalFrame);
+        // WS_EX_APPWINDOW принудительно добавляет окно в системные переключатели,
+        // поэтому не оставляем его вместе с WS_EX_TOOLWINDOW.
+        style &= (nint)~(User32.WsExAppWindow | User32.WsExWindowEdge | User32.WsExDlgModalFrame);
         
         // Устанавливаем нужные флаги
         style |= (nint)(User32.WsExToolWindow | User32.WsExTopmost);
-        style = useRedirectionBitmap
+        var redirectionStyle = useRedirectionBitmap
             ? style & (nint)~User32.WsExNoRedirectionBitmap
             : style | (nint)User32.WsExNoRedirectionBitmap;
-        
-        User32.SetWindowLongPtr(hwnd, User32.GwlExStyle, style);
+        _ = User32.SetWindowLongPtr(hwnd, User32.GwlExStyle, redirectionStyle);
+        EnsureToolWindowIsHiddenFromSwitchers(hwnd);
 
         // Тень DWM рисуется только у окон с рамкой: без WS_CAPTION/WS_THICKFRAME
         // окно перестаёт её получать, а регион остаётся единственной видимой формой.
@@ -108,6 +123,20 @@ public static class OverlayWindow
             User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate);
     }
 
+    /// <summary>Возвращает скрытие из переключателей, если WinUI пересоздал стили окна.</summary>
+    public static void EnsureToolWindowIsHiddenFromSwitchers(nint hwnd)
+    {
+        if (hwnd == 0 || !IsGlazeToolWindow(hwnd)) return;
+
+        var style = User32.GetWindowLongPtr(hwnd, User32.GwlExStyle);
+        var hiddenStyle = (style & ~User32.WsExAppWindow) | User32.WsExToolWindow;
+        if (style == hiddenStyle) return;
+
+        _ = User32.SetWindowLongPtr(hwnd, User32.GwlExStyle, (nint)hiddenStyle);
+        _ = User32.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+            User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoZOrder | User32.SwpNoActivate | User32.SwpFrameChanged);
+    }
+
     /// <summary>
     /// Включает или выключает стиль <c>WS_EX_NOACTIVATE</c>. Пока он включён, клик по окну
     /// не активирует его и не забирает фокус у активного приложения.
@@ -126,6 +155,7 @@ public static class OverlayWindow
             : style & (nint)~User32.WsExNoActivate;
 
         User32.SetWindowLongPtr(hwnd, User32.GwlExStyle, style);
+        EnsureToolWindowIsHiddenFromSwitchers(hwnd);
     }
 
     /// <summary>
@@ -727,7 +757,10 @@ public static class OverlayWindow
     /// Придаёт окну форму набора скруглённых прямоугольников, каждый со своим радиусом.
     /// Возвращает <c>false</c>, если маску задать не удалось: тогда окно остаётся прямоугольным.
     /// </summary>
-    public static bool ApplyRoundedRegions(nint hwnd, IReadOnlyList<PixelRegion> regions)
+    public static bool ApplyRoundedRegions(nint hwnd, IReadOnlyList<PixelRegion> regions) =>
+        ApplyRoundedRegions(hwnd, regions, exactRectangles: false);
+
+    public static bool ApplyRoundedRegions(nint hwnd, IReadOnlyList<PixelRegion> regions, bool exactRectangles)
     {
         if (hwnd == 0 || regions is null || regions.Count == 0)
         {
@@ -747,13 +780,10 @@ public static class OverlayWindow
 
             var diameter = Math.Max(0, region.CornerRadius) * 2;
 
-            var part = Gdi32.CreateRoundRectRgn(
-                rect.X,
-                rect.Y,
-                rect.X + rect.Width + 1,
-                rect.Y + rect.Height + 1,
-                diameter,
-                diameter);
+            var part = exactRectangles && diameter == 0
+                ? Gdi32.CreateRectRgn(rect.X, rect.Y, rect.X + rect.Width, rect.Y + rect.Height)
+                : Gdi32.CreateRoundRectRgn(rect.X, rect.Y, rect.X + rect.Width + 1,
+                    rect.Y + rect.Height + 1, diameter, diameter);
 
             if (part == 0)
             {

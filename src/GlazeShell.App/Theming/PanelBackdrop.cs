@@ -2,6 +2,7 @@ using Microsoft.UI.Composition;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
+using GlazeShell.Windows.WindowManagement;
 using Windows.UI;
 
 namespace GlazeShell.App.Theming;
@@ -22,6 +23,8 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
 {
     private readonly Color _tint;
     private readonly double _tintOpacity;
+    private readonly Action<SystemBackdropState>? _reportState;
+    private SystemBackdropState? _lastState;
     private DesktopAcrylicController? _controller;
     private SystemBackdropConfiguration? _configuration;
 
@@ -29,10 +32,11 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
     /// <param name="tintOpacity">
     /// Непрозрачность тонирования (0–1). 1 — панель плотная, 0 — только размытие.
     /// </param>
-    public PanelBackdrop(Color tint, double tintOpacity)
+    public PanelBackdrop(Color tint, double tintOpacity, Action<SystemBackdropState>? reportState = null)
     {
         _tint = tint;
         _tintOpacity = Math.Clamp(tintOpacity, 0, 1);
+        _reportState = reportState;
     }
 
     /// <summary>Поддерживает ли система Acrylic за окном.</summary>
@@ -54,10 +58,12 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
         var controller = _controller;
         _controller = null;
         _configuration = null;
+        _lastState = null;
         if (controller is not null)
         {
             try
             {
+                controller.StateChanged -= OnMaterialStateChanged;
                 controller.RemoveAllSystemBackdropTargets();
             }
             finally
@@ -74,9 +80,15 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
         try
         {
             base.OnTargetConnected(connectedTarget, xamlRoot);
+            var environment = xamlRoot.ContentIslandEnvironment;
+            if (environment is not null)
+                OverlayWindow.EnableHostBackdrop(Microsoft.UI.Win32Interop.GetWindowFromWindowId(environment.AppWindowId));
 
-            _configuration = GetDefaultSystemBackdropConfiguration(connectedTarget, xamlRoot);
-            _configuration.IsInputActive = true;
+            _configuration = new SystemBackdropConfiguration
+            {
+                IsInputActive = true,
+                Theme = GetDefaultSystemBackdropConfiguration(connectedTarget, xamlRoot).Theme
+            };
 
             _controller = new DesktopAcrylicController
             {
@@ -90,8 +102,10 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
                 FallbackColor = _tint
             };
 
-            _controller.AddSystemBackdropTarget(connectedTarget);
+            _controller.StateChanged += OnMaterialStateChanged;
             _controller.SetSystemBackdropConfiguration(_configuration);
+            _controller.AddSystemBackdropTarget(connectedTarget);
+            PublishState(_controller);
         }
         catch (Exception exception)
         {
@@ -102,14 +116,27 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
         }
     }
 
+    private void OnMaterialStateChanged(ISystemBackdropControllerWithTargets sender, object args)
+    {
+        if (sender is DesktopAcrylicController controller && ReferenceEquals(controller, _controller))
+            PublishState(controller);
+    }
+
+    private void PublishState(DesktopAcrylicController controller)
+    {
+        var state = controller.State;
+        if (_lastState == state) return;
+        _lastState = state;
+        _reportState?.Invoke(state);
+    }
+
     protected override void OnDefaultSystemBackdropConfigurationChanged(
         ICompositionSupportsSystemBackdrop target,
         XamlRoot xamlRoot)
     {
-        if (_controller is not null && _configuration is not null)
+        if (_configuration is not null)
         {
-            _configuration.IsInputActive = true;
-            _controller.SetSystemBackdropConfiguration(_configuration);
+            _configuration.Theme = GetDefaultSystemBackdropConfiguration(target, xamlRoot).Theme;
         }
     }
 

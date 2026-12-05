@@ -15,6 +15,7 @@ namespace GlazeShell.Windows.Applications;
 public sealed class WindowsApplicationLauncher : IApplicationLauncher
 {
     private const uint NoErrorDialog = 0x00004004;
+    private const int ErrorElevationRequired = 740;
     private const int CloseTimeoutMilliseconds = 15000;
     private const int ForceStopTimeoutMilliseconds = 3000;
     private const int RestartDelayMilliseconds = 350;
@@ -23,38 +24,36 @@ public sealed class WindowsApplicationLauncher : IApplicationLauncher
 
     private readonly IApplicationManager _applications;
     private readonly IProcessInspector _processes;
+    private readonly Action<string>? _reportLaunchFailure;
 
     public WindowsApplicationLauncher(
         IApplicationManager applications,
-        IProcessInspector processes)
+        IProcessInspector processes,
+        Action<string>? reportLaunchFailure = null)
     {
         ArgumentNullException.ThrowIfNull(applications);
         ArgumentNullException.ThrowIfNull(processes);
 
         _applications = applications;
         _processes = processes;
+        _reportLaunchFailure = reportLaunchFailure;
     }
 
     public async Task<ApplicationLaunchResult> LaunchAsync(string applicationId, CancellationToken cancellationToken = default)
     {
         var application = await ResolveAsync(applicationId, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        if (application is null)
+        var result = application switch
         {
-            return ApplicationLaunchResult.Failure($"Unknown application '{applicationId}'.");
-        }
+            null => ApplicationLaunchResult.Failure($"Unknown application '{applicationId}'."),
+            { ApplicationUserModelId: { Length: > 0 } appUserModelId } => LaunchMsix(application, appUserModelId),
+            { ExecutablePath.Length: > 0 } => LaunchWin32(application),
+            _ => ApplicationLaunchResult.Failure($"Application '{application.Name}' has no launch identity."),
+        };
 
-        if (!string.IsNullOrWhiteSpace(application.ApplicationUserModelId))
-        {
-            return LaunchMsix(application, application.ApplicationUserModelId);
-        }
-
-        if (!string.IsNullOrWhiteSpace(application.ExecutablePath))
-        {
-            return await LaunchWin32Async(application, cancellationToken).ConfigureAwait(false);
-        }
-
-        return ApplicationLaunchResult.Failure($"Application '{application.Name}' has no launch identity.");
+        if (result.Error is { } error) _reportLaunchFailure?.Invoke(error);
+        return result;
     }
 
     public async Task<bool> IsRunningAsync(string applicationId, CancellationToken cancellationToken = default)
@@ -382,7 +381,7 @@ public sealed class WindowsApplicationLauncher : IApplicationLauncher
         }
     }
 
-    private static async Task<ApplicationLaunchResult> LaunchWin32Async(Application application, CancellationToken cancellationToken)
+    private static ApplicationLaunchResult LaunchWin32(Application application)
     {
         var executablePath = application.ExecutablePath!;
 
@@ -417,14 +416,26 @@ public sealed class WindowsApplicationLauncher : IApplicationLauncher
                 startInfo.Arguments = application.Arguments;
             }
 
-            using var process = Process.Start(startInfo);
+            Process? started;
+            try
+            {
+                started = Process.Start(startInfo);
+            }
+            catch (Win32Exception exception) when (exception.NativeErrorCode == ErrorElevationRequired)
+            {
+                startInfo.UseShellExecute = true;
+                started = Process.Start(startInfo);
+            }
 
+            using var process = started;
             if (process is null)
             {
                 return ApplicationLaunchResult.Failure($"'{application.Name}' did not start a process.");
             }
 
-            return ApplicationLaunchResult.Success(process.Id);
+            var processId = process.Id;
+            _ = User32.AllowSetForegroundWindow((uint)processId);
+            return ApplicationLaunchResult.Success(processId);
         }
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or FileNotFoundException or NotSupportedException)
         {

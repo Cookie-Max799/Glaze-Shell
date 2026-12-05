@@ -100,7 +100,7 @@ public sealed class SwitchableApplicationProvider
     {
         groupId = string.Empty;
 
-        if (hwnd == 0 || !User32.IsWindow(hwnd) || OverlayWindow.IsDesktopLayer(hwnd))
+        if (hwnd == 0 || !User32.IsWindow(hwnd) || IsShellSurface(hwnd))
         {
             return false;
         }
@@ -232,7 +232,7 @@ public sealed class SwitchableApplicationProvider
     private static bool IsSwitchable(nint hwnd, string title, bool includeOtherDesktops = false)
     {
         var cloak = CloakFlags(hwnd);
-        if (OverlayWindow.IsDesktopLayer(hwnd) || !User32.IsWindowVisible(hwnd) ||
+        if (IsShellSurface(hwnd) || !User32.IsWindowVisible(hwnd) ||
             (cloak != 0 && !(includeOtherDesktops && cloak == CloakedByShell)))
         {
             return false;
@@ -362,6 +362,8 @@ public sealed class SwitchableApplicationProvider
             return null;
         }
     }
+
+    private static bool IsShellSurface(nint hwnd) => OverlayWindow.IsDesktopLayer(hwnd) || OverlayWindow.IsGlazeToolWindow(hwnd);
 
     private static bool IsCloaked(nint hwnd) => CloakFlags(hwnd) != 0;
 

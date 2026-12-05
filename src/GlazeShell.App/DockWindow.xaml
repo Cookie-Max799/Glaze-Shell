@@ -9,10 +9,9 @@
     mc:Ignorable="d">
 
     <!--
-        Окно dock (A1). Стекло рисует системный acrylic-backdrop поверх прозрачного окна:
-        окно имеет региональную маску со скруглёнными только верхними углами
-        (DockWindow.xaml.cs), поэтому панель прижата к нижнему краю экрана и растворяется
-        в нём. Содержимое — лента плиток: «Пуск», закреплённые и запущенные приложения,
+        Стекло занимает только скруглённую подложку. Увеличенные плитки могут приподняться
+        над ней в прозрачную часть окна, не меняя положение стекла. Содержимое — лента плиток:
+        «Пуск», закреплённые и запущенные приложения,
         папка «Загрузки», корзина. Курсор отслеживается на всём окне: магнификация
         считается по расстоянию до него.
     -->
@@ -37,22 +36,16 @@
             -->
         </Grid.Resources>
 
-        <!--
-            Заливка стекла: сам Acrylic даёт преломление фона, а лёгкая тонированная
-            подложка делает панель читаемой как стекло, а не как серый прямоугольник.
-            Тонкая внутренняя кромка сглаживает восприятие ступеньки региональной маски:
-            она рисуется XAML с антиалиасингом поверх жёсткого края окна.
-        -->
-        <Border
-            Background="{StaticResource GlazeDockGlassBrush}"
-            BorderBrush="{StaticResource GlazeBorderBrush}"
-            BorderThickness="1,1,0,0"
-            CornerRadius="22,22,0,0"
-            IsHitTestVisible="False" />
+        <Grid x:Name="DockSurface" IsHitTestVisible="False">
+            <Border
+                x:Name="DockTint"
+                Background="{StaticResource GlazeDockGlassBrush}"
+                CornerRadius="22,22,0,0" />
+        </Grid>
 
         <ScrollViewer
             x:Name="DockScroll"
-            HorizontalScrollBarVisibility="Auto"
+            HorizontalScrollBarVisibility="Hidden"
             HorizontalScrollMode="Enabled"
             HorizontalContentAlignment="Left"
             VerticalScrollBarVisibility="Disabled"
@@ -94,8 +87,10 @@
                                 ToolTipService.ToolTip="{x:Bind ToolTip, Mode=OneWay}"
                                 Visibility="{x:Bind TileVisibility}">
                                 <Grid>
+
                                     <!--  Пастельная подложка: буква-заглушка или глиф системной плитки.  -->
                                     <Border
+                                        x:Name="FallbackPlate"
                                         Background="{x:Bind FallbackBrush}"
                                         CornerRadius="12"
                                         Visibility="{x:Bind HasPlate, Mode=OneWay}">
@@ -120,6 +115,7 @@
 
                                     <!--  Настоящий значок оболочки Windows: 28 DIP с запасом разрешения для увеличения.  -->
                                     <Image
+                                        x:Name="ApplicationIcon"
                                         Width="{x:Bind IconDips, Mode=OneWay}"
                                         Height="{x:Bind IconDips, Mode=OneWay}"
                                         Source="{x:Bind Icon, Mode=OneWay}"

@@ -74,6 +74,54 @@ public static class VirtualDesktopStrip
     public static bool TryMoveWindow(nint window, Guid desktop) =>
         User32.IsWindow(window) && (VirtualDesktopEditor.TryMoveWindow(window, desktop) || PlaceWindowOnDesktop(window, desktop));
 
+    public static bool TryTransferWindow(nint window, Guid desktop)
+    {
+        if (desktop == Guid.Empty || !User32.IsWindow(window)) return false;
+
+        bool IsAtDestination(IWindowDesktopManager manager) =>
+            manager.GetWindowDesktopId(window, out var actual) >= 0 && actual == desktop;
+
+        var movedInternally = VirtualDesktopEditor.TryMoveWindow(window, desktop);
+        var verified = false;
+        UseWindowDesktopManager(manager =>
+        {
+            if (IsAtDestination(manager))
+            {
+                verified = true;
+                return;
+            }
+
+            if (movedInternally) return;
+
+            manager.MoveWindowToDesktop(window, ref desktop);
+            verified = IsAtDestination(manager);
+        });
+        return verified;
+    }
+
+    public static (Guid Desktop, bool Create)? ResolveEdgeTarget(IReadOnlyList<VirtualDesktopSlot> desktops, int direction)
+    {
+        if (direction is not (-1 or 1)) return null;
+
+        var current = -1;
+        for (var index = 0; index < desktops.Count; index++)
+        {
+            if (!desktops[index].IsCurrent) continue;
+            if (current >= 0) return null;
+            current = index;
+        }
+
+        if (current < 0 || !desktops[current].CanEdit || desktops[current].Id is not { } anchor || anchor == Guid.Empty)
+            return null;
+
+        var adjacent = current + direction;
+        if (adjacent < 0 || adjacent >= desktops.Count)
+            return (anchor, true);
+
+        var neighbor = desktops[adjacent];
+        return neighbor.CanEdit && neighbor.Id is { } id && id != Guid.Empty && id != anchor ? (id, false) : null;
+    }
+
     public static Guid? AdjacentDesktop(IReadOnlyList<VirtualDesktopSlot> desktops, int direction)
     {
         for (var index = 0; index < desktops.Count; index++)
@@ -89,6 +137,9 @@ public static class VirtualDesktopStrip
         !string.IsNullOrWhiteSpace(name) && VirtualDesktopEditor.TryRename(desktop, name.Trim());
 
     public static bool TryInsert(Guid desktop, bool after) => VirtualDesktopEditor.TryInsert(desktop, after);
+
+    public static bool TryInsert(Guid desktop, bool after, out Guid created) =>
+        VirtualDesktopEditor.TryInsert(desktop, after, out created);
 
     public static Dictionary<Guid, List<DesktopWindowInfo>> ReadWindows()
     {

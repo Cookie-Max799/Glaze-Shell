@@ -17,9 +17,10 @@ internal sealed class DesktopEdgeTransfer : IDisposable
     private readonly UiFrameLoop _transition;
     private readonly UiFrameLoop _edgeMotion;
     private readonly UiFrameLoop _previewMotion;
-    private readonly Action<bool> _showLayouts;
+    private readonly Action<nint, PixelRect?> _updatePanels;
     private readonly Action<bool> _showTopZones;
     private readonly Func<bool> _edgeTransferEnabled;
+    private readonly Func<bool> _snapLayoutsEnabled;
     private readonly string _arrangementMarker;
     private readonly Func<int, int, int?> _getLayout;
     private readonly Action<int?> _highlightLayout;
@@ -28,12 +29,18 @@ internal sealed class DesktopEdgeTransfer : IDisposable
     private Window? _guide;
     private Border? _surface;
     private nint _guideHandle;
+    private readonly DesktopEdgeCue _edgeGuide = new();
+    private bool _edgeGuideCreatesDesktop;
+    private uint _edgeGuideBaseColor;
+    private uint _edgeGuideAccent;
+    private uint _edgeGuideForeground;
     private nint _window;
     private PixelRect _start;
+    private bool _dragged;
     private PixelRect _screen;
     private PixelRect _work;
     private IReadOnlyList<VirtualDesktopSlot> _desktops = [];
-    private Guid? _target;
+    private (Guid Desktop, bool Create)? _target;
     private int _direction;
     private bool _guideTransfer;
     private int? _guideLayout;
@@ -48,20 +55,21 @@ internal sealed class DesktopEdgeTransfer : IDisposable
     private double _edgeMotionFrom;
     private double _edgeMotionAmount;
     private long _transitionStart;
-    private (nint Window, Guid Desktop)? _pendingMove;
+    private (nint Window, (Guid Desktop, bool Create) Target)? _pendingMove;
 
-    internal DesktopEdgeTransfer(DispatcherQueue dispatcher, Action<bool> showLayouts,
+    internal DesktopEdgeTransfer(DispatcherQueue dispatcher, Action<nint, PixelRect?> updatePanels,
         Func<int, int, int?> getLayout, Action<int?> highlightLayout, Func<bool> reduceMotion,
         Action<nint> keepPanelsAbove, Action<bool> showTopZones, Func<bool> edgeTransferEnabled,
-        string arrangementMarker)
+        Func<bool> snapLayoutsEnabled, string arrangementMarker)
     {
-        _showLayouts = showLayouts;
+        _updatePanels = updatePanels;
         _getLayout = getLayout;
         _highlightLayout = highlightLayout;
         _reduceMotion = reduceMotion;
         _keepPanelsAbove = keepPanelsAbove;
         _showTopZones = showTopZones;
         _edgeTransferEnabled = edgeTransferEnabled;
+        _snapLayoutsEnabled = snapLayoutsEnabled;
         _arrangementMarker = arrangementMarker;
         _transition = new UiFrameLoop(dispatcher, RenderTransition);
         _edgeMotion = new UiFrameLoop(dispatcher, RenderEdgeMotion);
@@ -84,7 +92,7 @@ internal sealed class DesktopEdgeTransfer : IDisposable
                 !WindowMoveMonitor.TryGetWorkArea(hwnd, out _work)) return;
             _desktops = _edgeTransferEnabled() ? VirtualDesktopStrip.Read() : [];
             _window = hwnd;
-            SuspendWindowArrangement();
+            if (_desktops.Count > 0 || _snapLayoutsEnabled()) SuspendWindowArrangement();
             _timer.Start();
             return;
         }
@@ -99,16 +107,20 @@ internal sealed class DesktopEdgeTransfer : IDisposable
         var direction = _direction;
         var hasPointer = OverlayWindow.TryGetCursorScreenPosition(out var x, out var y);
         var layout = hasPointer ? _getLayout(x, y) : null;
-        var commit = _armedAt != 0 && Environment.TickCount64 - _armedAt >= 180 &&
-            hasPointer && Edge(x, y, 9) == direction;
-        Reset(keepPanels: commit && destination is not null);
-        if (commit && destination is { } id)
+        var commit = destination is { } edgeTarget && layout is null && _armedAt != 0 &&
+            Environment.TickCount64 - _armedAt >= (edgeTarget.Create ? 350 : 180) &&
+            hasPointer && Edge(x, y, 9) == direction && _edgeTransferEnabled() &&
+            OverlayWindow.TryGetWindowBounds(hwnd, out _) &&
+            VirtualDesktopStrip.ResolveEdgeTarget(VirtualDesktopStrip.Read(), direction) == edgeTarget;
+        Reset();
+        if (commit && destination is { } target)
         {
-            StartTransition(hwnd, id, direction);
+            StartTransition(hwnd, target, direction);
         }
         else if (layout is { } zone)
         {
             WindowMoveMonitor.Place(hwnd, LayoutBounds(zone));
+            PanelOcclusion.RefreshOnNextCheck();
         }
     }
 
@@ -129,22 +141,35 @@ internal sealed class DesktopEdgeTransfer : IDisposable
         var direction = 0;
         int? layout = null;
         var nearTransferEdge = false;
-        if (OverlayWindow.TryGetWindowBounds(_window, out var bounds) &&
-            bounds.Width == _start.Width && bounds.Height == _start.Height &&
-            OverlayWindow.TryGetCursorScreenPosition(out var x, out var y))
+        if (!OverlayWindow.TryGetWindowBounds(_window, out var bounds))
         {
-            if (Math.Abs(bounds.X - _start.X) + Math.Abs(bounds.Y - _start.Y) >= 8)
+            Reset();
+            return;
+        }
+
+        // A window can return to its original position during the same drag; once
+        // recognized, keep publishing movement until the mouse is released.
+        _dragged |= bounds.Width == _start.Width && bounds.Height == _start.Height &&
+            Math.Abs(bounds.X - _start.X) + Math.Abs(bounds.Y - _start.Y) >= 8;
+        if (_dragged)
+        {
+            _updatePanels(_window, PanelOcclusion.TryGetOccludingWindowBounds(_window, out var frame) ? frame : null);
+            if (OverlayWindow.TryGetCursorScreenPosition(out var x, out var y))
             {
-                _showLayouts(true);
-                _showTopZones(y >= _screen.Y && y - _screen.Y <= Math.Max(100, _screen.Height / 8));
+                _showTopZones(_snapLayoutsEnabled() && y >= _screen.Y &&
+                    y - _screen.Y <= Math.Max(100, _screen.Height / 8));
                 layout = _getLayout(x, y);
-                direction = layout is null && _desktops.Count > 1 ? Edge(x, y, 42) : 0;
+                direction = layout is null && _desktops.Count > 0 ? Edge(x, y, 42) : 0;
                 nearTransferEdge = direction != 0 && Edge(x, y, 9) == direction;
+            }
+            else
+            {
+                _showTopZones(false);
             }
         }
         _highlightLayout(layout);
-        var target = direction == 0 ? null : VirtualDesktopStrip.AdjacentDesktop(_desktops, direction);
-        var transferGuide = target is not null && nearTransferEdge;
+        var target = VirtualDesktopStrip.ResolveEdgeTarget(_desktops, direction);
+        var transferGuide = target is not null;
         if (target != _target || direction != _direction || transferGuide != _guideTransfer || layout != _guideLayout)
         {
             var wasTransferGuide = _guideTransfer;
@@ -155,8 +180,16 @@ internal sealed class DesktopEdgeTransfer : IDisposable
             _armedAt = 0;
             _edgeMotion.Stop();
             _previewMotion.Stop();
-            if (layout is { } zone) ShowLayoutGuide(zone);
-            else if (transferGuide) ShowEdgeGuide(direction);
+            if (layout is { } zone)
+            {
+                HideEdgeGuide();
+                ShowLayoutGuide(zone);
+            }
+            else if (transferGuide)
+            {
+                if (_guideHandle != 0) OverlayWindow.HideWithoutActivation(_guideHandle);
+                ShowEdgeGuide(direction, target is { Create: true });
+            }
             else if (wasTransferGuide && !_reduceMotion())
             {
                 _edgeMotionHiding = true;
@@ -164,9 +197,13 @@ internal sealed class DesktopEdgeTransfer : IDisposable
                 _edgeMotionStart = Stopwatch.GetTimestamp();
                 _edgeMotion.Start();
             }
-            else if (_guideHandle != 0) OverlayWindow.HideWithoutActivation(_guideHandle);
+            else
+            {
+                HideEdgeGuide();
+                if (_guideHandle != 0) OverlayWindow.HideWithoutActivation(_guideHandle);
+            }
         }
-        if (transferGuide)
+        if (transferGuide && nearTransferEdge)
             _armedAt = _armedAt == 0 ? Environment.TickCount64 : _armedAt;
         else
             _armedAt = 0;
@@ -216,36 +253,57 @@ internal sealed class DesktopEdgeTransfer : IDisposable
         if (time >= 1) _previewMotion.Stop();
     }
 
-    private void ShowEdgeGuide(int direction)
+    private void ShowEdgeGuide(int direction, bool createDesktop)
     {
-        EnsureGuide();
-        _surface!.Background = new SolidColorBrush(Microsoft.UI.Colors.White);
-        _surface.CornerRadius = new CornerRadius(8);
-        _surface.BorderThickness = new Thickness(0);
-        _edgeMotionFrom = _edgeMotionHiding && _edgeMotionDirection == direction ? _edgeMotionAmount : 0;
+        _edgeMotionFrom = _edgeGuide.IsVisible && _edgeMotionDirection == direction ? _edgeMotionAmount : 0;
         _edgeMotionHiding = false;
         _edgeMotionDirection = direction;
+        _edgeGuideCreatesDesktop = createDesktop;
+        _edgeGuideBaseColor = ReadCueColor("GlazePanelCardBrush");
+        _edgeGuideAccent = ReadCueColor("GlazeAccentBrush");
+        _edgeGuideForeground = ReadCueColor("GlazePanelCardTextPrimaryBrush");
         _edgeMotionStart = Stopwatch.GetTimestamp();
+
         RenderEdgeMotion();
         if (!_reduceMotion()) _edgeMotion.Start();
     }
 
+    private static uint ReadCueColor(string key)
+    {
+        var c = ((SolidColorBrush)Application.Current.Resources[key]).Color;
+        return ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
+    }
+
     private void RenderEdgeMotion()
     {
-        var time = _reduceMotion() ? 1 : UiFrameLoop.Progress(_edgeMotionStart, _edgeMotionHiding ? 150 : 220);
+        var time = _reduceMotion() ? 1 : UiFrameLoop.Progress(_edgeMotionStart, _edgeMotionHiding ? 170 : 255);
         var eased = 1 - Math.Pow(1 - time, 3);
-        var progress = _edgeMotionHiding ? _edgeMotionFrom * (1 - eased) :
+        _edgeMotionAmount = _edgeMotionHiding ? _edgeMotionFrom * (1 - eased) :
             _edgeMotionFrom + (1 - _edgeMotionFrom) * eased;
-        _edgeMotionAmount = progress;
-        var width = (int)Math.Round(2 + 5 * progress);
-        var height = Math.Max(1, (int)Math.Round(_screen.Height * (0.18 + 0.32 * progress)));
-        _surface!.Opacity = progress;
-        ShowOverlay(new PixelRect(_edgeMotionDirection < 0 ? _screen.X : _screen.X + _screen.Width - width,
-            _screen.Y + (_screen.Height - height) / 2, width, height));
-        if (time < 1) return;
-        _edgeMotion.Stop();
-        if (_edgeMotionHiding) OverlayWindow.HideWithoutActivation(_guideHandle);
+        if (_edgeMotionHiding && time >= 1)
+        {
+            _edgeMotion.Stop();
+            HideEdgeGuide();
+            return;
+        }
+
+        var visible = _edgeGuide.IsVisible;
+        if (_edgeGuide.ShowFrame(_screen, _work, _edgeMotionDirection, _edgeGuideCreatesDesktop,
+                _edgeMotionAmount, _edgeGuideBaseColor, _edgeGuideAccent, _edgeGuideForeground) && !visible)
+        {
+            _keepPanelsAbove(_edgeGuide.Handle);
+        }
+
+        if (time >= 1) _edgeMotion.Stop();
     }
+
+    private void HideEdgeGuide()
+    {
+        _edgeGuide.Hide();
+        _edgeMotionAmount = 0;
+        _edgeMotionHiding = false;
+    }
+
 
     private void ShowOverlay(PixelRect bounds)
     {
@@ -254,12 +312,12 @@ internal sealed class DesktopEdgeTransfer : IDisposable
         _keepPanelsAbove(_guideHandle);
     }
 
-    private void StartTransition(nint hwnd, Guid desktop, int direction)
+    private void StartTransition(nint hwnd, (Guid Desktop, bool Create) target, int direction)
     {
         if (_reduceMotion())
         {
-            CompleteTransfer(hwnd, desktop);
-            _showLayouts(false);
+            CompleteTransfer(hwnd, target, direction);
+            PanelOcclusion.RefreshOnNextCheck();
             return;
         }
         EnsureGuide();
@@ -268,7 +326,7 @@ internal sealed class DesktopEdgeTransfer : IDisposable
         _surface.CornerRadius = new CornerRadius(0);
         _surface.BorderThickness = new Thickness(0);
         _direction = direction;
-        _pendingMove = (hwnd, desktop);
+        _pendingMove = (hwnd, target);
         _transitionStart = Stopwatch.GetTimestamp();
         _transition.Start();
     }
@@ -279,26 +337,39 @@ internal sealed class DesktopEdgeTransfer : IDisposable
         var entering = time < 0.5;
         var progress = !entering && _pendingMove is not null ? 1 :
             UiFrameLoop.Ease(entering ? time * 2 : (1 - time) * 2);
-        var width = Math.Max(1, (int)Math.Round(_screen.Width * progress));
-        var left = (_direction < 0) == entering;
-        ShowOverlay(new PixelRect(left ? _screen.X : _screen.X + _screen.Width - width,
-            _screen.Y, width, _screen.Height));
+        var width = (int)Math.Round(_screen.Width * progress);
+        if (width > 0)
+        {
+            var left = (_direction < 0) == entering;
+            ShowOverlay(new PixelRect(left ? _screen.X : _screen.X + _screen.Width - width,
+                _screen.Y, width, _screen.Height));
+        }
+        else if (_guideHandle != 0)
+        {
+            OverlayWindow.HideWithoutActivation(_guideHandle);
+        }
         if (!entering && _pendingMove is { } pending)
         {
             _pendingMove = null;
-            CompleteTransfer(pending.Window, pending.Desktop);
+            CompleteTransfer(pending.Window, pending.Target, _direction);
         }
         if (time < 1) return;
         _transition.Stop();
         Reset();
     }
 
-    private static void CompleteTransfer(nint hwnd, Guid desktop)
+    private static void CompleteTransfer(nint hwnd, (Guid Desktop, bool Create) target, int direction)
     {
-        if (VirtualDesktopStrip.TryMoveWindow(hwnd, desktop)) _ = VirtualDesktopStrip.TrySwitch(desktop);
+        var desktop = target.Desktop;
+        if (!OverlayWindow.TryGetWindowBounds(hwnd, out _)) return;
+        if (target.Create && (VirtualDesktopStrip.ResolveEdgeTarget(VirtualDesktopStrip.Read(), direction) != target || !VirtualDesktopStrip.TryInsert(desktop, after: direction > 0, out desktop))) return;
+        if (VirtualDesktopStrip.TryTransferWindow(hwnd, desktop))
+            _ = VirtualDesktopStrip.TrySwitch(desktop);
+        else if (target.Create)
+            _ = VirtualDesktopStrip.TryRemove(desktop);
     }
 
-    private void Reset(bool keepPanels = false)
+    private void Reset()
     {
         _timer.Stop();
         _window = 0;
@@ -309,7 +380,7 @@ internal sealed class DesktopEdgeTransfer : IDisposable
         _armedAt = 0;
         _releasedAt = 0;
         _edgeMotion.Stop();
-        _edgeMotionHiding = false;
+        HideEdgeGuide();
         _previewMotion.Stop();
         _showTopZones(false);
         if (_restoreArrangement)
@@ -317,7 +388,12 @@ internal sealed class DesktopEdgeTransfer : IDisposable
             RestoreWindowArrangement(_arrangementMarker);
             _restoreArrangement = false;
         }
-        if (!keepPanels) _showLayouts(false);
+        if (_dragged)
+        {
+            _dragged = false;
+            PanelOcclusion.RefreshOnNextCheck();
+            _updatePanels(0, null);
+        }
         if (_guideHandle != 0) OverlayWindow.HideWithoutActivation(_guideHandle);
     }
 
@@ -356,5 +432,6 @@ internal sealed class DesktopEdgeTransfer : IDisposable
         _pendingMove = null;
         Reset();
         _guide?.Close();
+        _edgeGuide.Dispose();
     }
 }
