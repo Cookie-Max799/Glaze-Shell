@@ -97,17 +97,50 @@ public sealed class WindowsUiRestorerTests
     {
         var host = User32.CreateWindowExW(0, "Static", "Test desktop host", 0, 0, 0, 100, 100,
             0, 0, 0, 0);
+        var anchor = User32.CreateWindowExW(0, "Static", "Test desktop anchor", 0, 0, 0, 100, 100,
+            0, 0, 0, 0);
         var layer = User32.CreateWindowExW(0, "Static", "Test desktop layer", 0, 0, 0, 100, 100,
             0, 0, 0, 0);
         try
         {
             Assert.AreNotEqual(nint.Zero, host);
             Assert.AreNotEqual(nint.Zero, layer);
+            Assert.AreNotEqual(nint.Zero, anchor);
+            Assert.IsTrue(User32.SetWindowPos(anchor, User32.HwndTop, 0, 0, 0, 0,
+                User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate));
+            Assert.IsTrue(User32.SetWindowPos(host, anchor, 0, 0, 0, 0,
+                User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate));
             Assert.IsTrue(User32.SetWindowPos(layer, User32.HwndBottom, 0, 0, 0, 0,
                 User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate));
             Assert.IsTrue(WindowsUiRestorer.PositionAboveDesktopHost(layer, host));
             Assert.AreEqual(layer, User32.GetWindow(host, User32.GwPreviousWindow));
             Assert.IsTrue(WindowsUiRestorer.PositionAboveDesktopHost(layer, host));
+        }
+        finally
+        {
+            if (layer != 0) _ = User32.DestroyWindow(layer);
+            if (anchor != 0) _ = User32.DestroyWindow(anchor);
+            if (host != 0) _ = User32.DestroyWindow(host);
+        }
+    }
+
+    [TestMethod]
+    public void PlacingDesktopLayerRemovesTopmostStyle()
+    {
+        var host = User32.CreateWindowExW(0, "Static", "Test desktop host", 0, 0, 0, 100, 100,
+            0, 0, 0, 0);
+        var layer = User32.CreateWindowExW(0, "Static", "Test desktop layer", 0, 0, 0, 100, 100,
+            0, 0, 0, 0);
+        try
+        {
+            Assert.AreNotEqual(nint.Zero, host);
+            Assert.AreNotEqual(nint.Zero, layer);
+            Assert.IsTrue(User32.SetWindowPos(layer, User32.HwndTopmost, 0, 0, 0, 0,
+                User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate));
+
+            Assert.IsTrue(WindowsUiRestorer.PositionAboveDesktopHost(layer, host));
+            Assert.AreEqual(0L, User32.GetWindowLongPtr(layer, User32.GwlExStyle) & User32.WsExTopmost);
+            Assert.AreEqual(layer, User32.GetWindow(host, User32.GwPreviousWindow));
         }
         finally
         {

@@ -324,7 +324,7 @@ public static class SettingsCatalog
             "altTabSwitcherEnabled",
             SwitcherPageId,
             "Обзор окон Alt+Tab",
-            "Показывать миниатюры окон и полосу рабочих столов. Выберите окно клавишей Tab или стрелками и отпустите Alt.",
+            "Обзор Glaze вместо системного Alt+Tab. При отключении Alt+Tab обрабатывает Windows, а отдельный обзор Glaze Win+Tab сохраняется, пока работают панели Glaze.",
             ["alt", "tab", "переключатель", "switcher", "приложения", "apps", "macos", "окна"],
             SettingKind.Toggle,
             settings => settings.AltTabSwitcherEnabled,

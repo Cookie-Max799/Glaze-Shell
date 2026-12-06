@@ -4,7 +4,7 @@ using GlazeShell.Windows.Win32;
 namespace GlazeShell.Windows.Shell;
 
 /// <summary>
-/// Низкоуровневый перехват клавиши Windows, Win+S и Win+D.
+/// Низкоуровневый перехват клавиши Windows и сочетаний оболочки, включая Win+Tab.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -18,8 +18,8 @@ namespace GlazeShell.Windows.Shell;
 /// синтетическое нажатие <c>Win</c>, поэтому сочетания <c>Win+R</c>, <c>Win+Space</c>,
 /// <c>Win+Shift+S</c> и остальные работают как обычно. Своё синтетическое событие помечено
 /// меткой <c>ExtraInfo</c> и пропускается хуком; остальной ввод, включая помеченный
-/// <c>LLKHF_INJECTED</c>, обрабатывается — жест тачпада «три пальца» Windows превращает
-/// в Win+Tab или Win+S, и он должен открывать панели Glaze Shell, а не системный UI.
+/// <c>LLKHF_INJECTED</c>, обрабатывается. Если драйвер тачпада вызывает представление
+/// задач напрямую, клавиатурный хук этот жест не получает.
 /// </para>
 /// <para>
 /// Хук ставится на выделенном фоновом потоке с петлёй сообщений (как у
@@ -46,6 +46,9 @@ public sealed class WindowsKeyInterceptor : IDisposable
     // ввода и пишется из любого потока, поэтому без volatile не обойтись.
     private volatile bool _enabled;
     private volatile bool _replaceWidgets;
+    private volatile bool _replaceTaskView;
+    private readonly TaskViewKeyRouting _taskViewKeys = new();
+    private bool _winUsedForTaskView;
 
     // Состояние физического нажатия Windows. Пишется и читается только из хук-потока.
     private bool _winHeld;
@@ -70,17 +73,19 @@ public sealed class WindowsKeyInterceptor : IDisposable
     public event EventHandler? GesturePressed;
 
     public event EventHandler? DesktopTogglePressed;
+    public event EventHandler? TaskViewPressed;
 
     /// <summary>
     /// Включает или выключает перехват. Пока выключено, клавиша проходит в систему
     /// как обычно; хук остаётся установленным, поэтому включение мгновенно.
     /// </summary>
-    public void SetEnabled(bool enabled, bool replaceWidgets = true)
+    public void SetEnabled(bool enabled, bool replaceWidgets = true, bool replaceTaskView = false)
     {
         _replaceWidgets = replaceWidgets;
         _enabled = enabled;
+        _replaceTaskView = replaceTaskView;
 
-        if (!enabled)
+        if (!enabled && !replaceTaskView)
         {
             // Отпускание после выключения не должно считаться завершением перехваченного
             // нажатия: иначе следующее включение ждало бы «лишнего» нажатия Windows.
@@ -170,7 +175,7 @@ public sealed class WindowsKeyInterceptor : IDisposable
 
     private nint OnKeyboardEvent(int code, nint wParam, nint lParam)
     {
-        if (code < 0 || !_enabled || Volatile.Read(ref _disposed) != 0)
+        if (code < 0 || (!_enabled && !_replaceTaskView) || Volatile.Read(ref _disposed) != 0)
         {
             return User32.CallNextHookEx(_hook, code, wParam, lParam);
         }
@@ -219,6 +224,7 @@ public sealed class WindowsKeyInterceptor : IDisposable
             }
 
             _winHeld = true;
+            _winUsedForTaskView = false;
             _winForwarded = false;
             _handledShortcut = 0;
             _winVirtualKey = (ushort)input.VkCode;
@@ -242,6 +248,13 @@ public sealed class WindowsKeyInterceptor : IDisposable
 
             if (forwarded)
             {
+                return User32.CallNextHookEx(_hook, 0, wParam, lParam);
+            }
+
+            if (_winUsedForTaskView) return User32.LlhcBlocked;
+            if (!_enabled)
+            {
+                User32.PressVirtualKey(_winVirtualKey);
                 return User32.CallNextHookEx(_hook, 0, wParam, lParam);
             }
 
@@ -269,6 +282,29 @@ public sealed class WindowsKeyInterceptor : IDisposable
             return User32.LlhcBlocked;
         }
 
+        if (input.VkCode == User32.VkTab)
+        {
+            const int vkControl = 0x11;
+            var modified = (input.Flags & User32.LlkhfAltDown) != 0 ||
+                User32.GetAsyncKeyState(vkControl) < 0 ||
+                User32.GetAsyncKeyState(User32.VkShift) < 0 ||
+                User32.GetAsyncKeyState(User32.VkMenu) < 0;
+            var action = _taskViewKeys.OnTab(isDown, _replaceTaskView, _winHeld && _handledShortcut == 0, modified);
+            if (action == TaskViewKeyAction.Trigger)
+            {
+                _winUsedForTaskView = true;
+                try
+                {
+                    TaskViewPressed?.Invoke(this, EventArgs.Empty);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+                {
+                    System.Diagnostics.Trace.WriteLine($"GlazeShell.WinKey: task view handler failed. {exception}");
+                }
+            }
+            if (action != TaskViewKeyAction.Pass) return User32.LlhcBlocked;
+        }
+
         if (_winHeld && !_winForwarded)
         {
             if (_handledShortcut != 0)
@@ -278,7 +314,7 @@ public sealed class WindowsKeyInterceptor : IDisposable
                     : User32.CallNextHookEx(_hook, 0, wParam, lParam);
             }
 
-            if (isDown && (input.VkCode is User32.VkS or (uint)'D' ||
+            if (_enabled && isDown && (input.VkCode is User32.VkS or (uint)'D' ||
                 (_replaceWidgets && input.VkCode == User32.VkW)))
             {
                 _handledShortcut = input.VkCode;

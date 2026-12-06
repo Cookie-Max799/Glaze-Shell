@@ -71,8 +71,9 @@ public static class VirtualDesktopStrip
 
     public static bool TrySwitch(Guid desktop) => VirtualDesktopEditor.TrySwitch(desktop);
 
-    public static bool TryMoveWindow(nint window, Guid desktop) =>
-        User32.IsWindow(window) && (VirtualDesktopEditor.TryMoveWindow(window, desktop) || PlaceWindowOnDesktop(window, desktop));
+    public static bool MatchesWindowProcess(nint window, int processId) =>
+        window != 0 && processId > 0 &&
+        User32.GetWindowThreadProcessId(window, out var actual) != 0 && actual == (uint)processId;
 
     public static bool TryTransferWindow(nint window, Guid desktop)
     {
@@ -81,7 +82,7 @@ public static class VirtualDesktopStrip
         bool IsAtDestination(IWindowDesktopManager manager) =>
             manager.GetWindowDesktopId(window, out var actual) >= 0 && actual == desktop;
 
-        var movedInternally = VirtualDesktopEditor.TryMoveWindow(window, desktop);
+        _ = VirtualDesktopEditor.TryMoveWindow(window, desktop);
         var verified = false;
         UseWindowDesktopManager(manager =>
         {
@@ -90,8 +91,6 @@ public static class VirtualDesktopStrip
                 verified = true;
                 return;
             }
-
-            if (movedInternally) return;
 
             manager.MoveWindowToDesktop(window, ref desktop);
             verified = IsAtDestination(manager);

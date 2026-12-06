@@ -119,7 +119,7 @@ public sealed class GlazePaletteTests
 
                     AssertContrast(theme.TextPrimary, surfaces, 7.0, $"Primary text: {label}");
                     AssertContrast(theme.TextSecondary, surfaces, 4.5, $"Secondary text: {label}");
-                    AssertContrast(theme.TextMuted, surfaces, 3.0, $"Muted text: {label}");
+                    AssertContrast(theme.TextMuted, surfaces, 4.5, $"Muted text: {label}");
                     AssertContrast(theme.AccentForeground, surfaces, 4.5, $"Accent foreground: {label}");
                 }
             }
@@ -137,7 +137,7 @@ public sealed class GlazePaletteTests
 
             AssertContrast(theme.TextPrimary, surfaces, 7.0, $"Primary text: {mode}");
             AssertContrast(theme.TextSecondary, surfaces, 4.5, $"Secondary text: {mode}");
-            AssertContrast(theme.TextMuted, surfaces, 3.0, $"Muted text: {mode}");
+            AssertContrast(theme.TextMuted, surfaces, 4.5, $"Muted text: {mode}");
             AssertContrast(theme.AccentForeground, surfaces, 4.5, $"Accent foreground: {mode}");
         }
     }
@@ -261,6 +261,65 @@ public sealed class GlazePaletteTests
         Assert.IsFalse(
             GlazePalette.GlassIsLight(dark, 0, lightWallpaper),
             "An opaque panel does not depend on the wallpaper.");
+    }
+
+    [TestMethod]
+    public void AdaptiveGlassUsesOpposingTextOnBothBackgrounds()
+    {
+        var dark = GlazePalette.Create(false, null, null, 0);
+        var light = GlazePalette.Create(true, null, null, 0);
+
+        Assert.IsTrue(GlazePalette.ResolveGlassTextTheme(dark, null, null, 90, 0.95).IsLight);
+        Assert.IsFalse(GlazePalette.ResolveGlassTextTheme(light, null, null, 90, 0.01, tintFollowsBackground: true).IsLight);
+        Assert.IsFalse(GlazePalette.ResolveGlassTextTheme(dark, null, null, 0, 0.95).IsLight);
+        Assert.IsTrue(GlazePalette.ResolveGlassTextTheme(dark, null, null, 0, 0.95, tintFollowsBackground: true).IsLight);
+        Assert.AreEqual(light, GlazePalette.ResolveGlassTextTheme(light, null, null, 90, double.NaN));
+    }
+
+    [TestMethod]
+    public void AdaptiveGlassKeepsSmallLabelsReadableAcrossMidtones()
+    {
+        foreach (var light in new[] { false, true })
+        foreach (var wallpaper in Enumerable.Range(0, 101).Select(value => value / 100.0))
+        {
+            var theme = GlazePalette.Create(light, "purple", "purple", 0);
+            var resolved = GlazePalette.ResolveGlassTextTheme(theme, "purple", "purple", 90, wallpaper);
+            var effective = (0.81 * wallpaper) + (0.19 * theme.Glass.RelativeLuminance);
+            foreach (var color in new[] { resolved.TextPrimary, resolved.TextSecondary, resolved.TextMuted, resolved.AccentForeground })
+            {
+                var foreground = color.RelativeLuminance;
+                var ratio = (Math.Max(effective, foreground) + 0.05) / (Math.Min(effective, foreground) + 0.05);
+                Assert.IsGreaterThanOrEqualTo(4.5, ratio, $"Theme {light}, wallpaper {wallpaper}");
+            }
+        }
+    }
+
+    [TestMethod]
+    public void ReadingSurfacePairsItsMaterialAndForegroundOverBlackAndWhite()
+    {
+        foreach (var light in new[] { false, true })
+        foreach (var baseColor in AccentPalette.All)
+        foreach (var measured in new double?[] { null, 0.06, 0.50, 0.94 })
+        {
+            var theme = GlazePalette.Create(light, baseColor.Id, baseColor.Id, 0);
+            var (readable, opacity) = GlazePalette.ResolveReadingSurface(theme, 26, measured, compactPopup: true);
+            var luminance = measured is { } value ? Math.Clamp(value + (light ? -0.24 : 0.24), 0, 1) : (light ? 0 : 1);
+            var srgb = luminance <= 0.0031308 ? 12.92 * luminance : (1.055 * Math.Pow(luminance, 1 / 2.4)) - 0.055;
+            var channel = (byte)Math.Round(srgb * 255);
+            var composited = GlazeColor.Mix(new GlazeColor(channel, channel, channel), readable.Glass, opacity / 255.0);
+            Assert.IsGreaterThanOrEqualTo((byte)102, opacity);
+            Assert.IsLessThan(byte.MaxValue, opacity);
+            foreach (var foreground in new[] { readable.TextPrimary, readable.TextSecondary, readable.TextMuted, readable.AccentForeground })
+                Assert.IsGreaterThanOrEqualTo(4.5, foreground.ContrastRatio(composited), $"{baseColor.Id}, {light}, {measured}");
+        }
+    }
+
+    [TestMethod]
+    public void StartDoesNotAddDensityOnAConsistentDarkBackdrop()
+    {
+        var theme = GlazePalette.Create(false, null, null, 0);
+        var (_, opacity) = GlazePalette.ResolveReadingSurface(theme, 26, 0.0, compactPopup: false);
+        Assert.IsLessThan((byte)102, opacity);
     }
 
     private static void AssertContrast(

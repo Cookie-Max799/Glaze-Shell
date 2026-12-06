@@ -78,7 +78,7 @@
 
                 <Button Grid.Row="2" HorizontalAlignment="Stretch"
                     Click="OnTouchpadSettingsClick" Content="Жесты тачпада Windows"
-                    ToolTipService.ToolTip="В расширенных жестах назначьте Ctrl+Alt+G для «Пуска» или Ctrl+Alt+D для перехода к рабочему столу" />
+                    ToolTipService.ToolTip="В расширенных жестах: три пальца → вверх → пользовательское сочетание Ctrl+Alt+O открывает обзор Glaze. Для других жестов: Ctrl+Alt+G — «Пуск», Ctrl+Alt+D — рабочий стол." />
             </Grid>
         </Border>
 

@@ -13,6 +13,7 @@ internal static class Shell32
     /// Флаги <see cref="IShellItemImageFactory.GetImage"/>: запрашивать только иконку,
     /// вписав её в заданный размер.
     /// </summary>
+    internal const uint SiigbfBiggerSizeOk = 0x0000_0001;
     internal const uint SiigbfIconOnly = 0x0000_0004;
     internal const uint SiigbfResizeToFit = 0x0000_0000;
 

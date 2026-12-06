@@ -270,7 +270,7 @@ internal sealed class VolumeToastWindow : Window
         _root.BorderBrush = (Brush)Application.Current.Resources["GlazeBorderBrush"];
         _icon.Foreground = (Brush)Application.Current.Resources["GlazeGlassTextPrimaryBrush"];
         _value.Foreground = (Brush)Application.Current.Resources["GlazeGlassTextPrimaryBrush"];
-        _themes.ApplyFromSettings(_root, _root);
+        _themes.ApplyFromSettings(_root, _root, PanelSurface.Popup);
     }
 
     private static RectInt32 ComputePlacement(MonitorInfo monitor, double topOffsetDips)

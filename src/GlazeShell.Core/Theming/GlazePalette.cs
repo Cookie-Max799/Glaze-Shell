@@ -130,6 +130,8 @@ public static class GlazePalette
     /// </summary>
     public const int OverlayMaxTransparency = 70;
 
+    private const byte PopupReadabilityAlpha = 102;
+
     /// <summary>
     /// Альфа-канал всплывающих панелей: та же прозрачность, что у верхней панели, но не
     /// выше <see cref="OverlayMaxTransparency"/>. При плотной полосе панели остаются
@@ -187,6 +189,82 @@ public static class GlazePalette
             + ((1 - wallpaperWeight) * theme.Glass.RelativeLuminance);
 
         return backdrop > GlassLightThreshold;
+    }
+
+    public static (GlazeTheme Theme, byte Opacity) ResolveReadingSurface(
+        GlazeTheme theme, byte requestedOpacity, double? ambientLuminance, bool compactPopup)
+    {
+        var extreme = theme.IsLight ? GlazeColor.Black : GlazeColor.White;
+        if (ambientLuminance is { } measured && double.IsFinite(measured))
+        {
+            var limit = Math.Clamp(measured + (theme.IsLight ? -0.24 : 0.24), 0, 1);
+            var srgb = limit <= 0.0031308 ? 12.92 * limit : (1.055 * Math.Pow(limit, 1 / 2.4)) - 0.055;
+            var channel = (byte)Math.Round(srgb * 255);
+            extreme = new GlazeColor(channel, channel, channel);
+        }
+
+        var opacity = compactPopup ? Math.Max(requestedOpacity, PopupReadabilityAlpha) : requestedOpacity;
+        var target = theme.IsLight ? GlazeColor.Black : GlazeColor.White;
+        var backing = GlazeColor.Mix(extreme, theme.Glass, opacity / 255.0);
+        while (opacity < 255 && (target.ContrastRatio(backing) < 5
+            || (backing.RelativeLuminance >= 0.179) != theme.IsLight))
+        {
+            opacity++;
+            backing = GlazeColor.Mix(extreme, theme.Glass, opacity / 255.0);
+        }
+        var surfaces = new[] { backing, InsetSurface(theme), theme.Surface, theme.Elevated, theme.Glass };
+        return (theme with
+        {
+            TextPrimary = theme.TextPrimary.EnsureContrastAgainst(surfaces, PrimaryContrast, towardWhite: !theme.IsLight),
+            TextSecondary = theme.TextSecondary.EnsureContrastAgainst(surfaces, SecondaryContrast, towardWhite: !theme.IsLight),
+            TextMuted = theme.TextMuted.EnsureContrastAgainst(surfaces, MutedContrast, towardWhite: !theme.IsLight),
+            AccentForeground = theme.AccentForeground.EnsureContrastAgainst(surfaces, AccentContrast, towardWhite: !theme.IsLight),
+        }, opacity);
+    }
+
+    public static GlazeTheme ResolveGlassTextTheme(
+        GlazeTheme theme, string? baseColorId, string? accentId, int transparency,
+        double backgroundLuminance, bool tintFollowsBackground = false)
+    {
+        if (!double.IsFinite(backgroundLuminance)) return theme;
+
+        var backdrop = Math.Clamp(backgroundLuminance, 0, 1);
+        const double crossover = 0.179;
+        var transmission = Math.Clamp(transparency, 0, MaxTransparency) / 100.0;
+        var glass = tintFollowsBackground && (backdrop >= crossover) != theme.IsLight
+            ? Create(!theme.IsLight, baseColorId, accentId, 0) : theme;
+        var weight = transmission * transmission;
+        var luminance = (weight * backdrop) + ((1 - weight) * glass.Glass.RelativeLuminance);
+        var light = luminance >= crossover;
+        var foreground = light == glass.IsLight ? glass : Create(light, baseColorId, accentId, 0);
+        GlazeColor Contrast(GlazeColor color, double minimum)
+        {
+            double Ratio(GlazeColor candidate)
+            {
+                var value = candidate.RelativeLuminance;
+                return light ? (luminance + 0.05) / (value + 0.05) : (value + 0.05) / (luminance + 0.05);
+            }
+
+            if (Ratio(color) >= minimum) return color;
+            var target = light ? GlazeColor.Black : GlazeColor.White;
+            var low = 0.0;
+            var high = 1.0;
+            for (var i = 0; i < 10; i++)
+            {
+                var t = (low + high) / 2;
+                if (Ratio(GlazeColor.Mix(color, target, t)) >= minimum) high = t;
+                else low = t;
+            }
+            return GlazeColor.Mix(color, target, high);
+        }
+
+        return foreground with
+        {
+            TextPrimary = Contrast(foreground.TextPrimary, PrimaryContrast),
+            TextSecondary = Contrast(foreground.TextSecondary, SecondaryContrast),
+            TextMuted = Contrast(foreground.TextMuted, MutedContrast),
+            AccentForeground = Contrast(foreground.AccentForeground, AccentContrast),
+        };
     }
 
     /// <summary>

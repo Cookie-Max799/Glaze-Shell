@@ -69,6 +69,9 @@ public sealed partial class TopBarWindow : Window
     private int _screenTop;
     private int _screenWidth;
     private int _windowHeightPx;
+    private bool _searchPointerWasDown;
+    private bool _searchFocusPending;
+    private int _searchFocusRequest;
     private double _scale = 1.0;
     private double _reveal;
     private readonly UiFrameLoop _revealMotion;
@@ -173,7 +176,7 @@ public sealed partial class TopBarWindow : Window
         // оставались бы пустыми: без часов, индикаторов нагрузки и иконок.
         Bindings?.Update();
 
-        _themes.ApplyFromSettings(Root, OpenPanel());
+        ApplyPanelTheme();
 
         ConfigureOverlay();
 
@@ -312,11 +315,12 @@ public sealed partial class TopBarWindow : Window
         _collapseAt = DateTimeOffset.UtcNow + RevealHold;
     }
 
-    public bool IsRevealed => _overviewVisible || !_suppressed &&
+    public bool IsRevealed => _taskViewBarVisible || _overviewVisible || !_suppressed &&
         (_reveal > 0.5 || DateTimeOffset.UtcNow < _collapseAt);
 
     private bool _suppressed;
     private bool _overviewVisible;
+    private bool _taskViewBarVisible;
     private nint _movingWindow;
     private PixelRect? _movingBounds;
     private bool _moveZonesVisible;
@@ -417,6 +421,7 @@ public sealed partial class TopBarWindow : Window
 
     internal void BeginPanelSwitch()
     {
+        CancelSearchFocus();
         _windowSwitch.Begin();
         _revealMotion.Stop();
     }
@@ -466,6 +471,40 @@ public sealed partial class TopBarWindow : Window
 
     internal void FinishPanelActivation(bool succeeded) => _windowSwitch.FinishActivation(succeeded);
 
+    internal global::Windows.UI.Color? OverviewGlassColor =>
+        ((_sharedDesktopSurface ? Root.Background : BarBackground.Background) as SolidColorBrush)?.Color;
+
+    private void ShowOverviewHeader()
+    {
+        SearchHit.Visibility = Visibility.Collapsed;
+        OverviewDesktops.Visibility = Visibility.Visible;
+        TopBarPopupMotion.Show(OverviewDesktops, _themes.ReduceMotion, slide: false);
+    }
+
+    internal void SetTaskViewMode(bool visible)
+    {
+        if (_closed || _taskViewBarVisible == visible) return;
+        _taskViewBarVisible = visible;
+        Layout.IsHitTestVisible = !visible;
+        if (visible)
+        {
+            _windowSwitch.Allow();
+            CancelSearchFocus();
+            SetSharedDesktopSurface(false);
+            CollapseOverviewElement(OverviewDesktopPanel);
+            ShowOverviewHeader();
+            RevealImmediately();
+            OverlayWindow.RaiseTopMost(_hwnd);
+        }
+        else
+        {
+            CollapseOverviewElement(OverviewDesktops);
+            if (!_windowSwitch.Closing) SearchHit.Visibility = Visibility.Visible;
+            UpdateForegroundState();
+        }
+        QueueOverlayBoundsUpdate();
+    }
+
     public void SetOverviewVisible(bool visible)
     {
         if (_closed || _overviewVisible == visible)
@@ -478,9 +517,7 @@ public sealed partial class TopBarWindow : Window
         {
             _windowSwitch.Allow();
             _desktopPanelClosingAt = 0;
-            SearchHit.Visibility = Visibility.Collapsed;
-            OverviewDesktops.Visibility = Visibility.Visible;
-            TopBarPopupMotion.Show(OverviewDesktops, _themes.ReduceMotion, slide: false);
+            ShowOverviewHeader();
         }
         else
         {
@@ -588,7 +625,7 @@ public sealed partial class TopBarWindow : Window
         {
             var caption = new TextBlock
             {
-                Text = desktop.Name,
+                Text = desktop.IsCurrent ? "✓ " + desktop.Name : desktop.Name,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 FontSize = 12,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
@@ -657,12 +694,24 @@ public sealed partial class TopBarWindow : Window
                 surface.Children.Add(actions);
             }
 
+            surface.Children.Add(new Border
+            {
+                Width = 3,
+                Height = 14,
+                Margin = new Thickness(0, 9, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                CornerRadius = new CornerRadius(2),
+                Background = (Brush)Root.Resources["GlazeBarCardAccentBrush"],
+                IsHitTestVisible = false,
+                Visibility = desktop.IsCurrent ? Visibility.Visible : Visibility.Collapsed,
+            });
             var card = new Border
             {
                 CornerRadius = new CornerRadius(9),
-                Background = (Brush)Root.Resources["GlazeTopBarPillBrush"],
-                BorderBrush = (Brush)Root.Resources[desktop.IsCurrent ? "GlazeBarCardAccentBrush" : "GlazeBarCardBorderBrush"],
-                BorderThickness = new Thickness(1),
+                Background = (Brush)Root.Resources[desktop.IsCurrent ? "GlazeBarCardSelectedBrush" : "GlazeBarCardFillBrush"],
+                BorderBrush = (Brush)Root.Resources["GlazeBarTextPrimaryBrush"],
+                BorderThickness = new Thickness(_themes.HighContrast ? 1 : 0),
                 Child = surface,
                 Tag = !desktop.IsCurrent ? desktop.Id : null,
             };
@@ -686,7 +735,7 @@ public sealed partial class TopBarWindow : Window
         }
         OverviewDesktopActions.Children.Add(new Border
         {
-            Background = (Brush)Root.Resources["GlazeTopBarPillBrush"],
+            Background = (Brush)Root.Resources["GlazeBarCardFillBrush"],
             CornerRadius = new CornerRadius(8),
             Child = add,
         });
@@ -696,14 +745,14 @@ public sealed partial class TopBarWindow : Window
 
     internal IReadOnlyList<PixelRect> GetOverviewBarBounds()
     {
-        if (!_overviewVisible || _closed)
+        if ((!_overviewVisible && !_taskViewBarVisible) || _closed)
         {
             return [];
         }
 
         var position = AppWindow.Position;
         var bar = new PixelRect(position.X, position.Y, _screenWidth, (int)Math.Round(BarHeight * _scale));
-        if (OverviewDesktopPanel.ActualWidth <= 0 || OverviewDesktopPanel.ActualHeight <= 0)
+        if (_taskViewBarVisible || OverviewDesktopPanel.ActualWidth <= 0 || OverviewDesktopPanel.ActualHeight <= 0)
         {
             return [bar];
         }
@@ -715,16 +764,45 @@ public sealed partial class TopBarWindow : Window
             (int)Math.Round(bounds.Height * _scale))];
     }
 
+    internal void HighlightOverviewDropTarget(Guid? desktop)
+    {
+        if (!_overviewVisible || _closed) return;
+        foreach (var card in OverviewDesktopButtons.Children.OfType<Border>())
+        {
+            if (card.Tag is not Guid id) continue;
+            var active = id == desktop;
+            card.Background = (Brush)Root.Resources[active ? "GlazeBarCardSelectedBrush" : "GlazeBarCardFillBrush"];
+            if (card.Child is Grid surface && surface.Children.LastOrDefault() is Border marker)
+            {
+                marker.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
+    }
+
     internal Guid? FindOverviewDesktop(double screenX, double screenY)
     {
         if (!_overviewVisible || _closed) return null;
         var position = AppWindow.Position;
         var point = new Point((screenX - position.X) / _scale, (screenY - position.Y) / _scale);
-        foreach (var card in OverviewDesktopButtons.Children.OfType<Border>())
+        var cards = OverviewDesktopButtons.Children.OfType<Border>().Select(card =>
+            (Card: card, Bounds: card.TransformToVisual(Root)
+                .TransformBounds(new Rect(0, 0, card.ActualWidth, card.ActualHeight)))).ToArray();
+        foreach (var item in cards)
         {
-            if (card.Tag is Guid target &&
-                card.TransformToVisual(Root).TransformBounds(new Rect(0, 0, card.ActualWidth, card.ActualHeight)).Contains(point))
-                return target;
+            if (item.Bounds.Contains(point)) return item.Card.Tag as Guid?;
+        }
+
+        // Extend below the last visible row, but never into neighboring columns or above cards.
+        if (cards.Length == 0) return null;
+        var panel = OverviewDesktopPanel.TransformToVisual(Root)
+            .TransformBounds(new Rect(0, 0, OverviewDesktopPanel.ActualWidth, OverviewDesktopPanel.ActualHeight));
+        var lastBottom = cards.Max(item => item.Bounds.Bottom);
+        foreach (var item in cards)
+        {
+            if (lastBottom - item.Bounds.Bottom <= 2 &&
+                OverviewDropTargeting.IsBelowCard(point.X, point.Y, item.Bounds.Left, item.Bounds.Right,
+                    Math.Max(lastBottom, panel.Bottom)))
+                return item.Card.Tag as Guid?;
         }
         return null;
     }
@@ -811,41 +889,48 @@ public sealed partial class TopBarWindow : Window
 
     private void FocusSearchCore(bool clearText)
     {
-        if (_closed)
-        {
-            return;
-        }
-        if (_hwnd == 0)
-        {
-            return;
-        }
-
+        if (_closed || _hwnd == 0 || _overviewVisible || _movingWindow != 0) return;
 
         _windowSwitch.Allow();
-        if (clearText)
-        {
-        }
-
+        if (clearText) ViewModel.ClearSearch();
+        ViewModel.CloseQuickSettings();
+        ViewModel.CloseCalendar();
         RevealImmediately();
 
-        // Окно показано без активации, а система запрещает фоновому процессу менять
-        // активное окно: просто Activate() мигал бы кнопкой на панели задач, и поле
-        // оставалось бы без клавиатуры. EnableInput присоединяет очереди ввода.
+        if (_searchFocusPending ||
+            SearchBox.FocusState != FocusState.Unfocused && OverlayWindow.IsActiveWindow(_hwnd))
+            return;
+
+        _searchFocusPending = true;
+        var request = ++_searchFocusRequest;
         EnableInput();
-
-        // Фокус ставится после того, как окно стало активным: сразу после вызова он уходил
-        // бы в ещё не готовое поле и курсор не появлялся.
-        _ = DispatcherQueue.TryEnqueue(() =>
+        if (!DispatcherQueue.TryEnqueue(() =>
         {
-            UpdateOverlayBounds();
-
-            if (SearchBox is not null)
+            if (_closed || request != _searchFocusRequest) return;
+            _searchFocusPending = false;
+            if (!_inputEnabled || !OverlayWindow.IsActiveWindow(_hwnd) ||
+                ViewModel.QuickSettings.IsOpen || ViewModel.Calendar.IsOpen)
             {
-                SearchBox.Focus(FocusState.Programmatic);
-                SearchBox.Select(SearchBox.Text.Length, 0);
+                RestoreInput();
+                return;
             }
-        });
+
+            UpdateOverlayBounds();
+            if (SearchBox.FocusState == FocusState.Unfocused && SearchBox.Focus(FocusState.Programmatic))
+                SearchBox.Select(SearchBox.Text.Length, 0);
+        }))
+        {
+            CancelSearchFocus();
+            RestoreInput();
+        }
     }
+
+    private void CancelSearchFocus()
+    {
+        _searchFocusPending = false;
+        _searchFocusRequest++;
+    }
+
 
     private void ConfigureOverlay()
     {
@@ -1006,7 +1091,7 @@ public sealed partial class TopBarWindow : Window
     /// </summary>
     private void OnRevealWatchTick(object? sender, object e)
     {
-        if (_closed || _hwnd == 0)
+        if (_closed || _taskViewBarVisible || _hwnd == 0)
         {
             return;
         }
@@ -1046,7 +1131,11 @@ public sealed partial class TopBarWindow : Window
 
         // Окно в режиме без активации не получает нажатий в элементы, поэтому клик
         // по строке поиска распознаётся по глобальному состоянию кнопки мыши.
-        if (_movingWindow == 0 && !_overviewVisible && !_windowSwitch.Pending && !_windowSwitch.Closing && !_inputEnabled && _reveal > 0.5 && OverlayWindow.IsLeftButtonDown() && IsCursorOverSearchBox())
+        var searchPointerDown = OverlayWindow.IsLeftButtonDown();
+        var searchPointerPressed = searchPointerDown && !_searchPointerWasDown;
+        _searchPointerWasDown = searchPointerDown;
+        if (searchPointerPressed && _movingWindow == 0 && !_overviewVisible && !_windowSwitch.Pending &&
+            !_windowSwitch.Closing && !_inputEnabled && _reveal > 0.5 && IsCursorOverSearchBox())
         {
             FocusSearchCore(clearText: false);
         }
@@ -1242,25 +1331,11 @@ public sealed partial class TopBarWindow : Window
     /// </summary>
     private bool IsCursorOverSearchBox()
     {
-        if (SearchBox is null ||
-            SearchBox.ActualWidth <= 0 ||
-            SearchBox.ActualHeight <= 0 ||
-            !OverlayWindow.TryGetCursorPosition(_hwnd, out var x, out var y))
-        {
-            return false;
-        }
-
-        var bounds = SearchBox
-            .TransformToVisual(null)
-            .TransformBounds(new Rect(0, 0, SearchBox.ActualWidth, SearchBox.ActualHeight));
-
-        var left = (int)Math.Round(bounds.X * _scale);
-        var top = (int)Math.Round(bounds.Y * _scale);
-        var right = (int)Math.Round((bounds.X + bounds.Width) * _scale);
-        var bottom = (int)Math.Round((bounds.Y + bounds.Height) * _scale);
-
-        return x >= left && x < right && y >= top && y < bottom;
+        return SearchHit.Visibility == Visibility.Visible &&
+            OverlayWindow.TryGetCursorPosition(_hwnd, out var x, out var y) &&
+            IsCursorOverElement(SearchHit, x, y);
     }
+
 
     /// <summary>
     /// Курсор над значком громкости. Наведение показывается той же плашкой, что и смена
@@ -1600,6 +1675,7 @@ public sealed partial class TopBarWindow : Window
     private void OnSearchPointerPressed(object sender, PointerRoutedEventArgs e)
     {
         // Клик не должен стирать уже набранный запрос: очистка — только по Ctrl K.
+        if (!e.GetCurrentPoint(SearchHit).Properties.IsLeftButtonPressed) return;
         if (DispatcherQueue.HasThreadAccess)
         {
             FocusSearchCore(clearText: false);
@@ -1681,9 +1757,8 @@ public sealed partial class TopBarWindow : Window
         {
             return;
         }
-        if (_hwnd == 0 ||
-            ViewModel.QuickSettings.IsOpen ||
-            ViewModel.Calendar.IsOpen)
+        if (_hwnd == 0 || _searchFocusPending || ViewModel.HasQuery ||
+            ViewModel.QuickSettings.IsOpen || ViewModel.Calendar.IsOpen)
         {
             return;
         }
@@ -1696,15 +1771,10 @@ public sealed partial class TopBarWindow : Window
         _inputEnabled = false;
         OverlayWindow.SetNonActivating(_hwnd, true);
 
-        if (SearchBox is { FocusState: not FocusState.Unfocused })
-        {
-            _ = ClockButton.Focus(FocusState.Programmatic);
-        }
-
         var previous = _previousForegroundHwnd;
         _previousForegroundHwnd = 0;
 
-        if (previous != 0 && !OverlayWindow.IsActiveWindow(previous))
+        if (previous != 0 && OverlayWindow.IsActiveWindow(_hwnd))
         {
             OverlayWindow.RestoreForegroundWindow(previous);
         }
@@ -2021,7 +2091,7 @@ public sealed partial class TopBarWindow : Window
         active.Clear();
         if (_overviewVisible) active.Add(OverviewDesktopPanel);
         if (_moveZonesVisible) active.Add(MoveLayoutPanel);
-        if (ViewModel.HasResults) active.Add(ResultsPanel);
+        if (ViewModel.HasQuery) active.Add(ResultsPanel);
         if (ViewModel.QuickSettings.IsOpen) active.Add(QuickSettingsPanel);
         if (ViewModel.Calendar.IsOpen) active.Add(CalendarPanel);
         if (_networkPanel is { IsPresented: true } network) active.Add(network);
@@ -2060,7 +2130,7 @@ public sealed partial class TopBarWindow : Window
                     }
 
                     if (inline == MoveLayoutPanel) MoveLayoutPanel.Conceal(false, CloseInline);
-                    else TopBarPopupMotion.Hide(inline, false, CloseInline, slide: inline != QuickSettingsPanel);
+                    else TopBarPopupMotion.Hide(inline, false, CloseInline, slide: inline != QuickSettingsPanel && inline != ResultsPanel);
                 }
                 continue;
             }
@@ -2089,7 +2159,7 @@ public sealed partial class TopBarWindow : Window
                 inline.Visibility = Visibility.Visible;
                 inline.IsHitTestVisible = true;
                 if (inline == MoveLayoutPanel) MoveLayoutPanel.Reveal(_themes.ReduceMotion);
-                else TopBarPopupMotion.Show(inline, _themes.ReduceMotion, slide: inline != QuickSettingsPanel);
+                else TopBarPopupMotion.Show(inline, _themes.ReduceMotion, slide: inline != QuickSettingsPanel && inline != ResultsPanel);
             }
         }
         if (_overviewVisible && _popupOrder.Count > 0 && !ReferenceEquals(_popupOrder[0], OverviewDesktopPanel))
@@ -2109,6 +2179,10 @@ public sealed partial class TopBarWindow : Window
             quickSettings = ResolveQuickSettingsPlacement();
         }
 
+        var search = ResolveSearchPopupPlacement();
+        if (SearchPill.Width != search.Width) SearchPill.Width = search.Width;
+        if (_popupOrder.Remove(ResultsPanel)) _popupOrder.Insert(0, ResultsPanel);
+
         double top = quickSettings?.Top ??
             (ReferenceEquals(_popupOrder.FirstOrDefault(), OverviewDesktopPanel) ? BarHeight - 4 : BarHeight + PopupGap);
         double inlineBottom = BarHeight;
@@ -2116,18 +2190,29 @@ public sealed partial class TopBarWindow : Window
         {
             if (popup is FrameworkElement panel)
             {
+                if (panel == ResultsPanel)
+                {
+                    if (panel.Width != search.Width) panel.Width = search.Width;
+                    if (panel.Height != search.Height) panel.Height = search.Height;
+                    if (panel.Margin.Top != search.Top) panel.Margin = new Thickness(0, search.Top, 0, 0);
+                    inlineBottom = Math.Max(inlineBottom, search.Top + search.Height);
+                    top = Math.Max(top, inlineBottom + PopupGap);
+                    continue;
+                }
+
+                var panelTop = panel == QuickSettingsPanel && quickSettings is { } fixedAnchor ? fixedAnchor.Top : top;
                 var margin = panel.Margin;
                 var right = panel == QuickSettingsPanel && quickSettings is { } anchored
                     ? anchored.Right : margin.Right;
-                if (margin.Top != top || margin.Right != right)
+                if (margin.Top != panelTop || margin.Right != right)
                 {
-                    panel.Margin = new Thickness(margin.Left, top, right, margin.Bottom);
+                    panel.Margin = new Thickness(margin.Left, panelTop, right, margin.Bottom);
                     _popupMeasurements.Remove(panel);
                 }
 
                 var width = panel == OverviewDesktopPanel
                     ? Math.Clamp(_screenWidth / _scale - 24, 140, 980)
-                    : panel == MoveLayoutPanel ? 330 : panel == ResultsPanel ? 440 : panel == CalendarPanel
+                    : panel == MoveLayoutPanel ? 330 : panel == CalendarPanel
                         ? Math.Min(CalendarWidth, Math.Max(240, _screenWidth / _scale - 16)) : QuickSettingsPlacement.PreferredWidth;
                 if (panel == QuickSettingsPanel && quickSettings is { } placement)
                 {
@@ -2165,12 +2250,12 @@ public sealed partial class TopBarWindow : Window
                     }
                     else
                     {
-                        measurement = (width, Math.Max(0, MeasurePanelHeight(panel, availableWidth) - top));
+                        measurement = (width, Math.Max(0, MeasurePanelHeight(panel, availableWidth) - panelTop));
                     }
                     _popupMeasurements[panel] = measurement;
                 }
-                inlineBottom = top + measurement.ContentHeight;
-                top = inlineBottom + PopupGap;
+                inlineBottom = Math.Max(inlineBottom, panelTop + measurement.ContentHeight);
+                top = Math.Max(top, inlineBottom + PopupGap);
                 continue;
             }
 
@@ -2189,6 +2274,13 @@ public sealed partial class TopBarWindow : Window
 
         _nextPopupTopDips = top;
         return inlineBottom;
+    }
+
+    private SearchPopupPlacement ResolveSearchPopupPlacement()
+    {
+        var screenHeight = _monitorTarget.Target?.Bounds.Height ?? DisplayArea.Primary.OuterBounds.Height;
+        return SearchPopupPlacement.Resolve(_screenWidth / _scale, screenHeight / _scale,
+            BarHeight, PopupGap, ViewModel.Results.Count);
     }
 
     private QuickSettingsPlacement ResolveQuickSettingsPlacement()
@@ -2239,11 +2331,13 @@ public sealed partial class TopBarWindow : Window
                 case VirtualKey.Down:
                     e.Handled = true;
                     ViewModel.MoveSelection(1);
+                    if (ViewModel.SelectedResult is { } next) ResultsList.ScrollIntoView(next);
                     break;
 
                 case VirtualKey.Up:
                     e.Handled = true;
                     ViewModel.MoveSelection(-1);
+                    if (ViewModel.SelectedResult is { } previous) ResultsList.ScrollIntoView(previous);
                     break;
 
                 default:
@@ -2261,11 +2355,7 @@ public sealed partial class TopBarWindow : Window
         try
         {
             if (e.ClickedItem is GlanceResultViewModel result)
-            {
-                ViewModel.SelectedResult = result;
-            }
-
-            await ViewModel.ActivateSelectedAsync();
+                await ViewModel.ActivateSelectedAsync(result);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -2361,7 +2451,7 @@ public sealed partial class TopBarWindow : Window
             return CalendarPanel;
         }
 
-        return ViewModel.HasResults ? ResultsPanel : null;
+        return ViewModel.HasQuery ? ResultsPanel : null;
     }
 
     /// <summary>
@@ -2369,6 +2459,14 @@ public sealed partial class TopBarWindow : Window
     /// и при смене активного окна: под панелью оказывается другой рабочий стол, окно
     /// приложения или страница, и цвет подписей должен следовать за ним.
     /// </summary>
+    private void ApplyPanelTheme()
+    {
+        var panel = OpenPanel();
+        _themes.ApplyFromSettings(Root, panel);
+        if (ReferenceEquals(panel, CalendarPanel))
+            ThemeApplicator.ApplyPopoverChildPalette(CalendarPanel, PlannerPane);
+    }
+
     private void RefreshGlassText()
     {
         if (_closed)
@@ -2376,7 +2474,7 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
-        _themes.ApplyFromSettings(Root, OpenPanel());
+        ApplyPanelTheme();
     }
 
     private void OnCalendarPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -2437,8 +2535,11 @@ public sealed partial class TopBarWindow : Window
     /// <summary>Левая кнопка «рабочий стол»: сворачивает все окна штатной командой оболочки.</summary>
     private void OnShowDesktopClick(object sender, RoutedEventArgs e) => DesktopActions.ShowDesktop();
 
-    /// <summary>Левая кнопка «рабочие столы»: открывает представление задач Windows.</summary>
-    private void OnTaskViewClick(object sender, RoutedEventArgs e) => DesktopActions.ShowTaskView();
+    private void OnTaskViewClick(object sender, RoutedEventArgs e)
+    {
+        if (Application.Current is not App app || !app.TryToggleTaskView())
+            DesktopActions.ShowTaskView();
+    }
 
     /// <summary>
     /// Кнопка «Закрыть Glaze Shell» в «Центре управления»: главное окно уходит в трей,
@@ -2463,6 +2564,7 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
+        CancelSearchFocus();
         OverlayWindow.SetNonActivating(_hwnd, true);
 
         if (OverlayWindow.TryGetForegroundWindow(out var active, out _) &&
@@ -2472,6 +2574,8 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
+        _inputEnabled = false;
+        _previousForegroundHwnd = 0;
         // Клик по рабочему столу или другому приложению — это «light dismiss»: поиск,
         // «Центр управления» и календарь закрываются вместе со своими панелями.
         ViewModel.CloseQuickSettings();
@@ -2499,7 +2603,7 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
-        _themes.ApplyFromSettings(Root, OpenPanel());
+        ApplyPanelTheme();
         ApplyBackdrop();
         _networkPanel?.RefreshBackdrop();
         _bluetoothPanel?.RefreshBackdrop();

@@ -358,18 +358,23 @@ internal sealed class ShellLinkData
 
     private static string? ReadString(byte[] bytes, ref int offset, bool unicode)
     {
-        if (offset >= bytes.Length)
+        if (bytes.Length - offset < sizeof(ushort))
         {
             offset = bytes.Length;
             return null;
         }
 
-        var start = offset;
-        var end = FindTerminator(bytes, start, unicode ? 2 : 1);
-        var value = unicode
-            ? Encoding.Unicode.GetString(bytes, start, end - start)
-            : AnsiEncoding.GetString(bytes, start, end - start);
-        offset = end + (unicode ? 2 : 1);
+        var characters = ReadUInt16(bytes, offset);
+        offset += sizeof(ushort);
+        var length = characters * (unicode ? 2 : 1);
+        if (length > bytes.Length - offset)
+        {
+            offset = bytes.Length;
+            return null;
+        }
+
+        var value = (unicode ? Encoding.Unicode : AnsiEncoding).GetString(bytes, offset, length);
+        offset += length;
         return value;
     }
 

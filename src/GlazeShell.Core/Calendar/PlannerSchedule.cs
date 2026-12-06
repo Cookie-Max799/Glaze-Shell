@@ -22,6 +22,17 @@ public static class PlannerSchedule
         };
     }
 
+    public static PlannerEntry[] AcknowledgeReminder(IEnumerable<PlannerEntry> entries, PlannerReminder reminder)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        ArgumentNullException.ThrowIfNull(reminder);
+
+        return entries.Select(entry => entry.Id == reminder.Entry.Id &&
+            (entry.ReminderAcknowledgedDate is not { } last || last < reminder.Occurrence)
+            ? entry with { ReminderAcknowledgedDate = reminder.Occurrence }
+            : entry).ToArray();
+    }
+
     public static IReadOnlyList<PlannerReminder> DueReminders(IEnumerable<PlannerEntry> entries, DateTime localNow)
     {
         ArgumentNullException.ThrowIfNull(entries);

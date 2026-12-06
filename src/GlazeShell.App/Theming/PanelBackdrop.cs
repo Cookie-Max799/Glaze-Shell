@@ -21,7 +21,7 @@ namespace GlazeShell.App.Theming;
 /// </remarks>
 public sealed class PanelBackdrop : SystemBackdrop, IDisposable
 {
-    private readonly Color _tint;
+    private Color _tint;
     private readonly double _tintOpacity;
     private readonly Action<SystemBackdropState>? _reportState;
     private SystemBackdropState? _lastState;
@@ -37,6 +37,17 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
         _tint = tint;
         _tintOpacity = Math.Clamp(tintOpacity, 0, 1);
         _reportState = reportState;
+    }
+
+    internal bool IsActive => _lastState == SystemBackdropState.Active;
+
+    internal void UpdateTint(Color tint)
+    {
+        if (_tint == tint) return;
+        _tint = tint;
+        if (_controller is not { } controller) return;
+        controller.TintColor = tint;
+        controller.FallbackColor = tint;
     }
 
     /// <summary>Поддерживает ли система Acrylic за окном.</summary>
@@ -87,7 +98,7 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
             _configuration = new SystemBackdropConfiguration
             {
                 IsInputActive = true,
-                Theme = GetDefaultSystemBackdropConfiguration(connectedTarget, xamlRoot).Theme
+                Theme = ReadRootTheme(xamlRoot)
             };
 
             _controller = new DesktopAcrylicController
@@ -113,6 +124,7 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
             // Панель тогда остаётся без backdrop: лучше плотный фон, чем падение оболочки.
             System.Diagnostics.Trace.WriteLine($"GlazeShell.PanelBackdrop: acrylic is unavailable. {exception}");
             Dispose();
+            _reportState?.Invoke(SystemBackdropState.Fallback);
         }
     }
 
@@ -136,9 +148,16 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
     {
         if (_configuration is not null)
         {
-            _configuration.Theme = GetDefaultSystemBackdropConfiguration(target, xamlRoot).Theme;
+            _configuration.Theme = ReadRootTheme(xamlRoot);
         }
     }
+
+    private static SystemBackdropTheme ReadRootTheme(XamlRoot root) => (root.Content as FrameworkElement)?.ActualTheme switch
+    {
+        ElementTheme.Light => SystemBackdropTheme.Light,
+        ElementTheme.Dark => SystemBackdropTheme.Dark,
+        _ => SystemBackdropTheme.Default,
+    };
 
     protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop disconnectedTarget)
     {

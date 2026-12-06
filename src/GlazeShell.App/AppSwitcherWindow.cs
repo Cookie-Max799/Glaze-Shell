@@ -6,6 +6,8 @@ using GlazeShell.Infrastructure.Logging;
 using GlazeShell.App.Theming;
 using GlazeShell.Core.Models;
 using GlazeShell.Core.Switching;
+using GlazeShell.Core.Theming;
+using GlazePalette = GlazeShell.App.Theming.GlazePalette;
 using GlazeShell.Windows.Switching;
 using GlazeShell.Windows.SystemStatus;
 using GlazeShell.Windows.WindowManagement;
@@ -20,7 +22,10 @@ using Windows.Graphics;
 
 namespace GlazeShell.App;
 
-internal sealed class AppSwitcherWindow : Window
+internal readonly record struct OverviewDesktopDrop(Guid Desktop, int EdgeDirection = 0, bool Create = false);
+
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001", Justification = "The Window.Closed handler disposes the edge cue.")]
+internal sealed partial class AppSwitcherWindow : Window
 {
     private const double Gap = 18;
     private const double TitleHeight = 30;
@@ -29,7 +34,7 @@ internal sealed class AppSwitcherWindow : Window
     private bool _desktopDetailsVisible;
     private double _overviewHeaderSpace;
     private Rect? _desktopPanelFootprint;
-    private double CardTop => _desktopDetailsVisible ? DesktopStripHeight : 0;
+    private double CardTop => !_desktopDetailsVisible ? 0 : _persistentOverview ? TaskDesktopStripHeight : DesktopStripHeight;
     private const double DesktopTopPadding = 44;
     private const double ResizeGripSize = 28;
     private const double StatusHeight = 26;
@@ -53,13 +58,32 @@ internal sealed class AppSwitcherWindow : Window
     private readonly JsonUserDataStore _store;
     private readonly FileLogger _logger;
     private bool _placementsDirty;
+    private readonly SolidColorBrush _overviewFill = new();
+    private readonly SolidColorBrush _overviewPrimary = new();
+    private readonly SolidColorBrush _overviewSecondary = new();
+    private readonly SolidColorBrush _overviewOutline = new();
+    private readonly SolidColorBrush _overviewPreview = new();
+    private readonly SolidColorBrush _overviewBase = new();
+    private readonly SolidColorBrush _overviewShade = new();
+    private global::Windows.UI.Color _overviewSelectedFill;
+    private readonly SolidColorBrush _overviewMarker = new();
+    private readonly SolidColorBrush _overviewAccent = new();
+    private readonly SolidColorBrush _overviewOnAccent = new();
     private readonly TextBlock _status = new() { HorizontalAlignment = HorizontalAlignment.Center, FontSize = 12 };
     private readonly Dictionary<(string Monitor, long Window, int ProcessId), Rect> _customBounds = [];
     private readonly Dictionary<string, BitmapImage> _desktopWallpapers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Task<IconPixels?>> _desktopIconRequests = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Task<double?>> _desktopLightSamples = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<PreviewTile> _tiles = [];
     private readonly DispatcherQueueTimer _pointerTimer;
     private readonly UiFrameLoop _motion;
+    private readonly DesktopEdgeCue _dropEdgeCue = new();
+    private IReadOnlyList<VirtualDesktopSlot> _dropDesktops = [];
+    private OverviewDesktopDrop? _hoveredDrop;
+    private long _dropCueStarted;
+    private bool _dropCueSettled;
+    private Border? _highlightedDesktop;
+    private string? _dropHintBackup;
     private readonly nint _hwnd;
     private IReadOnlyList<SwitchableWindow> _windows = [];
     private string _monitorId = string.Empty;
@@ -113,12 +137,12 @@ internal sealed class AppSwitcherWindow : Window
                 new Rect(placement.X, placement.Y, placement.Width, placement.Height);
         }
         _desktopStrip.Children.Add(_desktops);
-        var root = new Grid { Background = Brush("GlazeTopBarGlassBrush") };
+        var root = new Grid { Background = _overviewBase };
         Grid.SetRowSpan(_wallpaper, 2);
         root.Children.Add(_wallpaper);
         var shade = new Border
         {
-            Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(82, 10, 12, 23)),
+            Background = _overviewShade,
             IsHitTestVisible = false,
         };
         Grid.SetRowSpan(shade, 2);
@@ -130,7 +154,7 @@ internal sealed class AppSwitcherWindow : Window
         {
             Content = _desktopStrip,
             Visibility = Visibility.Collapsed,
-            Background = Brush("GlazeTopBarGlassBrush"),
+            Background = _overviewBase,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             HorizontalScrollMode = ScrollMode.Enabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -138,6 +162,8 @@ internal sealed class AppSwitcherWindow : Window
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Padding = new Thickness(Gap, DesktopTopPadding, Gap, 0),
         };
+        _desktopScroll.ViewChanged += (_, _) => OnTaskDesktopScrolled();
+        AttachTaskDesktopTray(root);
         root.Children.Add(_desktopScroll);
         Grid.SetRow(_cards, 1);
         root.Children.Add(_cards);
@@ -145,9 +171,29 @@ internal sealed class AppSwitcherWindow : Window
         _status.VerticalAlignment = VerticalAlignment.Bottom;
         _status.IsHitTestVisible = false;
         _status.Margin = new Thickness(Gap, 0, Gap, 4);
-        root.Children.Add(_status);
+        _status.Foreground = _overviewPrimary;
+        _status.TextTrimming = TextTrimming.CharacterEllipsis;
+        var statusBadge = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(Gap, 0, Gap, 4),
+            Padding = new Thickness(8, 3, 8, 3),
+            CornerRadius = new CornerRadius(8),
+            Background = _overviewFill,
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed,
+            Child = _status,
+        };
+        Grid.SetRow(statusBadge, 1);
+        root.Children.Add(statusBadge);
+        _status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+            statusBadge.Visibility = string.IsNullOrEmpty(_status.Text) ? Visibility.Collapsed : Visibility.Visible);
+        _status.Margin = new Thickness(0);
         themes.ApplyFromSettings(root, root);
         SystemBackdrop = themes.CreatePanelBackdrop(PanelSurface.TopBar);
+        root.PreviewKeyDown += OnPersistentOverviewTab;
+        root.KeyDown += OnPersistentOverviewKeyDown;
         Content = root;
         Title = "Glaze Shell — Обзор окон";
         AppWindow.IsShownInSwitchers = false;
@@ -178,31 +224,42 @@ internal sealed class AppSwitcherWindow : Window
             _pointerTimer.Stop();
             _previewRetry.Stop();
             _pointerTimer.Tick -= OnPointerTick;
+            ClearDropFeedback();
+            _dropEdgeCue.Dispose();
+            ClearTaskDesktopScenes();
             ClearThumbnails();
             (SystemBackdrop as IDisposable)?.Dispose();
         };
     }
 
+    private bool _persistentOverview;
+    internal event Action? PersistentDismissRequested;
+    internal event Action? PersistentSelectRequested;
+    internal event Action<int, bool>? PersistentMoveRequested;
     public event Action<int>? ItemActivated;
     internal event Action? PreviewInteractionCompleted;
     internal Action<nint>? KeepPanelsAbove { get; set; }
-    internal bool HasPressedPreview => _pressed is not null && OverlayWindow.IsLeftButtonDown();
+    internal bool HasPressedPreview => _pressed is not null;
 
     public event Action<VirtualDesktopSlot, bool>? EditDesktopRequested;
 
     public event Action<Guid>? DesktopSwitchRequested;
-    internal Func<int, Guid, bool>? MovePreviewToDesktop { get; set; }
+    internal Func<int, OverviewDesktopDrop, bool>? MovePreviewToDesktop { get; set; }
     internal Func<bool>? CanMovePreviewToDesktop { get; set; }
     internal Func<double, double, Guid?>? FindTopBarDesktop { get; set; }
-    private readonly Dictionary<Button, Guid> _desktopDropTargets = [];
+    internal Action<Guid?>? HighlightTopBarDesktop { get; set; }
+    private readonly Dictionary<Guid, (FrameworkElement Card, Border Badge)> _desktopDropTargets = [];
+    private FrameworkElement? _currentDesktopDropCard;
+    private bool _dropReady;
 
     public event Action? DesktopListChanged;
 
     public int Columns { get; private set; } = 1;
 
-    public bool ShowOverview(IReadOnlyList<SwitchableWindow> windows, int selectedIndex, MonitorInfo monitor, bool compactDesktopStrip)
+    public bool ShowOverview(IReadOnlyList<SwitchableWindow> windows, int selectedIndex, MonitorInfo monitor, bool compactDesktopStrip, bool persistent = false)
     {
         if (_presenting) HideOverview();
+        _persistentOverview = persistent;
         var bounds = monitor.Bounds;
         _scale = monitor.ScaleFactor;
         _monitorId = monitor.Id;
@@ -212,6 +269,7 @@ internal sealed class AppSwitcherWindow : Window
         _height = bounds.Height / _scale;
         _desktopStrip.MinWidth = Math.Max(0, _width - 2 * Gap);
         UpdateWallpaper();
+        UpdateOverviewPalette();
         var desktops = VirtualDesktopStrip.Read();
         if (desktops.FirstOrDefault(desktop => desktop.IsCurrent)?.Id is { } currentDesktop)
         {
@@ -224,9 +282,9 @@ internal sealed class AppSwitcherWindow : Window
         _previewOpacity = _themes.ReduceMotion ? 1 : 0;
         ((UIElement)Content).Opacity = _previewOpacity;
         _windows = windows;
-        SetDesktopDetails(!compactDesktopStrip);
+        SetDesktopDetails(persistent || !compactDesktopStrip);
         Refresh(windows, selectedIndex);
-        if (!OverlayWindow.IsAltKeyDown())
+        if (!persistent && !OverlayWindow.IsAltKeyDown())
         {
             HideOverview();
             return false;
@@ -238,6 +296,17 @@ internal sealed class AppSwitcherWindow : Window
         _desktopActionPressed = null;
         _leftDown = OverlayWindow.IsLeftButtonDown();
         _presenting = true;
+        if (persistent)
+        {
+            OverlayWindow.SetNonActivating(_hwnd, false);
+            Activate();
+            _ = OverlayWindow.ActivateForInput(_hwnd);
+            if (Content is Grid root)
+            {
+                root.IsTabStop = true;
+                _ = root.Focus(FocusState.Programmatic);
+            }
+        }
         _captureCursor = Math.Max(0, _tiles.FindIndex(tile => tile.Index == selectedIndex));
         OnPreviewTick();
         _previewRetry.Start();
@@ -246,15 +315,74 @@ internal sealed class AppSwitcherWindow : Window
         return true;
     }
 
+    internal Action<int>? PersistentTabRequested { get; set; }
+    internal Func<string, global::Windows.UI.Color?>? GetAttachedBarFill { get; set; }
+
+    private void OnPersistentOverviewTab(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
+    {
+        if (args.Key != global::Windows.System.VirtualKey.Tab || !_persistentOverview || !_presenting ||
+            _commitHandoff || _editingDesktop ||
+            IsOverviewKeyDown(global::Windows.System.VirtualKey.Control) ||
+            IsOverviewKeyDown(global::Windows.System.VirtualKey.Menu) ||
+            IsOverviewKeyDown(global::Windows.System.VirtualKey.LeftWindows) ||
+            IsOverviewKeyDown(global::Windows.System.VirtualKey.RightWindows)) return;
+
+        args.Handled = true;
+        if (_windows.Count == 0) return;
+        if (Content is Grid root) _ = root.Focus(FocusState.Programmatic);
+        PersistentTabRequested?.Invoke(IsOverviewKeyDown(global::Windows.System.VirtualKey.Shift) ? -1 : 1);
+    }
+
+    private static bool IsOverviewKeyDown(global::Windows.System.VirtualKey key) =>
+        (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(key) &
+            global::Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
+
+    private void OnPersistentOverviewKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
+    {
+        if (!_persistentOverview || !_presenting || _commitHandoff || _editingDesktop)
+            return;
+
+        switch (args.Key)
+        {
+            case global::Windows.System.VirtualKey.Escape:
+                PersistentDismissRequested?.Invoke();
+                break;
+            case global::Windows.System.VirtualKey.Enter when ReferenceEquals(args.OriginalSource, Content):
+                PersistentSelectRequested?.Invoke();
+                break;
+            case global::Windows.System.VirtualKey.Left:
+                PersistentMoveRequested?.Invoke(-1, false);
+                break;
+            case global::Windows.System.VirtualKey.Right:
+                PersistentMoveRequested?.Invoke(1, false);
+                break;
+            case global::Windows.System.VirtualKey.Up:
+                PersistentMoveRequested?.Invoke(-1, true);
+                break;
+            case global::Windows.System.VirtualKey.Down:
+                PersistentMoveRequested?.Invoke(1, true);
+                break;
+            default:
+                return;
+        }
+
+        args.Handled = true;
+    }
+
     private void SetDesktopDetails(bool visible)
     {
         _desktopDetailsVisible = visible;
+        var showTray = visible && _persistentOverview;
+        _taskDesktopTray.Visibility = showTray ? Visibility.Visible : Visibility.Collapsed;
+        _desktopScroll.Background = showTray ? null : _overviewBase;
+        _desktopScroll.Padding = new Thickness(Gap, showTray ? TaskViewGeometry.PreviewTop : DesktopTopPadding, Gap, 0);
         _desktopScroll.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         ((Grid)Content).RowDefinitions[0].Height = new GridLength(CardTop);
         if (visible)
         {
             PopulateDesktops(VirtualDesktopStrip.Read(), _windows);
         }
+        else ClearTaskDesktopScenes();
     }
 
     public void Refresh(IReadOnlyList<SwitchableWindow> windows, int selectedIndex)
@@ -429,8 +557,8 @@ internal sealed class AppSwitcherWindow : Window
     {
         _selectionAnimating = false;
         var progress = snap ? 1 : UiFrameLoop.Ease(UiFrameLoop.Progress(_selectionAt, 170));
-        var normal = ((SolidColorBrush)Brush("GlazeBorderBrush")).Color;
-        var selected = ((SolidColorBrush)Brush("GlazeAccentBrush")).Color;
+        var normal = _overviewFill.Color;
+        var selected = _overviewSelectedFill;
         foreach (var tile in _tiles)
         {
             var target = tile.Index == _selectedIndex ? 1.0 : 0.0;
@@ -440,9 +568,9 @@ internal sealed class AppSwitcherWindow : Window
             if (tile.Selection != value || snap)
             {
                 tile.Selection = value;
-                tile.Outline.Color = GlazePalette.WithAlpha(
-                    GlazePalette.Mix(normal, selected, value),
-                    (byte)Math.Round(normal.A + (selected.A - normal.A) * value));
+                tile.CaptionFill.Color = GlazePalette.Mix(normal, selected, value);
+                tile.Marker.Visibility = target > 0 ? Visibility.Visible : Visibility.Collapsed;
+                tile.Label.FontWeight = target > 0 ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
             }
         }
     }
@@ -482,11 +610,28 @@ internal sealed class AppSwitcherWindow : Window
         if (!_presenting || _commitHandoff) return;
 
         _commitHandoff = true;
+        ClearDropFeedback();
         _pointerTimer.Stop();
         _previewRetry.Stop();
         _desktopActionPressed = null;
         _pressed = null;
         _desktopScroll.Visibility = Visibility.Collapsed;
+        _taskDesktopTray.Visibility = Visibility.Collapsed;
+    }
+
+    internal bool AcquireCommitFocus()
+    {
+        if (!_presenting || !_commitHandoff) return false;
+
+        OverlayWindow.SetNonActivating(_hwnd, false);
+        try
+        {
+            return OverlayWindow.ActivateForInput(_hwnd, focusTarget: false) && OverlayWindow.IsActiveWindow(_hwnd);
+        }
+        finally
+        {
+            if (!_persistentOverview) OverlayWindow.SetNonActivating(_hwnd, true);
+        }
     }
 
     internal void BeginCommitTransition()
@@ -499,6 +644,7 @@ internal sealed class AppSwitcherWindow : Window
 
     public void HideOverview(bool animate = false)
     {
+        ClearDropFeedback();
         if (animate && _presenting && !_themes.ReduceMotion && ((UIElement)Content).Opacity > 0)
         {
             _pointerTimer.Stop();
@@ -507,6 +653,12 @@ internal sealed class AppSwitcherWindow : Window
             return;
         }
         _presenting = false;
+        if (_persistentOverview)
+        {
+            _persistentOverview = false;
+            OverlayWindow.SetNonActivating(_hwnd, true);
+            if (Content is Grid root) root.IsTabStop = false;
+        }
         _previewRetry.Stop();
         _motion.Stop();
         _commitAt = _appearAt = _pageAt = 0;
@@ -518,6 +670,7 @@ internal sealed class AppSwitcherWindow : Window
         _desktopActionPressed = null;
         _dragging = _resizing = false;
         OverlayWindow.HideWithoutActivation(_hwnd);
+        ClearTaskDesktopScenes();
         ClearThumbnails();
         _cards.Children.Clear();
         _tiles.Clear();
@@ -538,31 +691,73 @@ internal sealed class AppSwitcherWindow : Window
             : null;
     }
 
+    private void UpdateOverviewPalette()
+    {
+        // Sample before presenting the HWND: the real app underneath, not our own shade or desktop wallpaper.
+        var sampleWidth = Math.Min(_screen.Width, Math.Max(1, Pixels(480)));
+        var sampleHeight = Math.Min(_screen.Height, Math.Max(1, Pixels(120)));
+        var luminance = _themes.HighContrast ? null : ScreenLuminance.Read(
+            _screen.X + (_screen.Width - sampleWidth) / 2,
+            _screen.Y + (_screen.Height - sampleHeight) / 3, sampleWidth, sampleHeight);
+        var palette = _themes.GetDesktopStripColors(luminance);
+        _overviewFill.Color = palette.Fill;
+        if (_persistentOverview)
+            SetTaskDesktopTrayPalette(palette.Fill, GetAttachedBarFill?.Invoke(_monitorId), _themes.HighContrast);
+        _overviewPrimary.Color = palette.Primary;
+        _overviewSecondary.Color = palette.Secondary;
+        var highContrast = _themes.HighContrast;
+        var fill = ToCore(palette.Fill);
+        var secondary = ToCore(palette.Secondary);
+        var accent = ToCore(palette.Accent);
+        var light = fill.RelativeLuminance >= 0.30;
+        _overviewBase.Color = GlazePalette.WithAlpha(palette.Fill, highContrast ? (byte)255 : (byte)52);
+        _overviewShade.Color = GlazePalette.WithAlpha(palette.Fill, highContrast ? (byte)255 : light ? (byte)38 : (byte)85);
+        _overviewSelectedFill = highContrast ? palette.Fill :
+            ToPlatform(OverviewContrast.ButtonState(fill, secondary, accent, 0.30));
+        _overviewPreview.Color = highContrast ? palette.Fill : ToPlatform(GlazeColor.Mix(fill, secondary, 0.09));
+        _overviewOutline.Color = highContrast ? palette.Primary : ToPlatform(OverviewContrast.Separator(fill, secondary));
+        _overviewMarker.Color = ToPlatform(OverviewContrast.SelectionMarker(accent, fill, ToCore(_overviewSelectedFill)));
+        _overviewAccent.Color = ReadableOutline(palette.Accent, palette.Fill);
+        _overviewOnAccent.Color = GlazePalette.OnAccent(_overviewAccent.Color);
+        ((FrameworkElement)Content).RequestedTheme = highContrast ? ElementTheme.Default : light ? ElementTheme.Light : ElementTheme.Dark;
+    }
+
     private void PopulateDesktops(IReadOnlyList<VirtualDesktopSlot> desktops, IReadOnlyList<SwitchableWindow> currentWindows)
     {
         var palette = _themes.GetDesktopStripColors();
-        var fill = new SolidColorBrush(palette.Fill);
-        var primary = new SolidColorBrush(palette.Primary);
-        var secondary = new SolidColorBrush(palette.Secondary);
-        var border = new SolidColorBrush(palette.Border);
-        var accent = new SolidColorBrush(palette.Accent);
         var windowsByDesktop = VirtualDesktopStrip.ReadWindows();
+        if (_persistentOverview)
+            _taskDesktopTray.Width = TaskViewGeometry.AttachedTrayWidth(_width, TaskDesktopPreviewWidth, desktops.Count, Gap);
+        if (_hoveredDrop is { EdgeDirection: 0 }) ResetDropHighlight();
         _desktopActions.Clear();
         _desktopDropTargets.Clear();
+        _currentDesktopDropCard = null;
+        ClearTaskDesktopScenes();
         _desktops.Children.Clear();
         foreach (var desktop in desktops)
         {
+            var colors = new DesktopCardBrushes();
+            colors.Apply(palette.Fill, palette.Primary, palette.Secondary, palette.Accent, _themes.HighContrast);
+            var (fill, primary, secondary, accent) = (colors.Fill, colors.Primary, colors.Secondary, colors.Accent);
             var preview = new Grid { Background = fill };
             if (GetDesktopWallpaper(desktop) is { } wallpaper)
             {
                 preview.Children.Add(new Image { Source = wallpaper, Stretch = Stretch.UniformToFill });
+                if (wallpaper is BitmapImage { UriSource.IsFile: true } image && image.UriSource.LocalPath is { } path &&
+                    !string.Equals(path, _wallpaperPath, StringComparison.OrdinalIgnoreCase))
+                    ReadDesktopCardColors(path, colors);
             }
 
-            var windows = desktop.IsCurrent
-                ? currentWindows.Select(window => new DesktopWindowInfo(window.Title, window.ExecutablePath)).ToList()
-                : desktop.Id is { } deskId ? windowsByDesktop.GetValueOrDefault(deskId) : null;
+            var windows = desktop.Id is { } deskId && (!desktop.IsCurrent || _persistentOverview)
+                ? windowsByDesktop.GetValueOrDefault(deskId) : null;
+            if (desktop.IsCurrent && windows is not { Count: > 0 })
+            {
+                windows = currentWindows.Select(window => new DesktopWindowInfo(window.Title, window.ExecutablePath,
+                    _persistentOverview ? window.Handle : 0)).ToList();
+            }
             if (windows is { Count: > 0 })
             {
+                if (_persistentOverview) preview.Children.Add(BuildTaskDesktopScene(windows, colors));
                 var icons = new StackPanel
                 {
                     Orientation = Orientation.Horizontal,
@@ -597,29 +792,57 @@ internal sealed class AppSwitcherWindow : Window
                     Child = icons,
                 });
             }
-            else if (preview.Children.Count == 0)
+            else
             {
-                preview.Children.Add(new FontIcon
+                // Wallpaper can be bright and dark in the same image. Never put text directly on it.
+                var label = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+                label.Children.Add(new FontIcon { Glyph = "\uE7F4", FontSize = 11, Foreground = secondary });
+                label.Children.Add(new TextBlock { Text = "Нет окон", FontSize = 11, Foreground = secondary });
+                preview.Children.Add(new Border
                 {
-                    Glyph = "\uE7F4",
-                    FontSize = 24,
-                    Foreground = secondary,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Padding = new Thickness(7, 3, 7, 3),
+                    CornerRadius = new CornerRadius(7),
+                    Background = fill,
+                    Child = label,
                 });
             }
-            var card = new StackPanel { Width = 160, Spacing = 5 };
+            var cardWidth = _persistentOverview ? TaskDesktopPreviewWidth : 160;
+            var card = new StackPanel { Width = cardWidth, Spacing = 5 };
             var thumbnail = new Border
             {
-                Height = 86,
-                BorderBrush = desktop.IsCurrent ? accent : border,
-                BorderThickness = new Thickness(desktop.IsCurrent ? 2 : 1),
+                Height = _persistentOverview ? TaskDesktopPreviewHeight : 86,
+                Background = fill,
+                BorderBrush = primary,
+                BorderThickness = new Thickness(_themes.HighContrast ? 1 : 0),
                 CornerRadius = new CornerRadius(8),
                 Child = preview,
             };
+            var badge = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(6),
+                Padding = new Thickness(7, 3, 7, 3),
+                CornerRadius = new CornerRadius(8),
+                Background = accent,
+                IsHitTestVisible = false,
+                Visibility = desktop.IsCurrent ? Visibility.Visible : Visibility.Collapsed,
+                Child = new TextBlock
+                {
+                    Text = desktop.IsCurrent ? "✓ Текущий" : "↳ Перенести сюда",
+                    Foreground = colors.OnAccent,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    FontSize = 11,
+                },
+            };
+            preview.Children.Add(badge);
             if (desktop.Id is { } id)
             {
                 var open = new Button
                 {
-                    Width = 160,
+                    Width = cardWidth,
                     Padding = new Thickness(0),
                     BorderThickness = new Thickness(0),
                     Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
@@ -630,7 +853,7 @@ internal sealed class AppSwitcherWindow : Window
                 {
                     if (!desktop.IsCurrent) DesktopSwitchRequested?.Invoke(id);
                 });
-                if (!desktop.IsCurrent) _desktopDropTargets.Add(open, id);
+                if (!desktop.IsCurrent) _desktopDropTargets[id] = (card, badge);
                 var actions = new Grid();
                 actions.Children.Add(open);
                 if (desktop.CanEdit && desktops.Count > 1)
@@ -641,6 +864,7 @@ internal sealed class AppSwitcherWindow : Window
                     remove.HorizontalAlignment = HorizontalAlignment.Right;
                     remove.VerticalAlignment = VerticalAlignment.Top;
                     remove.Background = fill;
+                    StyleDesktopAction(remove, colors);
                     actions.Children.Add(remove);
                 }
 
@@ -651,9 +875,11 @@ internal sealed class AppSwitcherWindow : Window
                 card.Children.Add(thumbnail);
             }
 
+            var captionFill = desktop.IsCurrent ? colors.Selected : fill;
             var name = new TextBlock
             {
                 Text = desktop.Name,
+                FontWeight = desktop.IsCurrent ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
                 Foreground = primary,
                 TextAlignment = TextAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -665,7 +891,9 @@ internal sealed class AppSwitcherWindow : Window
                 caption.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 caption.ColumnDefinitions.Add(new ColumnDefinition());
                 caption.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                caption.Children.Add(CreateDesktopAction("Добавить рабочий стол слева", () => InsertDesktop(editableId, false), secondary));
+                var addLeft = CreateDesktopAction("Добавить рабочий стол слева", () => InsertDesktop(editableId, false), secondary);
+                StyleDesktopAction(addLeft, colors);
+                caption.Children.Add(addLeft);
                 var rename = new Button
                 {
                     Padding = new Thickness(3, 1, 3, 1),
@@ -676,14 +904,16 @@ internal sealed class AppSwitcherWindow : Window
                     Content = name,
                 };
                 BindDesktopAction(rename, "Переименовать " + desktop.Name, () => EditDesktopRequested?.Invoke(desktop, false));
+                StyleDesktopAction(rename, colors);
                 Grid.SetColumn(rename, 1);
                 caption.Children.Add(rename);
                 var addRight = CreateDesktopAction("Добавить рабочий стол справа", () => InsertDesktop(editableId, true), secondary);
+                StyleDesktopAction(addRight, colors);
                 Grid.SetColumn(addRight, 2);
                 caption.Children.Add(addRight);
                 card.Children.Add(new Border
                 {
-                    Background = fill,
+                    Background = captionFill,
                     CornerRadius = new CornerRadius(12),
                     Child = caption,
                 });
@@ -692,13 +922,99 @@ internal sealed class AppSwitcherWindow : Window
             {
                 card.Children.Add(new Border
                 {
-                    Background = fill,
+                    Background = captionFill,
                     CornerRadius = new CornerRadius(12),
                     Padding = new Thickness(5, 3, 5, 3),
                     Child = name,
                 });
             }
+            if (desktop.IsCurrent) _currentDesktopDropCard = card;
             _desktops.Children.Add(card);
+        }
+    }
+
+    private void ReadDesktopCardColors(string path, DesktopCardBrushes brushes)
+    {
+        var key = path + "|" + File.GetLastWriteTimeUtc(path).Ticks;
+        if (!_desktopLightSamples.TryGetValue(key, out var request))
+        {
+            if (_desktopLightSamples.Count >= 32) _desktopLightSamples.Clear();
+            request = Task.Run(() => SampleWallpaper(path));
+            _desktopLightSamples.Add(key, request);
+        }
+        _ = ApplyDesktopCardColorsAsync(request, brushes);
+    }
+
+    private async Task ApplyDesktopCardColorsAsync(Task<double?> request, DesktopCardBrushes brushes)
+    {
+        if (await request.ConfigureAwait(false) is not { } luminance) return;
+        _ = DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_themes.HighContrast) return;
+            var palette = _themes.GetDesktopStripColors(luminance);
+            brushes.Apply(palette.Fill, palette.Primary, palette.Secondary, palette.Accent, _themes.HighContrast);
+        });
+    }
+
+    private static double? SampleWallpaper(string path)
+    {
+        try
+        {
+            if (ShellIconProvider.TryGetThumbnail(path, 16) is not { Bgra.Length: >= 4 } pixels) return null;
+            var total = 0.0;
+            var count = 0;
+            for (var index = 0; index + 3 < pixels.Bgra.Length; index += 4)
+            {
+                total += new GlazeColor(pixels.Bgra[index + 2], pixels.Bgra[index + 1], pixels.Bgra[index]).RelativeLuminance;
+                count++;
+            }
+            return count == 0 ? null : total / count;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            return null;
+        }
+    }
+
+    private static void StyleDesktopAction(Button button, DesktopCardBrushes colors)
+    {
+        button.Foreground = colors.Primary;
+        button.Resources["ButtonForegroundPointerOver"] = colors.Primary;
+        button.Resources["ButtonForegroundPressed"] = colors.Primary;
+        button.Resources["ButtonBackgroundPointerOver"] = colors.Hover;
+        button.Resources["ButtonBackgroundPressed"] = colors.Pressed;
+    }
+
+    private static GlazeColor ToCore(global::Windows.UI.Color color) => new(color.R, color.G, color.B, color.A);
+
+    private static global::Windows.UI.Color ToPlatform(GlazeColor color) =>
+        global::Windows.UI.Color.FromArgb(color.A, color.R, color.G, color.B);
+
+    private static global::Windows.UI.Color ReadableOutline(global::Windows.UI.Color color, global::Windows.UI.Color fill) =>
+        ToPlatform(OverviewContrast.Outline(ToCore(color), ToCore(fill)));
+
+    private sealed class DesktopCardBrushes
+    {
+        public SolidColorBrush Fill { get; } = new();
+        public SolidColorBrush Primary { get; } = new();
+        public SolidColorBrush Secondary { get; } = new();
+        public SolidColorBrush Selected { get; } = new();
+        public SolidColorBrush Accent { get; } = new();
+        public SolidColorBrush OnAccent { get; } = new();
+        public SolidColorBrush Hover { get; } = new();
+        public SolidColorBrush Pressed { get; } = new();
+
+        public void Apply(global::Windows.UI.Color fill, global::Windows.UI.Color primary, global::Windows.UI.Color secondary,
+            global::Windows.UI.Color accent, bool highContrast)
+        {
+            Fill.Color = fill;
+            Primary.Color = primary;
+            Secondary.Color = secondary;
+            Selected.Color = highContrast ? fill : ToPlatform(OverviewContrast.ButtonState(ToCore(fill), ToCore(secondary), ToCore(accent), 0.24));
+            Accent.Color = ReadableOutline(accent, fill);
+            OnAccent.Color = GlazePalette.OnAccent(Accent.Color);
+            Hover.Color = ToPlatform(OverviewContrast.ButtonState(ToCore(fill), ToCore(secondary), ToCore(accent), 0.12));
+            Pressed.Color = ToPlatform(OverviewContrast.ButtonState(ToCore(fill), ToCore(secondary), ToCore(accent), 0.24));
         }
     }
 
@@ -735,7 +1051,7 @@ internal sealed class AppSwitcherWindow : Window
         {
             Glyph = "\uE737",
             FontSize = size - 3,
-            Foreground = foreground ?? Brush("GlazePanelCardTextSecondaryBrush"),
+            Foreground = foreground ?? _overviewSecondary,
         };
         var content = new Grid { Width = size, Height = size };
         content.Children.Add(glyph);
@@ -745,15 +1061,17 @@ internal sealed class AppSwitcherWindow : Window
         {
             var image = new Image { Stretch = Stretch.Uniform };
             content.Children.Add(image);
-            if (!_desktopIconRequests.TryGetValue(path, out var request))
+            var sizePixels = size * _scale <= 48 ? 48 : size * _scale <= 64 ? 64 : 96;
+            var cacheKey = $"{sizePixels}:{path}";
+            if (!_desktopIconRequests.TryGetValue(cacheKey, out var request))
             {
                 if (_desktopIconRequests.Count >= 128)
                 {
                     _desktopIconRequests.Clear();
                 }
 
-                request = Task.Run(() => ShellIconProvider.TryGetIcon(path, 32));
-                _desktopIconRequests.Add(path, request);
+                request = Task.Run(() => ShellIconProvider.TryGetIcon(path, sizePixels));
+                _desktopIconRequests.Add(cacheKey, request);
             }
 
             _ = ApplyDesktopIconAsync(request, image, glyph);
@@ -861,17 +1179,20 @@ internal sealed class AppSwitcherWindow : Window
                 return;
             }
 
-            var input = new TextBox { Text = desktop.Name, MaxLength = 128, Header = "Новое имя" };
+            var input = new TextBox { Text = desktop.Name, MaxLength = 128, Header = "Новое имя", Foreground = _overviewPrimary };
             var dialog = new ContentDialog
             {
                 XamlRoot = ((FrameworkElement)Content).XamlRoot,
                 Title = "Переименовать рабочий стол",
+                RequestedTheme = _themes.HighContrast ? ElementTheme.Default : ToCore(_overviewFill.Color).RelativeLuminance >= 0.3 ? ElementTheme.Light : ElementTheme.Dark,
+                Background = _overviewFill,
+                Foreground = _overviewPrimary,
                 PrimaryButtonText = "Сохранить",
                 CloseButtonText = "Отмена",
                 DefaultButton = ContentDialogButton.Primary,
                 Content = input,
             };
-            var error = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = _overviewPrimary };
             var fields = new StackPanel { Spacing = 8 };
             fields.Children.Add(input);
             fields.Children.Add(error);
@@ -897,7 +1218,13 @@ internal sealed class AppSwitcherWindow : Window
         {
             _editingDesktop = false;
             _desktopScroll.IsEnabled = true;
-            OverlayWindow.SetNonActivating(_hwnd, true);
+            OverlayWindow.SetNonActivating(_hwnd, !_persistentOverview);
+            if (_persistentOverview && _presenting)
+            {
+                _leftDown = OverlayWindow.IsLeftButtonDown();
+                _pointerTimer.Start();
+                if (Content is Grid root) _ = root.Focus(FocusState.Programmatic);
+            }
             RefreshPreviewLayers();
         }
     }
@@ -912,20 +1239,20 @@ internal sealed class AppSwitcherWindow : Window
             Text = "Удалить рабочий стол?",
             FontSize = 18,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Foreground = Brush("GlazePanelCardTextPrimaryBrush"),
+            Foreground = _overviewPrimary,
         };
         var message = new TextBlock
         {
             Text = $"«{desktop.Name}» будет закрыт. Открытые окна перейдут на соседний стол.",
             TextWrapping = TextWrapping.Wrap,
-            Foreground = Brush("GlazePanelCardTextSecondaryBrush"),
+            Foreground = _overviewSecondary,
         };
-        var cancel = new Button { Content = "Отмена" };
+        var cancel = new Button { Content = "Отмена", Background = _overviewFill, Foreground = _overviewPrimary, BorderBrush = _overviewOutline };
         var confirm = new Button
         {
             Content = "Удалить стол",
-            Background = Brush("AccentFillColorDefaultBrush"),
-            Foreground = Brush("TextOnAccentFillColorPrimaryBrush"),
+            Background = _overviewAccent,
+            Foreground = _overviewOnAccent,
         };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
         buttons.Children.Add(cancel);
@@ -947,8 +1274,10 @@ internal sealed class AppSwitcherWindow : Window
                     Width = 110,
                     Height = 58,
                     CornerRadius = new CornerRadius(7),
-                    Background = Brush("GlazeSurfaceBrush"),
-                    Child = CreateDesktopWindowIcon(window),
+                    Background = _overviewFill,
+                    BorderBrush = _overviewOutline,
+                    BorderThickness = new Thickness(1),
+                    Child = CreateDesktopWindowIcon(window, foreground: _overviewSecondary),
                 };
                 var card = new StackPanel { Width = 110, Spacing = 3 };
                 card.Children.Add(surface);
@@ -957,7 +1286,7 @@ internal sealed class AppSwitcherWindow : Window
                     Text = window.Title,
                     FontSize = 11,
                     TextTrimming = TextTrimming.CharacterEllipsis,
-                    Foreground = Brush("GlazePanelCardTextSecondaryBrush"),
+                    Foreground = _overviewSecondary,
                 });
                 previewRow.Children.Add(card);
                 previewTiles.Add((surface, window.WindowHandle));
@@ -984,8 +1313,8 @@ internal sealed class AppSwitcherWindow : Window
             Padding = new Thickness(18),
             CornerRadius = new CornerRadius(14),
             BorderThickness = new Thickness(1),
-            BorderBrush = Brush("GlazeBorderBrush"),
-            Background = Brush("GlazePanelCardBrush"),
+            BorderBrush = _overviewOutline,
+            Background = _overviewFill,
             Child = fields,
         };
         var overlay = new Grid
@@ -1081,6 +1410,7 @@ internal sealed class AppSwitcherWindow : Window
 
     private void BuildPage()
     {
+        ClearDropFeedback();
         ClearThumbnails();
         _cards.Children.Clear();
         _tiles.Clear();
@@ -1094,84 +1424,88 @@ internal sealed class AppSwitcherWindow : Window
             return;
         }
 
-        var rows = (count + Columns - 1) / Columns;
-        var widths = new double[count];
-        var heights = new double[count];
-        var rowWidths = new double[rows];
-        var rowHeights = new double[rows];
+        var area = new OverviewCardRect(0, _overviewHeaderSpace, _width,
+            Math.Max(1, AutomaticHeight - _overviewHeaderSpace));
+        var aspects = _windows.Skip(first).Take(count).Select(window => window.PreviewAspectRatio).ToArray();
+        var layout = OverviewCardLayout.Create(aspects, Columns, first, area, Gap, TitleHeight);
 
-        for (var i = 0; i < count; i++)
+        for (var i = 0; i < layout.Length; i++)
         {
-            var aspect = _windows[first + i].PreviewAspectRatio;
-            var weight = 1.0 / (1 + (first + i) * 0.38);
-            widths[i] = Math.Sqrt(weight * aspect);
-            heights[i] = Math.Sqrt(weight / aspect);
-            var row = i / Columns;
-            rowWidths[row] += widths[i];
-            rowHeights[row] = Math.Max(rowHeights[row], heights[i]);
-        }
-
-        var headerSpace = _overviewHeaderSpace;
-        var availableHeight = Math.Max(1, AutomaticHeight - headerSpace);
-
-        var scale = Math.Max(1, (availableHeight - (rows + 1) * Gap - rows * TitleHeight) / rowHeights.Sum());
-        for (var row = 0; row < rows; row++)
-        {
-            var columns = Math.Min(Columns, count - row * Columns);
-            scale = Math.Min(scale, Math.Max(1, _width - (columns + 1) * Gap) / rowWidths[row]);
-        }
-
-        var totalHeight = scale * rowHeights.Sum() + rows * TitleHeight + (rows - 1) * Gap;
-        var top = headerSpace + Math.Max(0, (availableHeight - totalHeight) / 2);
-        for (var row = 0; row < rows; row++)
-        {
-            var columns = Math.Min(Columns, count - row * Columns);
-            var sideSpace = _width - scale * rowWidths[row] - (columns - 1) * Gap;
-            var x = sideSpace / 2;
-            for (var column = 0; column < columns; column++)
+            var window = _windows[first + i];
+            if (_customBounds.TryGetValue((_monitorId, window.Handle, window.ProcessId), out var saved))
             {
-                var i = row * Columns + column;
-                var width = scale * widths[i];
-                var height = scale * heights[i] + TitleHeight;
-                AddCard(first + i, x, top, width, height);
-                x += width + Gap;
+                _ = OverviewCardLayout.TryKeepPlacement(layout, i, area,
+                    new OverviewCardRect(saved.X, saved.Y, saved.Width, saved.Height), Gap / 3);
             }
+        }
 
-            top += scale * rowHeights[row] + TitleHeight + Gap;
+        for (var i = 0; i < layout.Length; i++)
+        {
+            var bounds = layout[i];
+            AddCard(first + i, new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height));
         }
 
         RefreshPreviewLayers();
     }
 
-    private void AddCard(int index, double x, double y, double width, double height)
+    private void AddCard(int index, Rect bounds)
     {
         var window = _windows[index];
         var label = new TextBlock
         {
             Text = window.IsMinimized ? $"{window.Title} · свёрнуто" : window.Title,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            TextAlignment = TextAlignment.Center,
-            Margin = new Thickness(8, 0, 8, 0),
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Height = TitleHeight - 4,
-            Foreground = Brush("GlazeGlassTextPrimaryBrush"),
+            Margin = new Thickness(22, 0, ResizeGripSize + 4, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = _overviewPrimary,
+            FontSize = 13,
         };
+        ToolTipService.SetToolTip(label, label.Text);
+        var marker = new Border
+        {
+            Width = 4,
+            Height = 14,
+            Margin = new Thickness(9, 0, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            CornerRadius = new CornerRadius(2),
+            Background = _overviewMarker,
+            Visibility = Visibility.Collapsed,
+            IsHitTestVisible = false,
+        };
+        var captionFill = new SolidColorBrush(_overviewFill.Color);
+        var caption = new Grid
+        {
+            Background = captionFill,
+            Height = TitleHeight,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            CornerRadius = new CornerRadius(0, 0, 11, 11),
+        };
+        caption.Children.Add(label);
+        caption.Children.Add(marker);
         var content = new Grid();
-        content.Children.Add(label);
+        content.Children.Add(new Border
+        {
+            Margin = new Thickness(4, 4, 4, TitleHeight),
+            CornerRadius = new CornerRadius(8),
+            Background = _overviewPreview,
+            IsHitTestVisible = false,
+        });
         var card = new Border
         {
-            Width = width,
-            Height = height,
-            Background = Brush("GlazeGlassBrush"),
-            BorderThickness = new Thickness(2),
-            CornerRadius = new CornerRadius(10),
+            Width = bounds.Width,
+            Height = bounds.Height,
+            Background = _overviewFill,
+            BorderThickness = new Thickness(_themes.HighContrast ? 1 : 0),
+            BorderBrush = _overviewOutline,
+            CornerRadius = new CornerRadius(11),
             Child = content,
         };
         var grip = new TextBlock
         {
             Text = "◢",
             FontSize = 14,
-            Foreground = Brush("GlazePanelCardTextPrimaryBrush"),
+            Foreground = _overviewSecondary,
             Width = ResizeGripSize,
             TextAlignment = TextAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Right,
@@ -1179,24 +1513,19 @@ internal sealed class AppSwitcherWindow : Window
             Margin = new Thickness(0, 0, 3, 3),
         };
         ToolTipService.SetToolTip(grip, "Изменить размер. Перетащите угол или нажмите + / −");
-        content.Children.Add(grip);
-        var automatic = new Rect(x, y, width, height);
-        var placementKey = (_monitorId, window.Handle, window.ProcessId);
-        var bounds = _customBounds.TryGetValue(placementKey, out var saved)
-            ? ConstrainMove(saved, automatic)
-            : automatic;
+        caption.Children.Add(grip);
+        content.Children.Add(caption);
+
         var image = new Image
         {
             Stretch = Stretch.Uniform,
-            Margin = new Thickness(4, 4, 4, TitleHeight + 4),
+            Margin = new Thickness(6, 6, 6, TitleHeight + 2),
             IsHitTestVisible = false,
         };
-        content.Children.Insert(0, image);
-        var tile = new PreviewTile(index, window.Handle, card, bounds, image);
+        content.Children.Insert(1, image);
+        var tile = new PreviewTile(index, window.Handle, card, bounds, image, captionFill, marker, label);
         tile.ZIndex = _previewOrder.GetValueOrDefault((window.Handle, window.ProcessId));
         Canvas.SetZIndex(card, tile.ZIndex);
-        tile.Outline.Color = ((SolidColorBrush)Brush("GlazeBorderBrush")).Color;
-        card.BorderBrush = tile.Outline;
         _tiles.Add(tile);
         _cards.Children.Add(card);
         ApplyTileBounds(tile, bounds);
@@ -1216,6 +1545,7 @@ internal sealed class AppSwitcherWindow : Window
                 if (_pressed is not null)
                 {
                     _pressed = null;
+                    ClearDropFeedback();
                     SavePlacements();
                     PreviewInteractionCompleted?.Invoke();
                 }
@@ -1278,6 +1608,12 @@ internal sealed class AppSwitcherWindow : Window
             if (!_dragging)
             {
                 _dragging = true;
+                if (!_resizing && CanMovePreviewToDesktop?.Invoke() == true)
+                {
+                    _dropDesktops = VirtualDesktopStrip.Read();
+                    _dropHintBackup = _status.Text;
+                    _status.Text = "Перетащи окно под карточку стола или к краю экрана";
+                }
                 RaisePreview(tile);
             }
             var bounds = _resizing
@@ -1286,34 +1622,37 @@ internal sealed class AppSwitcherWindow : Window
                     ClampDimension(_pressBounds.Height + dy, CanvasHeight - _pressBounds.Y, 75)), _pressBounds)
                 : ConstrainMove(new Rect(_pressBounds.X + dx, _pressBounds.Y + dy,
                     _pressBounds.Width, _pressBounds.Height), tile.Bounds);
+            if (!_resizing && _dropHintBackup is not null)
+                UpdateDropFeedback(FindDesktopDrop(x, y));
             if (bounds == tile.Bounds)
             {
                 return;
             }
             ApplyTileBounds(tile, bounds);
             RefreshPreviewLayers();
-            var placementKey = (_monitorId, tile.Handle, _windows[tile.Index].ProcessId);
-            _customBounds[placementKey] = bounds;
-            _placementsDirty = true;
             return;
         }
 
         _pressed = null;
         if (_dragging)
         {
-            if (!_resizing && CanMovePreviewToDesktop?.Invoke() == true && MovePreviewToDesktop is { } move)
+            var target = _resizing || _dropHintBackup is null ? null : FindDesktopDrop(x, y);
+            var armed = target is { } hit && CanCommitDesktopDrop(hit);
+            ClearDropFeedback();
+            if (armed && target is { Target: var drop })
             {
-                var (button, _) = FindDesktopAction(clientX, clientY);
-                var target = button is not null && _desktopDropTargets.TryGetValue(button, out var desktop)
-                    ? desktop : FindTopBarDesktop?.Invoke(_screen.X + x, _screen.Y + y);
-                if (target is null && (x <= 16 || x >= _screen.Width - 16))
-                    target = VirtualDesktopStrip.AdjacentDesktop(VirtualDesktopStrip.Read(), x <= 16 ? -1 : 1);
-                if (target is { } id && move(tile.Index, id))
+                if (MovePreviewToDesktop?.Invoke(tile.Index, drop) != true)
                 {
-                    PreviewInteractionCompleted?.Invoke();
-                    return;
+                    ApplyTileBounds(tile, _pressBounds);
+                    RefreshPreviewLayers();
+
+                    _status.Text = "Не удалось подтвердить перенос окна.";
                 }
+                PreviewInteractionCompleted?.Invoke();
+                return;
             }
+            _customBounds[(_monitorId, tile.Handle, _windows[tile.Index].ProcessId)] = tile.Bounds;
+            _placementsDirty = true;
             SavePlacements();
         }
         else if (wasDown && tile == HitTile(point))
@@ -1321,6 +1660,133 @@ internal sealed class AppSwitcherWindow : Window
             ItemActivated?.Invoke(tile.Index);
         }
         PreviewInteractionCompleted?.Invoke();
+    }
+
+    private readonly record struct DropHit(OverviewDesktopDrop Target, bool Soft);
+
+    private DropHit? FindDesktopDrop(int x, int y)
+    {
+        if (CanMovePreviewToDesktop?.Invoke() != true || x < 0 || y < 0 || x >= _screen.Width || y >= _screen.Height)
+            return null;
+
+        var point = new Point(x / _scale, y / _scale);
+        var deltaX = point.X - _pressPoint.X;
+        var deltaY = point.Y - CardTop - _pressPoint.Y;
+        var approachesStrip = deltaY <= -12;
+
+        if (_desktopDetailsVisible && point.Y <= CardTop + OverviewDropTargeting.ReachBelowCard &&
+            point.X >= Gap && point.X < _width - Gap)
+        {
+            if (_currentDesktopDropCard is { } current)
+            {
+                var currentBounds = DesktopDropBounds(current);
+                if (currentBounds.Contains(point) ||
+                    OverviewDropTargeting.IsBelowCard(point.X, point.Y, currentBounds.Left, currentBounds.Right, currentBounds.Bottom))
+                    return null;
+            }
+
+            DropHit? soft = null;
+            foreach (var (id, (card, _)) in _desktopDropTargets)
+            {
+                var bounds = DesktopDropBounds(card);
+                if (bounds.Contains(point)) return new(new OverviewDesktopDrop(id), Soft: false);
+                if (approachesStrip && OverviewDropTargeting.IsBelowCard(point.X, point.Y, bounds.Left, bounds.Right, bounds.Bottom))
+                    soft = new(new OverviewDesktopDrop(id), Soft: true);
+            }
+            if (soft is not null) return soft;
+        }
+
+        if (FindTopBarDesktop?.Invoke(_screen.X + x, _screen.Y + y) is { } desktop)
+        {
+            var bars = GetOverviewBarBounds?.Invoke();
+            var lowerReach = bars is { Count: > 1 } && _screen.Y + y >= bars[1].Y + bars[1].Height;
+            if (!lowerReach || approachesStrip)
+                return new(new OverviewDesktopDrop(desktop), Soft: lowerReach);
+        }
+
+        var direction = OverviewDropTargeting.SideDirection(point.X, _width, deltaX, deltaY);
+        if (direction == 0) return null;
+        if (VirtualDesktopStrip.ResolveEdgeTarget(_dropDesktops, direction) is { } target)
+            return new(new OverviewDesktopDrop(target.Desktop, direction, target.Create), Soft: true);
+        return VirtualDesktopStrip.AdjacentDesktop(_dropDesktops, direction) is { } adjacent
+            ? new DropHit(new OverviewDesktopDrop(adjacent, direction), Soft: true) : null;
+    }
+
+    private Rect DesktopDropBounds(FrameworkElement card) => card.TransformToVisual((UIElement)Content)
+        .TransformBounds(new Rect(0, 0, card.ActualWidth, card.ActualHeight));
+
+    private bool CanCommitDesktopDrop(DropHit hit) => !hit.Soft ||
+        OverviewDropTargeting.CanCommitForgivingTarget(hit.Target == _hoveredDrop,
+            System.Diagnostics.Stopwatch.GetElapsedTime(_dropCueStarted).TotalMilliseconds);
+
+    private void UpdateDropFeedback(DropHit? hit)
+    {
+        var drop = hit?.Target;
+        var changed = drop != _hoveredDrop;
+        if (changed)
+        {
+            ResetDropHighlight();
+            _hoveredDrop = drop;
+            _dropCueStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            _dropCueSettled = false;
+            if (drop is { EdgeDirection: 0 } card)
+            {
+                if (_desktopDropTargets.TryGetValue(card.Desktop, out var item))
+                {
+                    _highlightedDesktop = item.Badge;
+                    item.Badge.Visibility = Visibility.Visible;
+                }
+                HighlightTopBarDesktop?.Invoke(card.Desktop);
+            }
+        }
+        var ready = hit is { } candidate && CanCommitDesktopDrop(candidate);
+        if (changed || _dropReady != ready)
+        {
+            _dropReady = ready;
+            _status.Text = drop switch
+            {
+                null => "Перетащи окно под карточку стола или к краю экрана",
+                _ when !ready => "Задержи окно здесь на мгновение",
+                { Create: true } => "Отпусти, чтобы создать стол и перенести окно",
+                { } target => "Отпусти, чтобы перенести окно: " +
+                    (_dropDesktops.FirstOrDefault(desk => desk.Id == target.Desktop)?.Name ?? "другой рабочий стол"),
+            };
+        }
+        if (_dropCueSettled || drop is not { EdgeDirection: not 0 } side) return;
+
+        var progress = _themes.ReduceMotion ? 1 : UiFrameLoop.Ease(UiFrameLoop.Progress(_dropCueStarted, 255));
+        var screen = new PixelRect(_screen.X, _screen.Y, _screen.Width, _screen.Height);
+        if (_dropEdgeCue.ShowFrame(screen, screen, side.EdgeDirection, side.Create, progress,
+            ToCueColor(_overviewFill.Color), ToCueColor(_overviewAccent.Color), ToCueColor(_overviewPrimary.Color)))
+        {
+            OverlayWindow.RaiseTopMost(_dropEdgeCue.Handle);
+            _dropCueSettled = progress >= 1;
+        }
+    }
+
+    private static uint ToCueColor(global::Windows.UI.Color color) =>
+        ((uint)color.R << 16) | ((uint)color.G << 8) | color.B;
+
+    private void ResetDropHighlight()
+    {
+        _hoveredDrop = null;
+        if (_highlightedDesktop is { } badge)
+        {
+            badge.Visibility = Visibility.Collapsed;
+            _highlightedDesktop = null;
+        }
+        HighlightTopBarDesktop?.Invoke(null);
+        _dropEdgeCue.Hide();
+    }
+
+    private void ClearDropFeedback()
+    {
+        if (_dropHintBackup is null) return;
+        ResetDropHighlight();
+        _dropReady = false;
+        _dropDesktops = [];
+        _status.Text = _dropHintBackup;
+        _dropHintBackup = null;
     }
 
     public PixelRect? GetSelectionBounds(int index)
@@ -1405,7 +1871,7 @@ internal sealed class AppSwitcherWindow : Window
 
     internal void UpdateDesktopPanelLayout()
     {
-        if (_presenting && !Nullable.Equals(ReadDesktopPanelFootprint(), _desktopPanelFootprint))
+        if (_presenting && _pressed is null && !Nullable.Equals(ReadDesktopPanelFootprint(), _desktopPanelFootprint))
         {
             Refresh(_windows, _selectedIndex);
         }
@@ -1567,6 +2033,7 @@ internal sealed class AppSwitcherWindow : Window
 
     private void RefreshPreviewLayers()
     {
+        RefreshTaskViewThumbnails(resample: false);
         foreach (var tile in _tiles)
         {
             UpdateThumbnail(tile);
@@ -1577,6 +2044,7 @@ internal sealed class AppSwitcherWindow : Window
     {
         if (!_presenting || _commitHandoff || _commitAt != 0) return;
 
+        RefreshTaskViewThumbnails(resample: true);
         var now = Environment.TickCount64;
         if (_frameCapture is { IsCompleted: true } capture)
         {
@@ -1659,6 +2127,7 @@ internal sealed class AppSwitcherWindow : Window
 
     private void RefreshThumbnailOpacity()
     {
+        RefreshTaskViewThumbnails(resample: false);
         var opacity = ThumbnailOpacity;
         foreach (var tile in _tiles)
         {
@@ -1826,7 +2295,7 @@ internal sealed class AppSwitcherWindow : Window
             icon.HorizontalAlignment = HorizontalAlignment.Center;
             icon.VerticalAlignment = VerticalAlignment.Center;
             icon.Margin = new Thickness(0, 0, 0, TitleHeight);
-            ((Grid)tile.Border.Child).Children.Insert(0, icon);
+            ((Grid)tile.Border.Child).Children.Insert(1, icon);
             tile.Fallback = icon;
         }
 
@@ -1843,10 +2312,13 @@ internal sealed class AppSwitcherWindow : Window
         }
     }
 
-    private sealed class PreviewTile(int index, long handle, Border border, Rect bounds, Image snapshot)
+    private sealed class PreviewTile(int index, long handle, Border border, Rect bounds, Image snapshot,
+        SolidColorBrush captionFill, Border marker, TextBlock label)
     {
         public int Index { get; } = index;
-        public SolidColorBrush Outline { get; } = new();
+        public SolidColorBrush CaptionFill { get; } = captionFill;
+        public Border Marker { get; } = marker;
+        public TextBlock Label { get; } = label;
         public double Selection { get; set; }
         public double SelectionFrom { get; set; }
         public long Handle { get; } = handle;
@@ -1866,5 +2338,4 @@ internal sealed class AppSwitcherWindow : Window
         public int ZIndex { get; set; }
     }
 
-    private static Brush Brush(string key) => (Brush)Microsoft.UI.Xaml.Application.Current.Resources[key];
 }

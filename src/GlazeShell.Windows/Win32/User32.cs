@@ -198,6 +198,7 @@ internal static class User32
     internal const nint HwndTop = 0;
     internal const nint HwndBottom = 1;
     internal const nint HwndTopmost = -1;
+    internal const nint HwndNoTopmost = -2;
     internal const nint HwndNotTopmost = -2;
     internal const uint AsfwAny = 0xFFFF_FFFF;
 
@@ -291,6 +292,8 @@ internal static class User32
     internal const uint SwpShowWindow = 0x0040;
     internal const uint SwpHideWindow = 0x0080;
     internal const uint SwpNoActivate = 0x0010;
+    internal const uint SwpNoOwnerZOrder = 0x0200;
+    internal const uint SwpNoSendChanging = 0x0400;
     internal const uint SwpFrameChanged = 0x0020;
     internal const uint SwpAsyncWindowPos = 0x4000;
 
@@ -488,6 +491,23 @@ internal static class User32
     /// </summary>
     [DllImport("user32.dll", ExactSpelling = true)]
     internal static extern short GetAsyncKeyState(int virtualKey);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInputInfo
+    {
+        internal uint Size;
+        internal uint Time;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetLastInputInfo(ref LastInputInfo input);
+
+    internal static uint? ReadLastInputStamp()
+    {
+        var input = new LastInputInfo { Size = (uint)Marshal.SizeOf<LastInputInfo>() };
+        return GetLastInputInfo(ref input) ? input.Time : null;
+    }
 
     internal const int VkLeftWindows = 0x5B;
     internal const int VkRightWindows = 0x5C;

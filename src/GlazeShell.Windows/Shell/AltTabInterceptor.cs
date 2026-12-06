@@ -246,7 +246,8 @@ public sealed class AltTabInterceptor : IDisposable
             return User32.LlhcBlocked;
         }
 
-        if (key == User32.VkTab && altHeld)
+        if (key == User32.VkTab && altHeld &&
+            !IsKeyDown(User32.VkLeftWindows) && !IsKeyDown(User32.VkRightWindows))
         {
             _altDown = true;
 

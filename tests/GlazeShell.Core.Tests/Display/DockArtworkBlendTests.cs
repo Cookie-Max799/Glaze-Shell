@@ -23,6 +23,24 @@ public sealed class DockArtworkBlendTests
     }
 
     [TestMethod]
+    public void OverlappingArtworkKeepsUnderlyingOwnerAtTransparentPixels()
+    {
+        var pixels = new byte[6 * 4];
+        var owners = new int[6];
+        var viewport = new Rectangle(0, 0, 5, 1);
+        var lower = new byte[] { 70, 50, 30, 200 };
+        var upper = new byte[] { 0, 0, 0, 0, 20, 10, 5, 100 };
+
+        Assert.IsTrue(DockArtworkBlend.Render(pixels, 6, new Rectangle(1, 0, 3, 1),
+            viewport, default, 0, lower, 1, 1, 1, owners: owners, owner: 1));
+        Assert.IsTrue(DockArtworkBlend.Render(pixels, 6, new Rectangle(2, 0, 4, 1),
+            viewport, default, 0, upper, 2, 1, 1, owners: owners, owner: 2));
+
+        int[] expected = [0, 1, 1, 2, 2, 0];
+        CollectionAssert.AreEqual(expected, owners);
+    }
+
+    [TestMethod]
     public void WholeArtworkHasNoGlassSeamAndMovesByFractionsOfAPixel()
     {
         var pixels = new byte[8 * 8 * 4];

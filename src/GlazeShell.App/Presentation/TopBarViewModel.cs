@@ -14,6 +14,7 @@ using GlazeShell.Windows.SystemStatus;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace GlazeShell.App.Presentation;
 
@@ -37,6 +38,7 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
 
     /// <summary>Подпись рабочего стола: его окно тоже становится foreground-окном.</summary>
     private const string DesktopName = "Рабочий стол";
+    private const string DesktopIconKey = "shell:desktop";
 
     /// <summary>Логический размер значка в левой плитке: совпадает с разметкой (16 DIP).</summary>
     private const double AppIconDips = 16;
@@ -64,6 +66,7 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
 
     private string _appName = DefaultAppName;
     private ImageSource? _appIcon;
+    private SvgImageSource? _desktopIcon;
     private string? _appIconPath;
     private readonly Dictionary<string, ImageSource> _iconCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ImageSource> _resultIconCache = new(StringComparer.OrdinalIgnoreCase);
@@ -309,7 +312,11 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
     public string AppName
     {
         get => _appName;
-        private set => Set(ref _appName, value);
+        private set
+        {
+            if (Set(ref _appName, value))
+                OnPropertyChanged(nameof(AppInitial));
+        }
     }
 
     /// <summary>
@@ -495,14 +502,23 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         set => Set(ref _selectedResult, value);
     }
 
-    /// <summary>Есть ли результаты: панель результатов показывается только при них.</summary>
+    /// <summary>Есть ли найденные результаты.</summary>
     public bool HasResults => Results.Count > 0;
 
     /// <summary>В строке поиска есть запрос (не только пробелы).</summary>
     public bool HasQuery => !string.IsNullOrWhiteSpace(_searchText);
 
-    /// <summary>Показывать «ничего не найдено»: запрос есть, список просканирован, совпадений нет.</summary>
-    public bool ShowEmptyState => HasQuery && !HasResults && _catalog.IsApplicationListLoaded;
+    /// <summary>Показать текст о текущем состоянии поиска над пустой выдачей.</summary>
+    public bool ShowSearchMessage => HasQuery && !HasResults;
+
+    public string SearchMessage => _searchFailed
+        ? "Не удалось выполнить поиск"
+        : _appliedSearchGeneration != _searchGeneration || !_catalog.IsApplicationListLoaded
+            ? "Ищу приложения…"
+            : "Ничего не найдено";
+
+    private bool _searchFailed;
+    private bool _activatingSearchResult;
 
     /// <summary>
     /// Просьба вывести главное окно Glaze Shell (команда <c>open-shell</c>). Окно
@@ -564,9 +580,11 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
     /// Открывает выбранный результат: запускает приложение, переключает окно, открывает
     /// страницу настроек или выполняет команду. Строка поиска очищается, панель скрывается.
     /// </summary>
-    public async Task ActivateSelectedAsync()
+    public async Task ActivateSelectedAsync(GlanceResultViewModel? clicked = null)
     {
+        if (_activatingSearchResult || !HasQuery) return;
         var generation = _searchGeneration;
+        if (clicked is not null && _appliedSearchGeneration != generation) return;
         if (_appliedSearchGeneration != generation)
         {
             await _searchTask;
@@ -576,11 +594,10 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
             }
         }
 
-        if (SelectedResult is not { } selected)
-        {
-            return;
-        }
+        var selected = clicked ?? SelectedResult;
+        if (_activatingSearchResult || selected is null || !Results.Contains(selected)) return;
 
+        _activatingSearchResult = true;
         var result = selected.Result;
         ClearSearch();
 
@@ -612,12 +629,19 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         {
             Trace.WriteLine($"GlazeShell.Glance: opening '{result.Id}' failed. {exception}");
         }
+        finally
+        {
+            _activatingSearchResult = false;
+        }
     }
 
     private async Task UpdateResultsAsync()
     {
         var query = _searchText;
         var generation = ++_searchGeneration;
+        _searchFailed = false;
+        OnPropertyChanged(nameof(ShowSearchMessage));
+        OnPropertyChanged(nameof(SearchMessage));
         if (string.IsNullOrWhiteSpace(query))
         {
             ApplyResults([]);
@@ -656,6 +680,11 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
             Trace.WriteLine($"GlazeShell.Glance: search failed. {exception}");
+            if (generation == _searchGeneration)
+            {
+                _searchFailed = true;
+                ApplyResults([]);
+            }
         }
     }
 
@@ -706,7 +735,8 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         {
             OnPropertyChanged(nameof(HasResults));
         }
-        OnPropertyChanged(nameof(ShowEmptyState));
+        OnPropertyChanged(nameof(ShowSearchMessage));
+        OnPropertyChanged(nameof(SearchMessage));
 
         if (ShowAppIcons)
         {
@@ -880,6 +910,7 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         if (window is null)
         {
             AppName = DefaultAppName;
+            ApplyAppIcon(Environment.ProcessPath);
             return;
         }
 
@@ -897,7 +928,7 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         if (IsDesktop(resolved))
         {
             AppName = DesktopName;
-            ApplyAppIcon(null);
+            ApplyAppIcon(DesktopIconKey);
             return;
         }
 
@@ -929,6 +960,14 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         }
 
         _appIconPath = path;
+
+        if (path == DesktopIconKey && SystemIcons.TryGetUri(DesktopIconKey) is { } desktopUri)
+        {
+            // The desktop is an Explorer surface, not an Explorer app window.
+            // Keep the vector independent of the executable icon and its DPI raster cache.
+            AppIcon = _desktopIcon ??= new SvgImageSource { UriSource = desktopUri };
+            return;
+        }
 
         if (string.IsNullOrWhiteSpace(path))
         {

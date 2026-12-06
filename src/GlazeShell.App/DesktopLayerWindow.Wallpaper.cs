@@ -53,7 +53,14 @@ public sealed partial class DesktopLayerWindow
         if (_wallpaperState == state) return;
         _wallpaperState = state;
         var color = appearance.Color;
-        WallpaperSurface.Background = new SolidColorBrush(Color.FromArgb(255, (byte)color, (byte)(color >> 8), (byte)(color >> 16)));
+        var background = new Core.Theming.GlazeColor((byte)color, (byte)(color >> 8), (byte)(color >> 16));
+        WallpaperSurface.Background = new SolidColorBrush(Color.FromArgb(255, background.R, background.G, background.B));
+        var luminance = (fileExists ? DesktopWallpaper.Luminance : null) ?? background.RelativeLuminance;
+        var darkLabels = luminance >= 0.30;
+        ((SolidColorBrush)Root.Resources["DesktopLabelForeground"]).Color = darkLabels
+            ? Color.FromArgb(255, 24, 19, 34) : Color.FromArgb(255, 255, 252, 250);
+        ((SolidColorBrush)Root.Resources["DesktopLabelShadow"]).Color = darkLabels
+            ? Color.FromArgb(217, 255, 255, 255) : Color.FromArgb(217, 26, 20, 34);
         WallpaperSurface.Clip = new RectangleGeometry
         {
             Rect = new global::Windows.Foundation.Rect(0, 0, monitor.Width / scale, monitor.Height / scale),

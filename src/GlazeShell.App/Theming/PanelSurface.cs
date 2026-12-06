@@ -13,5 +13,7 @@ public enum PanelSurface
     Dock,
 
     /// <summary>Меню «Пуск»: большая панель слева по центру экрана.</summary>
+    Popup,
+
     StartMenu,
 }

@@ -65,7 +65,7 @@ internal sealed class ShellLinkBuilder
         var flags = FlagIsUnicode
                     | (_includeTargetIdList ? FlagHasLinkTargetIdList : 0u)
                     | (!_includeTarget ? 0u : _useRelativePath ? 0u : FlagHasLinkInfo)
-                    | FlagHasName
+                    | (name is null ? 0u : FlagHasName)
                     | (!_includeTarget || !_useRelativePath ? 0u : FlagHasRelativePath)
                     | (WorkingDirectory is null ? 0u : FlagHasWorkingDir)
                     | (Arguments is null ? 0u : FlagHasArguments)
@@ -164,14 +164,6 @@ internal sealed class ShellLinkBuilder
         }
     }
 
-    private static byte[] ToUnicode(string value)
-    {
-        var bytes = Encoding.Unicode.GetBytes(value);
-        var result = new byte[bytes.Length + 2];
-        bytes.CopyTo(result, 0);
-        return result;
-    }
-
     private static void AppendString(List<byte> target, string? value)
     {
         if (value is null)
@@ -179,7 +171,10 @@ internal sealed class ShellLinkBuilder
             return;
         }
 
-        target.AddRange(ToUnicode(value));
+        ushort characters = checked((ushort)value.Length);
+        target.Add((byte)characters);
+        target.Add((byte)(characters >> 8));
+        target.AddRange(Encoding.Unicode.GetBytes(value));
     }
 
     private static void WriteUInt16(byte[] bytes, int offset, int value)

@@ -299,7 +299,7 @@ public sealed partial class DesktopLayerWindow
                     {
                         AutoArrange = false,
                         Placements = _grid.Placements.Where(p => !changed.ContainsKey(p.Key))
-                            .Concat(changed.Select(p => new DesktopGridPlacement(p.Key, p.Value.X, p.Value.Y))).ToArray(),
+                            .Concat(changed.Select(p => new DesktopGridPlacement(p.Key, p.Value.X, p.Value.Y, UniformSpacing: true))).ToArray(),
                     });
                 }
                 if (_pressedIcon is { } icon && IconsHost.ContainerFromItem(icon) is FrameworkElement tile)

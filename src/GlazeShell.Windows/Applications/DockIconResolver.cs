@@ -29,8 +29,8 @@ public static class DockIconResolver
         if (await TryImageFileAsync(shortcutIcon, size).ConfigureAwait(false) is { } linkedImage) return linkedImage;
         if (await TryImageFileAsync(executable, size).ConfigureAwait(false) is { } pinnedImage) return pinnedImage;
 
-        var explicitIcon = IgnoreFailure(() => ShellIconProvider.TryReadResourceIcon(icon, identity.IconIndex))
-            ?? IgnoreFailure(() => ShellIconProvider.TryReadResourceIcon(shortcutIcon, shortcut?.IconIndex ?? 0));
+        var explicitIcon = IgnoreFailure(() => ShellIconProvider.TryReadResourceIcon(icon, identity.IconIndex, size))
+            ?? IgnoreFailure(() => ShellIconProvider.TryReadResourceIcon(shortcutIcon, shortcut?.IconIndex ?? 0, size));
         if (explicitIcon is not null) return explicitIcon;
 
         if (executable is not null && Path.GetExtension(executable).Equals(".url", StringComparison.OrdinalIgnoreCase) &&
@@ -41,20 +41,31 @@ public static class DockIconResolver
         {
             var packageIcon = IgnoreFailure(() => ComApartment.Run(
                 () => ShellIconProvider.TryGetApplicationIcon(identity.AppUserModelId, size)));
-            if (packageIcon is not null) return packageIcon;
-            if (await TryPackageLogoAsync(identity, size).ConfigureAwait(false) is { } packageLogo) return packageLogo;
+            if (LongestEdge(packageIcon) >= size) return packageIcon;
+            var packageLogo = await TryPackageLogoAsync(identity, size).ConfigureAwait(false);
+            if (PreferLarger(packageIcon, packageLogo) is { } branded) return branded;
         }
 
         // Real executable/target resource before the generic Shell file-type icon.
-        return IgnoreFailure(() => ShellIconProvider.TryGetWindowIcon(windowId))
-            ?? IgnoreFailure(() => ShellIconProvider.TryReadResourceIcon(running, 0))
-            ?? IgnoreFailure(() => ShellIconProvider.TryReadResourceIcon(target, 0))
-            ?? IgnoreFailure(() => ShellIconProvider.TryReadResourceIcon(executable, 0))
+        var window = IgnoreFailure(() => ShellIconProvider.TryGetWindowIcon(windowId));
+        if (LongestEdge(window) >= size) return window;
+
+        var resource = IgnoreFailure(() => ShellIconProvider.TryReadResourceIcon(running, 0, size))
+            ?? IgnoreFailure(() => ShellIconProvider.TryReadResourceIcon(target, 0, size))
+            ?? IgnoreFailure(() => ShellIconProvider.TryReadResourceIcon(executable, 0, size));
+        // A genuine app/window icon is preferable to a generic file-type shell image.
+        return PreferLarger(window, resource)
             ?? IgnoreFailure(() => ComApartment.Run(() => ShellIconProvider.TryGetIcon(icon, size)
                 ?? ShellIconProvider.TryGetIcon(running, size)
                 ?? ShellIconProvider.TryGetIcon(target, size)
                 ?? ShellIconProvider.TryGetIcon(executable, size)));
     }
+
+    internal static IconPixels? PreferLarger(IconPixels? preferred, IconPixels? alternate) =>
+        LongestEdge(alternate) > LongestEdge(preferred) ? alternate : preferred;
+
+    private static int LongestEdge(IconPixels? pixels) =>
+        pixels is null ? 0 : Math.Max(pixels.Width, pixels.Height);
 
     private static async Task<IconPixels?> TryPackageLogoAsync(DockIconIdentity identity, int size)
     {
@@ -93,7 +104,7 @@ public static class DockIconResolver
     private static async Task<IconPixels?> TryImageFileAsync(string? path, int size)
     {
         if (path is null || Path.GetExtension(path).ToUpperInvariant() is not
-            (".PNG" or ".BMP" or ".ICO" or ".JPG" or ".JPEG" or ".GIF" or ".TIFF" or ".WEBP"))
+            (".PNG" or ".BMP" or ".JPG" or ".JPEG" or ".GIF" or ".TIFF" or ".WEBP"))
             return null;
 
         try

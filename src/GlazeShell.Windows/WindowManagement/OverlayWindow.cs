@@ -760,6 +760,22 @@ public static class OverlayWindow
     public static bool ApplyRoundedRegions(nint hwnd, IReadOnlyList<PixelRegion> regions) =>
         ApplyRoundedRegions(hwnd, regions, exactRectangles: false);
 
+    public static bool ApplyRoundedRegion(nint hwnd, PixelRegion region, bool redraw)
+    {
+        var rect = region.Bounds;
+        if (hwnd == 0 || rect.Width <= 0 || rect.Height <= 0) return false;
+
+        var diameter = Math.Clamp(region.CornerRadius, 0, Math.Min(rect.Width, rect.Height) / 2) * 2;
+        var shape = Gdi32.CreateRoundRectRgn(rect.X, rect.Y, rect.X + rect.Width + 1,
+            rect.Y + rect.Height + 1, diameter, diameter);
+        if (shape == 0) return false;
+
+        if (User32.SetWindowRgn(hwnd, shape, redraw) != 0) return true;
+
+        _ = Gdi32.DeleteObject(shape);
+        return false;
+    }
+
     public static bool ApplyRoundedRegions(nint hwnd, IReadOnlyList<PixelRegion> regions, bool exactRectangles)
     {
         if (hwnd == 0 || regions is null || regions.Count == 0)

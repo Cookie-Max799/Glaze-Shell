@@ -15,6 +15,16 @@
         плотнее полосы.
     -->
     <Grid x:Name="Root" Padding="20" UseLayoutRounding="True" Background="{StaticResource GlazeTopBarGlassBrush}">
+        <Grid.Resources>
+            <SolidColorBrush x:Key="GlazePopoverPrimary" Color="#191D2D" />
+            <SolidColorBrush x:Key="GlazePopoverSecondary" Color="#414759" />
+            <SolidColorBrush x:Key="GlazePopoverAccent" Color="#4C35AC" />
+            <SolidColorBrush x:Key="GlazePopoverCard" Color="#ECEFF7" />
+            <SolidColorBrush x:Key="GlazePopoverElevated" Color="#E2E7F5" />
+            <SolidColorBrush x:Key="GlazePopoverBorder" Color="#703C4F76" />
+            <SolidColorBrush x:Key="GlazePopoverSelected" Color="#D8DFF3" />
+            <SolidColorBrush x:Key="GlazePopoverTrack" Color="#75414C65" />
+        </Grid.Resources>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -27,7 +37,7 @@
             Margin="0,0,0,10"
             FontSize="18"
             FontWeight="SemiBold"
-            Foreground="{StaticResource GlazePanelTextPrimaryBrush}"
+            Foreground="{StaticResource GlazePopoverPrimary}"
             Text="Bluetooth" />
 
         <StackPanel Grid.Row="1" Spacing="3" Margin="0,0,0,14">
@@ -35,11 +45,11 @@
                 x:Name="StatusText"
                 FontSize="13"
                 FontWeight="SemiBold"
-                Foreground="{StaticResource GlazePanelTextPrimaryBrush}" />
+                Foreground="{StaticResource GlazePopoverPrimary}" />
             <TextBlock
                 x:Name="SubtitleText"
                 FontSize="11"
-                Foreground="{StaticResource GlazePanelTextSecondaryBrush}" />
+                Foreground="{StaticResource GlazePopoverSecondary}" />
         </StackPanel>
 
         <Grid Grid.Row="2">
@@ -50,20 +60,20 @@
                             <Border
                                 Padding="12,10"
                                 Margin="0,0,0,6"
-                                Background="{StaticResource GlazePanelCardBrush}"
-                                BorderBrush="{StaticResource GlazeBorderBrush}"
+                                Background="{StaticResource GlazePopoverCard}"
+                                BorderBrush="{StaticResource GlazePopoverBorder}"
                                 BorderThickness="1"
                                 CornerRadius="10">
                                 <StackPanel Spacing="3">
                                     <TextBlock
                                         FontSize="13"
                                         FontWeight="SemiBold"
-                                        Foreground="{StaticResource GlazePanelCardTextPrimaryBrush}"
+                                        Foreground="{StaticResource GlazePopoverPrimary}"
                                         Text="{Binding Name}"
                                         TextTrimming="CharacterEllipsis" />
                                     <TextBlock
                                         FontSize="11"
-                                        Foreground="{StaticResource GlazePanelCardTextSecondaryBrush}"
+                                        Foreground="{StaticResource GlazePopoverSecondary}"
                                         Text="{Binding Status}" />
                                 </StackPanel>
                             </Border>
@@ -78,7 +88,7 @@
                 HorizontalAlignment="Center"
                 VerticalAlignment="Top"
                 FontSize="12"
-                Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
+                Foreground="{StaticResource GlazePopoverSecondary}"
                 Text="Нет сопряжённых устройств"
                 Visibility="Collapsed" />
         </Grid>
@@ -87,10 +97,12 @@
             Grid.Row="3"
             HorizontalAlignment="Stretch"
             HorizontalContentAlignment="Center"
+            Background="{StaticResource GlazePopoverElevated}"
+            Foreground="{StaticResource GlazePopoverPrimary}"
             Click="OnOpenSettings">
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <FontIcon FontSize="14" Glyph="&#xE713;" />
-                <TextBlock FontSize="12" Text="Настройки Bluetooth" />
+                <FontIcon Foreground="{StaticResource GlazePopoverPrimary}" FontSize="14" Glyph="&#xE713;" />
+                <TextBlock Foreground="{StaticResource GlazePopoverPrimary}" FontSize="12" Text="Настройки Bluetooth" />
             </StackPanel>
         </Button>
     </Grid>

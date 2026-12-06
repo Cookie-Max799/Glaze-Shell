@@ -39,6 +39,7 @@ public sealed partial class NetworkPanelWindow : Window
     private readonly ThemeApplicator _themes;
     private bool _closed;
     private bool _presented;
+    private double? _behindLuminance;
     private int _preparedWidth = 1;
     private int _preparedHeight = 1;
     private readonly uint _ownProcessId = (uint)Environment.ProcessId;
@@ -74,7 +75,7 @@ public sealed partial class NetworkPanelWindow : Window
 
         // Схема подписей читается по фону под панелью, а он известен только после показа
         // и раскладки: до этого ActualWidth ещё нулевой.
-        Root.Loaded += (_, _) => _themes.ApplyFromSettings(Root, Root);
+        Root.Loaded += (_, _) => _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _behindLuminance);
 
         // Панель забирает фокус при показе, поэтому любой клик вне её — по рабочему столу,
         // верхней панели или приложению — уводит фокус. Таймер замечает это и закрывает
@@ -103,7 +104,7 @@ public sealed partial class NetworkPanelWindow : Window
         previous?.Dispose();
         _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar) as PanelBackdrop;
         SystemBackdrop = _backdrop;
-        _themes.ApplyFromSettings(Root, Root);
+        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _behindLuminance);
     }
 
     /// <summary>
@@ -225,6 +226,8 @@ public sealed partial class NetworkPanelWindow : Window
         var height = (int)Math.Round(HeightDips * scale);
         var margin = (int)Math.Round(8 * scale);
         var x = Math.Clamp(iconX - (width / 2), screenLeft + margin, screenLeft + screenWidth - width - margin);
+        if (!_presented && _themes.TransparencyEnabled && !_themes.HighContrast)
+            _behindLuminance = GlazeShell.Windows.SystemStatus.ScreenLuminance.Read(x, popupTop, width, height);
         AppWindow.MoveAndResize(new RectInt32(x, popupTop, width, height));
         _preparedWidth = Math.Max(1, width);
         _preparedHeight = Math.Max(1, height);
@@ -235,12 +238,12 @@ public sealed partial class NetworkPanelWindow : Window
         Activate();
         OverlayWindow.ActivateForInput(hwnd);
         _dismissTimer?.Start();
-        _themes.ApplyFromSettings(Root, Root);
+        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _behindLuminance);
 
         await RefreshAsync(version);
         if (!_closed && _anchor.IsCurrent(version))
         {
-            _themes.ApplyFromSettings(Root, Root);
+            _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _behindLuminance);
         }
     }
 

@@ -8,7 +8,9 @@ namespace GlazeShell.App.Presentation;
 /// </summary>
 internal static class ShellTargets
 {
-    internal static void Open(string target)
+    internal static void Open(string target) => _ = OpenAndGetProcessId(target);
+
+    internal static int? OpenAndGetProcessId(string target)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(target);
 
@@ -19,10 +21,12 @@ internal static class ShellTargets
                 FileName = target,
                 UseShellExecute = true,
             });
+            return process?.Id;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
             Trace.WriteLine($"GlazeShell.ShellTargets: opening '{target}' failed. {exception}");
+            return null;
         }
     }
 

@@ -42,16 +42,28 @@ public static class WindowsUiRestorer
 
     internal static bool PositionAboveDesktopHost(nint hwnd, nint host)
     {
-        if (hwnd == 0 || host == 0 || hwnd == host) return false;
-        var preceding = User32.GetWindow(host, User32.GwPreviousWindow);
-        if (preceding == hwnd) return true;
-        var insertAfter = preceding != 0 &&
-            (User32.GetWindowLongPtr(preceding, User32.GwlExStyle) & User32.WsExTopmost) == 0
-            ? preceding : User32.HwndTop;
-        if (!User32.SetWindowPos(hwnd, insertAfter, 0, 0, 0, 0,
-            User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate)) return false;
-        return User32.GetWindow(host, User32.GwPreviousWindow) == hwnd;
+        if (hwnd == 0 || host == 0 || hwnd == host || IsTopmost(host)) return false;
+        const uint flags = User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate |
+            User32.SwpNoOwnerZOrder | User32.SwpNoSendChanging;
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            if (IsTopmost(hwnd) && !User32.SetWindowPos(hwnd, User32.HwndNoTopmost, 0, 0, 0, 0, flags))
+                return false;
+
+            var preceding = User32.GetWindow(host, User32.GwPreviousWindow);
+            if (preceding == hwnd) return true;
+            var anchor = preceding != 0 && !IsTopmost(preceding) ? preceding : User32.HwndNoTopmost;
+            if (User32.SetWindowPos(hwnd, anchor, 0, 0, 0, 0, flags) &&
+                !IsTopmost(hwnd) && User32.GetWindow(host, User32.GwPreviousWindow) == hwnd)
+                return true;
+        }
+
+        return false;
     }
+
+    private static bool IsTopmost(nint hwnd) =>
+        (User32.GetWindowLongPtr(hwnd, User32.GwlExStyle) & User32.WsExTopmost) != 0;
 
     /// <summary>
     /// Возвращает системную панель задач и иконки рабочего стола на место.

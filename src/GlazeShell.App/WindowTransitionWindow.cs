@@ -13,6 +13,7 @@ internal enum WindowTransitionKind
 {
     OpenFromOverview,
     MinimizeToOverview,
+    OpenFromDesktop,
 }
 
 internal sealed class WindowTransitionWindow : Window
@@ -33,7 +34,7 @@ internal sealed class WindowTransitionWindow : Window
     private PixelRect? _lastRegion;
     private bool _backdropsInRegion;
 
-    private bool IsOpening => _kind == WindowTransitionKind.OpenFromOverview;
+    private bool IsOpening => _kind is WindowTransitionKind.OpenFromOverview or WindowTransitionKind.OpenFromDesktop;
 
     public WindowTransitionWindow()
     {
@@ -54,6 +55,12 @@ internal sealed class WindowTransitionWindow : Window
 
     public Task PlayAsync(nint window, PixelRect? source, WindowTransitionKind kind)
     {
+        // Opening from a desktop icon is optional and cannot interrupt the switcher.
+        if (kind == WindowTransitionKind.OpenFromDesktop && _completion is not null)
+        {
+            return Task.CompletedTask;
+        }
+
         Finish();
         if (!DesktopThumbnail.CanUseLiveSource(window) || !OverlayWindow.TryGetWindowBounds(window, out _target))
         {
@@ -68,7 +75,7 @@ internal sealed class WindowTransitionWindow : Window
         var top = Math.Min(initial.Y, end.Y);
         var right = Math.Max(initial.X + initial.Width, end.X + end.Width);
         var bottom = Math.Max(initial.Y + initial.Height, end.Y + end.Height);
-        var backdrops = IsOpening ? SwitchableApplicationProvider.GetTransitionBackdrops(window, _target) : [];
+        var backdrops = kind == WindowTransitionKind.OpenFromOverview ? SwitchableApplicationProvider.GetTransitionBackdrops(window, _target) : [];
         foreach (var (_, bounds) in backdrops)
         {
             left = Math.Min(left, bounds.X);
@@ -123,7 +130,12 @@ internal sealed class WindowTransitionWindow : Window
             if (OverlayWindow.IsActiveWindow(_sourceWindow) || UiFrameLoop.Progress(_landingAt, 84) >= 1) Finish();
             return;
         }
-        var time = UiFrameLoop.Progress(_start, 420);
+        if (IsOpening && !OverlayWindow.IsActiveWindow(_sourceWindow))
+        {
+            Finish();
+            return;
+        }
+        var time = UiFrameLoop.Progress(_start, _kind == WindowTransitionKind.OpenFromDesktop ? 320 : 420);
         if (!ApplyFrame(time))
         {
             Finish();
@@ -133,7 +145,7 @@ internal sealed class WindowTransitionWindow : Window
         {
             if (IsOpening) _landingAt = Stopwatch.GetTimestamp();
             else Finish();
-            _completion?.TrySetResult();
+            // Opening completes in Finish after the native overlay is hidden.
         }
     }
 

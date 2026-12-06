@@ -161,7 +161,7 @@ internal sealed class LanguageToastWindow : Window
         _root.BorderBrush = (Brush)Application.Current.Resources["GlazeBorderBrush"];
         _code.Foreground = (Brush)Application.Current.Resources["GlazeGlassTextPrimaryBrush"];
         _name.Foreground = (Brush)Application.Current.Resources["GlazeGlassTextSecondaryBrush"];
-        _themes.ApplyFromSettings(_root, _root);
+        _themes.ApplyFromSettings(_root, _root, PanelSurface.Popup);
         _code.Text = code;
         _name.Text = name;
         _code.Visibility = centered ? Visibility.Collapsed : Visibility.Visible;

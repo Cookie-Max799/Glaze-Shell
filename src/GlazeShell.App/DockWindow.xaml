@@ -17,10 +17,14 @@
     -->
     <Grid x:Name="Root" Background="Transparent" UseLayoutRounding="True">
         <Grid.Resources>
+            <SolidColorBrush x:Key="GlazeDockTipFill" Color="#24232A" />
+            <SolidColorBrush x:Key="GlazeDockTipText" Color="#FAF9FC" />
+            <SolidColorBrush x:Key="GlazeDockSeparator" Color="#77727F" />
+            <SolidColorBrush x:Key="GlazeDockIndicator" Color="#BCB0FF" />
             <!--  Подпись плитки: компактная «pill» над значком, как в dock macOS (DESIGN §7.5).  -->
             <Style TargetType="ToolTip">
-                <Setter Property="Background" Value="{StaticResource GlazeElevatedBrush}" />
-                <Setter Property="Foreground" Value="{StaticResource GlazeTextPrimaryBrush}" />
+                <Setter Property="Background" Value="{StaticResource GlazeDockTipFill}" />
+                <Setter Property="Foreground" Value="{StaticResource GlazeDockTipText}" />
                 <Setter Property="BorderThickness" Value="0" />
                 <Setter Property="CornerRadius" Value="8" />
                 <Setter Property="Padding" Value="10,5" />
@@ -39,7 +43,7 @@
         <Grid x:Name="DockSurface" IsHitTestVisible="False">
             <Border
                 x:Name="DockTint"
-                Background="{StaticResource GlazeDockGlassBrush}"
+                Background="Transparent"
                 CornerRadius="22,22,0,0" />
         </Grid>
 
@@ -129,7 +133,7 @@
                                         Margin="0,0,0,2"
                                         HorizontalAlignment="Center"
                                         VerticalAlignment="Bottom"
-                                        Background="{StaticResource GlazeBrandGradientBrush}"
+                                        Background="{StaticResource GlazeDockIndicator}"
                                         CornerRadius="2"
                                         Visibility="{x:Bind HasIndicator, Mode=OneWay}" />
 
@@ -141,7 +145,7 @@
                                     <Border
                                         x:Name="FocusRing"
                                         Margin="-2"
-                                        BorderBrush="{StaticResource FocusVisualSecondaryBrush}"
+                                        BorderBrush="{StaticResource GlazeDockIndicator}"
                                         BorderThickness="2"
                                         CornerRadius="14"
                                         IsHitTestVisible="False"
@@ -156,7 +160,7 @@
                                 RadiusX="1"
                                 RadiusY="1"
                                 VerticalAlignment="Center"
-                                Fill="{StaticResource GlazeElevatedBrush}"
+                                Fill="{StaticResource GlazeDockSeparator}"
                                 Visibility="{x:Bind SeparatorVisibility}" />
                         </Grid>
                     </DataTemplate>

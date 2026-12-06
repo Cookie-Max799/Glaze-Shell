@@ -16,7 +16,6 @@ public sealed class LayeredDockArtwork : IDisposable
     private int _height;
     private bool _visible;
     private PixelRect _bounds;
-    private uint _pressedButton;
 
     public LayeredDockArtwork(nint owner)
     {
@@ -24,12 +23,14 @@ public sealed class LayeredDockArtwork : IDisposable
         _procedure = OnMessage;
     }
 
+    internal nint Handle => _window;
     public event Action<int, int, uint, int>? PointerMessage;
-    public Func<int, int, bool>? PassThroughAt { get; set; }
 
     public bool Present(PixelRect bounds, byte[] premultipliedBgra)
     {
         if (bounds.Width <= 0 || bounds.Height <= 0) return false;
+        var pixelCount = (long)bounds.Width * bounds.Height;
+        if (pixelCount > premultipliedBgra.Length / 4) return false;
         if (_window == 0)
         {
             _window = User32.CreateWindowExW(
@@ -46,7 +47,7 @@ public sealed class LayeredDockArtwork : IDisposable
         }
 
         if (!EnsureBitmap(bounds.Width, bounds.Height)) return false;
-        Marshal.Copy(premultipliedBgra, 0, _pixels, checked(bounds.Width * bounds.Height * 4));
+        Marshal.Copy(premultipliedBgra, 0, _pixels, (int)pixelCount * 4);
         var destination = new Point { X = bounds.X, Y = bounds.Y };
         var source = new Point();
         var size = new Point { X = bounds.Width, Y = bounds.Height };
@@ -68,27 +69,15 @@ public sealed class LayeredDockArtwork : IDisposable
         const uint mouseWheel = 0x020A;
         const uint leftDown = 0x0201;
         const uint rightDown = 0x0204;
-        if (message == 0x0084 && PassThroughAt is { } passThrough &&
-            passThrough(unchecked((short)((long)lParam & 0xFFFF)), unchecked((short)(((long)lParam >> 16) & 0xFFFF))))
-            return -1;
         if (message == 0x0021) return 3;
-        if (message is leftDown or rightDown)
-        {
-            _pressedButton = message + 1;
-            return 0;
-        }
-        if (message is User32.WmLButtonUp or User32.WmRButtonUp or mouseWheel)
+        if (message is leftDown or rightDown or User32.WmLButtonUp or User32.WmRButtonUp or mouseWheel)
         {
             var x = unchecked((short)((long)lParam & 0xFFFF));
             var y = unchecked((short)(((long)lParam >> 16) & 0xFFFF));
             if (message == mouseWheel)
                 PointerMessage?.Invoke(x, y, message, unchecked((short)(wParam >> 16)));
             else
-            {
-                var pressed = _pressedButton == message;
-                _pressedButton = 0;
-                if (pressed) PointerMessage?.Invoke(x + _bounds.X, y + _bounds.Y, message, 0);
-            }
+                PointerMessage?.Invoke(x + _bounds.X, y + _bounds.Y, message, 0);
             return 0;
         }
         return DefSubclassProc(hwnd, message, wParam, lParam);
@@ -98,7 +87,6 @@ public sealed class LayeredDockArtwork : IDisposable
     {
         if (_visible) OverlayWindow.HideWithoutActivation(_window);
         _visible = false;
-        _pressedButton = 0;
     }
 
     private bool EnsureBitmap(int width, int height)

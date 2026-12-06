@@ -17,10 +17,12 @@ namespace GlazeShell.Windows.Switching;
 /// </remarks>
 public static class ApplicationActivationService
 {
-    public static bool Activate(SwitchableWindow window, bool restoreMinimized, bool retry = false)
+    public static uint? ReadInputStamp() => User32.ReadLastInputStamp();
+
+    public static bool Activate(SwitchableWindow window, bool restoreMinimized, bool retry = false, bool useShellFallback = false)
     {
         var hwnd = (nint)window.Handle;
-        if (!User32.IsWindow(hwnd) || User32.IsHungAppWindow(hwnd))
+        if (!IsOriginalWindow(window) || User32.IsHungAppWindow(hwnd))
         {
             return false;
         }
@@ -32,10 +34,7 @@ public static class ApplicationActivationService
             minimized = User32.IsIconic(hwnd);
         }
 
-        if (minimized && !User32.ShowWindowAsync(hwnd, User32.SwRestore))
-        {
-            return false;
-        }
+        if (minimized) _ = User32.ShowWindowAsync(hwnd, User32.SwRestore);
 
         if (!User32.IsWindowEnabled(hwnd))
         {
@@ -53,17 +52,22 @@ public static class ApplicationActivationService
 
         if (!IsForeground(window))
         {
-            _ = OverlayWindow.ActivateForInput(hwnd, attachTarget: true, raise: retry, focusTarget: false);
+            _ = OverlayWindow.ActivateForInput(hwnd, attachTarget: retry, focusTarget: false);
         }
 
         if (!IsForeground(window))
         {
+            // Retry after detaching; do not invoke the legacy native Alt+Tab path.
+            _ = User32.SetForegroundWindow(hwnd);
+        }
+
+        if (useShellFallback && !IsForeground(window) && IsOriginalWindow(window))
+        {
             User32.SwitchToThisWindow(hwnd, true);
         }
 
-        // Finish the z-order change after the focus request, so a smaller real window
-        // is exposed even when Windows delays or denies the keyboard-focus handoff.
-        if (retry && !User32.IsIconic(hwnd) && !User32.IsHungAppWindow(hwnd))
+        // Do not surface an unactivated window briefly while Windows still owns the handoff.
+        if (retry && IsForeground(window) && !User32.IsIconic(hwnd) && !User32.IsHungAppWindow(hwnd))
         {
             _ = User32.SetWindowPos(hwnd, User32.HwndTop, 0, 0, 0, 0,
                 User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate | User32.SwpShowWindow);
@@ -95,7 +99,7 @@ public static class ApplicationActivationService
     {
         var target = (nint)window.Handle;
         var active = User32.GetForegroundWindow();
-        if (active == 0 || !User32.IsWindow(target) || User32.IsIconic(target))
+        if (active == 0 || !IsOriginalWindow(window) || User32.IsIconic(target))
         {
             return false;
         }
@@ -111,6 +115,13 @@ public static class ApplicationActivationService
         }
 
         return false;
+    }
+
+    private static bool IsOriginalWindow(SwitchableWindow window)
+    {
+        var handle = (nint)window.Handle;
+        return User32.IsWindow(handle) && User32.GetWindowThreadProcessId(handle, out var ownerProcessId) != 0 &&
+            (window.ProcessId == 0 || ownerProcessId == window.ProcessId);
     }
 
     public static bool Minimize(SwitchableWindow window)

@@ -350,7 +350,7 @@ internal sealed class DeviceToastWindow : Window
         _icon.Foreground = (Brush)Application.Current.Resources["GlazeGlassTextPrimaryBrush"];
         _name.Foreground = (Brush)Application.Current.Resources["GlazeGlassTextPrimaryBrush"];
         _battery.Foreground = (Brush)Application.Current.Resources["GlazeGlassTextPrimaryBrush"];
-        _themes.ApplyFromSettings(_root, _root);
+        _themes.ApplyFromSettings(_root, _root, PanelSurface.Popup);
     }
 
     private static RectInt32 ComputePlacement(int widthDips, int heightDips, MonitorInfo monitor, int iconCenterX, double topOffsetDips)

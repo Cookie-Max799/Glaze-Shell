@@ -15,7 +15,7 @@ public sealed class ShellIconProviderTests
         {
             File.WriteAllText(shortcut, $"[InternetShortcut]\r\nURL=https://example.com/\r\nIconFile={resource}\r\nIconIndex=3\r\n");
             var actual = ShellIconProvider.TryReadInternetShortcutIcon(shortcut, 48);
-            var expected = ShellIconProvider.TryReadResourceIcon(resource, 3);
+            var expected = ShellIconProvider.TryReadResourceIcon(resource, 3, 48);
 
             Assert.IsNotNull(actual);
             Assert.IsNotNull(expected);
@@ -27,6 +27,77 @@ public sealed class ShellIconProviderTests
             directory.Delete();
         }
     }
+
+    [TestMethod]
+    public async Task ExplicitIcoSelectsItsNativeFrameForTheRequestedSize()
+    {
+        var directory = Directory.CreateTempSubdirectory("glaze-resource-icon-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "multi-frame.ico");
+            using (var stream = File.Create(path))
+            using (var writer = new BinaryWriter(stream))
+            {
+                writer.Write((ushort)0);
+                writer.Write((ushort)1);
+                writer.Write((ushort)2);
+                var offset = 6 + 2 * 16;
+                offset += WriteDirectoryEntry(writer, 16, offset);
+                _ = WriteDirectoryEntry(writer, 64, offset);
+                WriteFrame(writer, 16, 20);
+                WriteFrame(writer, 64, 230);
+            }
+
+            // The frames use distinct colours so merely upscaling 16px cannot pass.
+            var identity = new DockIconIdentity(null, null, path, 0, null, null);
+            var high = await DockIconResolver.TryResolveAsync(identity, null, 64);
+            Assert.IsNotNull(high);
+            Assert.AreEqual(64, high.Width);
+            Assert.AreEqual(64, high.Height);
+            Assert.AreEqual((byte)230, high.Bgra[0]);
+            var low = ShellIconProvider.TryReadResourceIcon(path, 0, 16);
+            Assert.IsNotNull(low);
+            Assert.AreEqual(16, low.Width);
+            Assert.AreEqual((byte)20, low.Bgra[0]);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static int WriteDirectoryEntry(BinaryWriter writer, byte size, int offset)
+    {
+        var length = 40 + size * size * 4 + MaskStride(size) * size;
+        writer.Write(size);
+        writer.Write(size);
+        writer.Write((ushort)0);
+        writer.Write((ushort)1);
+        writer.Write((ushort)32);
+        writer.Write(length);
+        writer.Write(offset);
+        return length;
+    }
+
+    private static void WriteFrame(BinaryWriter writer, int size, byte blue)
+    {
+        writer.Write(40);
+        writer.Write(size);
+        writer.Write(size * 2); // XOR colour plane and AND mask share a DIB header.
+        writer.Write((ushort)1);
+        writer.Write((ushort)32);
+        writer.Write(new byte[24]);
+        for (var index = 0; index < size * size; index++)
+        {
+            writer.Write(blue);
+            writer.Write((byte)0);
+            writer.Write((byte)0);
+            writer.Write(byte.MaxValue);
+        }
+        writer.Write(new byte[MaskStride(size) * size]);
+    }
+
+    private static int MaskStride(int size) => (size + 31) / 32 * 4;
 
     [TestMethod]
     public void TryGetIconReturnsNullForMissingPath()

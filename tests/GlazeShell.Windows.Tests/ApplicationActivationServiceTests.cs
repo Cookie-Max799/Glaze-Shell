@@ -49,6 +49,22 @@ public sealed class ApplicationActivationServiceTests
     }
 
     [TestMethod]
+    public void ActivatedTargetKeepsForegroundWhenOverviewHides()
+    {
+        using var target = new Win32TestWindow("Window switch target");
+        using var overview = new Win32TestWindow("Window switch overview");
+        if (!OverlayWindow.ActivateForInput(overview.Handle, attachTarget: true))
+            Assert.Inconclusive("Windows denied foreground access to the test overview.");
+
+        var selected = new SwitchableWindow((long)target.Handle, "Window switch target", false);
+        _ = ApplicationActivationService.Activate(selected, restoreMinimized: true, retry: true);
+        Assert.IsTrue(SpinWait.SpinUntil(() => ApplicationActivationService.IsForeground(selected),
+            TimeSpan.FromSeconds(2)), "The selected window never took foreground.");
+        OverlayWindow.HideWithoutActivation(overview.Handle);
+        Assert.IsTrue(ApplicationActivationService.IsForeground(selected), "Closing the overview changed foreground.");
+    }
+
+    [TestMethod]
     public void RetryRestoresMinimizedWindow()
     {
         using var window = new Win32TestWindow("Activation restore test");

@@ -5,7 +5,8 @@ namespace GlazeShell.Core.Display;
 public static class DockArtworkBlend
 {
     public static bool Render(Span<byte> destination, int stride, RectangleF artwork, Rectangle viewport,
-        Rectangle glass, int glassRadius, ReadOnlySpan<byte> source, int sourceWidth, int sourceHeight, double opacity, bool paintInsideGlass = false)
+        Rectangle glass, int glassRadius, ReadOnlySpan<byte> source, int sourceWidth, int sourceHeight, double opacity,
+        bool paintInsideGlass = false, Span<int> owners = default, int owner = 0)
     {
         if (stride <= 0 || sourceWidth <= 0 || sourceHeight <= 0 || artwork.Width <= 0 || artwork.Height <= 0)
             return false;
@@ -14,6 +15,7 @@ public static class DockArtworkBlend
             (int)Math.Ceiling(artwork.Right), (int)Math.Ceiling(artwork.Bottom));
         var visible = Rectangle.Intersect(Rectangle.Intersect(coverage, viewport), new Rectangle(0, 0, stride, outputHeight));
         var painted = false;
+        var trackOwners = !owners.IsEmpty && owners.Length >= outputHeight * stride;
 
         for (var y = visible.Top; y < visible.Bottom; y++)
         {
@@ -36,7 +38,9 @@ public static class DockArtworkBlend
                 var alpha = Interpolate(source, nw, ne, sw, se, 3, u - x0, v - y0, pixelOpacity);
                 if (alpha == 0) continue;
 
-                var index = (y * stride + x) * 4;
+                var pixel = y * stride + x;
+                if (trackOwners) owners[pixel] = owner;
+                var index = pixel * 4;
                 for (var channel = 0; channel < 4; channel++)
                 {
                     var color = channel == 3 ? alpha :

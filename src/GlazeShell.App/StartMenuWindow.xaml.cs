@@ -22,11 +22,12 @@ namespace GlazeShell.App;
 
 public sealed partial class StartMenuWindow : Window
 {
-    private const int WidthDips = 520;
+    private const int WidthDips = 420;
+    private const int MaximumWidthDips = 480;
     private const int TileIconDips = 32;
 
     private const int HeightDips = 580;
-    private const int MinimumWidthDips = 380;
+    private const int MinimumWidthDips = 350;
     private const int MinimumHeightDips = 300;
 
     /// <summary>Минимальный отступ сверху и снизу от рабочей области.</summary>
@@ -50,6 +51,7 @@ public sealed partial class StartMenuWindow : Window
     private readonly List<StartMenuItemViewModel> _items = [];
     private readonly UiFrameLoop _animation;
     private readonly UiFrameLoop _resetMotion;
+    private readonly UiFrameLoop _dragResizeMotion;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _outsideWatch;
     private readonly Stopwatch _watch = new();
 
@@ -64,7 +66,12 @@ public sealed partial class StartMenuWindow : Window
     private volatile bool _closed;
     private bool _animating;
     private bool _pointerDown;
-    private double _backgroundFrom;
+    private double _contentOpacityFrom;
+    private double? _behindLuminance;
+    private (bool HighContrast, bool Enabled, int Transparency, ElementTheme Theme, string? BaseColor)? _backdropKey;
+    private global::Windows.UI.Color _panelTint;
+    private byte _panelOpacity;
+    private readonly SolidColorBrush _panelFill = new();
     private System.Numerics.Vector3 _translationFrom;
     private double _scaleFrom;
     private PanelBackdrop? _backdrop;
@@ -76,13 +83,12 @@ public sealed partial class StartMenuWindow : Window
     private uint? _dragPointerId;
     private PointInt32 _dragStartCursor;
     private RectInt32 _dragStartBounds;
+    private (RectInt32 Bounds, double Scale)? _pendingDragResize;
+    private (int Width, int Height, int Radius)? _appliedRegion;
     private FrameworkElement? _dragHandle;
     private bool _resizeDrag;
     private MonitorInfo? _dragMonitor;
     private IReadOnlyList<MonitorInfo> _dragMonitors = [];
-
-    /// <summary>Нужен повторный проход по подписям: сетку пересобрали.</summary>
-    private bool _needsTextRefresh;
 
     public StartMenuWindow(
         ThemeApplicator themes,
@@ -96,6 +102,7 @@ public sealed partial class StartMenuWindow : Window
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _isOverDockStartTile = isOverDockStartTile ?? throw new ArgumentNullException(nameof(isOverDockStartTile));
         InitializeComponent();
+        ConfigureStartControls();
         AppWindow.IsShownInSwitchers = false;
         Title = "Glaze Shell — Пуск";
 
@@ -110,13 +117,12 @@ public sealed partial class StartMenuWindow : Window
 
         // Схема подписей читается по фону под панелью, а он известен только после показа
         // и раскладки: до этого ActualWidth ещё нулевой.
-        Root.Loaded += (_, _) => _themes.ApplyFromSettings(Root, Root, PanelSurface.StartMenu);
-        ApplyBackdrop();
+        Panel.Background = _panelFill;
+        Root.Loaded += (_, _) => RefreshAppearance();
 
         _settingsChanged = events.Subscribe<SettingsChanged>(_ =>
         {
-            _themes.ApplyFromSettings(Root, Root, PanelSurface.StartMenu);
-            ApplyBackdrop();
+            if (IsShown) RefreshAppearance();
             if (PinnedButton.IsChecked == true)
             {
                 ApplyFilter(SearchBox.Text);
@@ -125,31 +131,10 @@ public sealed partial class StartMenuWindow : Window
 
         _animation = new UiFrameLoop(DispatcherQueue, RenderAnimation);
         _resetMotion = new UiFrameLoop(DispatcherQueue, RenderResetMotion);
+        _dragResizeMotion = new UiFrameLoop(DispatcherQueue, FlushDragResize);
         _outsideWatch = DispatcherQueue.CreateTimer();
         _outsideWatch.Interval = TimeSpan.FromMilliseconds(50);
         _outsideWatch.Tick += (_, _) => CheckOutsideClick();
-
-        // Плитки приложений создаются шаблоном во время раскладки, то есть уже после
-        // применения темы. Их подписи берут общие кисти панели, а те к этому моменту
-        // могло перекрасить соседнее окно под свой фон. Проход по готовой сетке
-        // возвращает подписям схему меню.
-        AppsGrid.ContainerContentChanging += (_, args) =>
-        {
-            if (!args.InRecycleQueue)
-            {
-                _needsTextRefresh = true;
-            }
-        };
-        AppsGrid.LayoutUpdated += (_, _) =>
-        {
-            if (!_needsTextRefresh)
-            {
-                return;
-            }
-
-            _needsTextRefresh = false;
-            ThemeApplicator.RefreshLocalText(Root);
-        };
 
         Activated += OnActivated;
         Closed += (_, _) =>
@@ -159,6 +144,8 @@ public sealed partial class StartMenuWindow : Window
             _powerDialog?.Hide();
             _animation.Stop();
             StopResetMotion();
+            _dragResizeMotion.Stop();
+            _pendingDragResize = null;
             _outsideWatch.Stop();
             _settingsChanged.Dispose();
             _backdrop?.Dispose();
@@ -206,9 +193,11 @@ public sealed partial class StartMenuWindow : Window
             return;
         }
 
-        _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        var useDwmCorners = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
-        OverlayWindow.MakeTopMostToolWindow(_hwnd, useRedirectionBitmap: useDwmCorners);
+        if (_hwnd == 0)
+        {
+            _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            OverlayWindow.MakeTopMostToolWindow(_hwnd, useRedirectionBitmap: true);
+        }
         var placement = _settings.GetSettings().StartMenuPosition;
         var monitor = placement is null ? null : _monitors.GetMonitors().FirstOrDefault(candidate =>
             string.Equals(candidate.DeviceName, placement.MonitorDeviceName, StringComparison.OrdinalIgnoreCase));
@@ -231,17 +220,18 @@ public sealed partial class StartMenuWindow : Window
         _closing = false;
         _animation.Stop();
 
-        if (!reversing || _shownBounds != previousBounds)
+        var repositioned = !reversing || _shownBounds != previousBounds;
+        var regionApplied = TryApplyMenuRegion(_shownBounds, scale, redraw: !repositioned);
+        if (repositioned)
         {
             AppWindow.MoveAndResize(_shownBounds);
         }
-        if (useDwmCorners)
+        if (!regionApplied) _ = TryApplyMenuRegion(_shownBounds, scale, redraw: true);
+        if (!reversing)
         {
-            OverlayWindow.UseRoundedCorners(_hwnd);
-        }
-        else
-        {
-            OverlayWindow.ApplyRoundedRegions(_hwnd, [new PixelRect(0, 0, _shownBounds.Width, _shownBounds.Height)], (int)Math.Round(8 * scale));
+            _behindLuminance = GlazeShell.Windows.SystemStatus.ScreenLuminance.Read(
+                _shownBounds.X, _shownBounds.Y, _shownBounds.Width, _shownBounds.Height);
+            RefreshAppearance();
         }
         _pointerDown = OverlayWindow.IsLeftButtonDown();
         _animating = true;
@@ -260,8 +250,7 @@ public sealed partial class StartMenuWindow : Window
 
         if (!reversing || _themes.ReduceMotion)
         {
-            Root.Opacity = _themes.ReduceMotion ? 1 : 0;
-            PanelContent.Opacity = 1;
+            PanelContent.Opacity = _themes.ReduceMotion ? 1 : 0;
             PanelContent.Translation = _themes.ReduceMotion
                 ? System.Numerics.Vector3.Zero
                 : new System.Numerics.Vector3(0, ContentRiseDips, 0);
@@ -285,10 +274,6 @@ public sealed partial class StartMenuWindow : Window
         }
 
         SearchBox.Focus(FocusState.Programmatic);
-        if (Root.XamlRoot is not null)
-        {
-            _themes.ApplyFromSettings(Root, Root, PanelSurface.StartMenu);
-        }
         _outsideWatch.Start();
 
         if (_themes.ReduceMotion)
@@ -306,7 +291,7 @@ public sealed partial class StartMenuWindow : Window
         var area = monitor.WorkingArea ?? monitor.Bounds;
         var scale = monitor.ScaleFactor;
         var margin = (int)Math.Round(ScreenMarginDips * scale);
-        var width = Math.Max(1, Math.Min((int)Math.Round(Math.Clamp(placement?.WidthDips ?? WidthDips, MinimumWidthDips, 4096) * scale), area.Width - (margin * 2)));
+        var width = Math.Max(1, Math.Min((int)Math.Round(Math.Clamp(placement?.WidthDips ?? WidthDips, MinimumWidthDips, MaximumWidthDips) * scale), area.Width - (margin * 2)));
         var height = Math.Max(1, Math.Min((int)Math.Round(Math.Clamp(placement?.HeightDips ?? HeightDips, MinimumHeightDips, 4096) * scale), area.Height - (margin * 2)));
         var x = area.X + margin;
         var y = area.Y + Math.Max(0, area.Height - height - (int)Math.Round(BottomInsetDips * scale));
@@ -331,7 +316,7 @@ public sealed partial class StartMenuWindow : Window
 
         _animation.Stop();
         _animating = false;
-        Root.Opacity = PanelContent.Opacity = 1;
+        PanelContent.Opacity = 1;
         PanelContent.Translation = System.Numerics.Vector3.Zero;
         SetContentScale(1);
         _resetFrom = _shownBounds;
@@ -350,7 +335,7 @@ public sealed partial class StartMenuWindow : Window
             return;
         }
 
-        ResetPositionButton.BorderBrush = (Brush)Application.Current.Resources["GlazeAccentBrush"];
+        ResetPositionButton.BorderBrush = StartBrush("StartFocusInk");
         ResetPositionButton.BorderThickness = new Thickness(1);
         _resetStarted = Stopwatch.GetTimestamp();
         _resetMotion.Start();
@@ -370,25 +355,27 @@ public sealed partial class StartMenuWindow : Window
         if (progress >= 1) StopResetMotion();
     }
 
-    private void ApplyResetBounds(RectInt32 bounds)
-    {
-        if (bounds == _shownBounds) return;
+    private void ApplyResetBounds(RectInt32 bounds) => ApplyLiveBounds(bounds, _resetTargetScale);
 
+    private void ApplyLiveBounds(RectInt32 bounds, double scale)
+    {
         var resized = bounds.Width != _shownBounds.Width || bounds.Height != _shownBounds.Height;
-        _shownBounds = bounds;
         if (resized)
         {
+            var regionApplied = TryApplyMenuRegion(bounds, scale, redraw: false);
             AppWindow.MoveAndResize(bounds);
-            if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
-            {
-                OverlayWindow.ApplyRoundedRegions(_hwnd, [new PixelRect(0, 0, bounds.Width, bounds.Height)],
-                    (int)Math.Round(8 * _resetTargetScale));
-            }
+            if (!regionApplied) _ = TryApplyMenuRegion(bounds, scale, redraw: true);
         }
         else
         {
-            AppWindow.Move(new PointInt32(bounds.X, bounds.Y));
+            if (bounds.X != _shownBounds.X || bounds.Y != _shownBounds.Y)
+            {
+                AppWindow.Move(new PointInt32(bounds.X, bounds.Y));
+            }
+            _ = TryApplyMenuRegion(bounds, scale, redraw: true);
         }
+
+        _shownBounds = bounds;
     }
 
     private void StopResetMotion()
@@ -397,7 +384,7 @@ public sealed partial class StartMenuWindow : Window
 
         _resetMotion.Stop();
         ResetArrowMotion.X = 0;
-        ResetPositionButton.ClearValue(Control.BorderBrushProperty);
+        ResetPositionButton.BorderBrush = StartBrush("StartControlBorder");
         ResetPositionButton.ClearValue(Control.BorderThicknessProperty);
     }
 
@@ -414,7 +401,7 @@ public sealed partial class StartMenuWindow : Window
 
         _animation.Stop();
         _animating = false;
-        Root.Opacity = PanelContent.Opacity = 1;
+        PanelContent.Opacity = 1;
         PanelContent.Translation = System.Numerics.Vector3.Zero;
         SetContentScale(1);
         StopResetMotion();
@@ -453,7 +440,7 @@ public sealed partial class StartMenuWindow : Window
         var bounds = _resizeDrag ? _dragStartBounds : ResolveBounds(monitor, _settings.GetSettings().StartMenuPosition);
         if (_resizeDrag)
         {
-            var maxWidth = area.X + area.Width - bounds.X;
+            var maxWidth = Math.Min(area.X + area.Width - bounds.X, (int)Math.Round(MaximumWidthDips * monitor.ScaleFactor));
             var maxHeight = area.Y + area.Height - bounds.Y;
             if (maxWidth <= 0 || maxHeight <= 0)
             {
@@ -471,28 +458,25 @@ public sealed partial class StartMenuWindow : Window
             bounds.Y = Math.Clamp(_dragStartBounds.Y + dy, area.Y, area.Y + Math.Max(0, area.Height - bounds.Height));
         }
 
-        if (bounds == _shownBounds)
+        if (_resizeDrag)
         {
-            return;
-        }
-
-        var resized = bounds.Width != _shownBounds.Width || bounds.Height != _shownBounds.Height;
-        _shownBounds = bounds;
-        if (resized)
-        {
-            AppWindow.MoveAndResize(bounds);
-            if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
-            {
-                OverlayWindow.ApplyRoundedRegions(_hwnd, [new PixelRect(0, 0, bounds.Width, bounds.Height)],
-                    (int)Math.Round(8 * monitor.ScaleFactor));
-            }
+            _pendingDragResize = (bounds, monitor.ScaleFactor);
+            _dragResizeMotion.Start();
         }
         else
         {
-            AppWindow.Move(new PointInt32(bounds.X, bounds.Y));
+            ApplyLiveBounds(bounds, monitor.ScaleFactor);
         }
 
         args.Handled = true;
+    }
+
+    private void FlushDragResize()
+    {
+        _dragResizeMotion.Stop();
+        var pending = _pendingDragResize;
+        _pendingDragResize = null;
+        if (!_closed && pending is { } resize) ApplyLiveBounds(resize.Bounds, resize.Scale);
     }
 
     private MonitorInfo? FindDragMonitor(int x, int y)
@@ -514,6 +498,7 @@ public sealed partial class StartMenuWindow : Window
         if (_dragPointerId == args.Pointer.PointerId)
         {
             var handle = _dragHandle;
+            if (_resizeDrag) OnDragMoved(sender, args);
             FinishDrag();
             handle?.ReleasePointerCapture(args.Pointer);
             args.Handled = true;
@@ -531,6 +516,7 @@ public sealed partial class StartMenuWindow : Window
     private void FinishDrag()
     {
         _dragPointerId = null;
+        FlushDragResize();
         _dragHandle = null;
         _dragMoved = false;
         _dragMonitors = [];
@@ -610,7 +596,7 @@ public sealed partial class StartMenuWindow : Window
 
     private void CaptureAnimationStart()
     {
-        _backgroundFrom = Root.Opacity;
+        _contentOpacityFrom = PanelContent.Opacity;
         _translationFrom = PanelContent.Translation;
         _scaleFrom = ContentScale.ScaleX;
     }
@@ -644,7 +630,7 @@ public sealed partial class StartMenuWindow : Window
             ? EaseOutCubic(Math.Clamp(progress / 0.82, 0, 1))
             : Math.Clamp(progress / 0.9, 0, 1);
         var targetOpacity = _slidingIn ? 1 : 0;
-        Root.Opacity = Lerp(_backgroundFrom, targetOpacity, fade);
+        PanelContent.Opacity = Lerp(_contentOpacityFrom, targetOpacity, fade);
         var targetTranslation = new System.Numerics.Vector3(0, _slidingIn ? 0 : ContentFallDips, 0);
         PanelContent.Translation = System.Numerics.Vector3.Lerp(_translationFrom, targetTranslation, (float)motion);
         SetContentScale(Lerp(_scaleFrom, _slidingIn ? 1 : ContentEndScale, motion));
@@ -724,7 +710,6 @@ public sealed partial class StartMenuWindow : Window
         }
 
         AppsGrid.ItemsSource = matches.ToArray();
-        _needsTextRefresh = true;
         ResultsLabel.Text = searching ? $"Найдено: {AppsGrid.Items.Count}" : pinned ? "Из Dock" : "Все приложения";
         EmptyText.Text = _catalogFailed ? "Не удалось загрузить приложения"
             : !_catalogReady ? "Загрузка приложений…"
@@ -814,7 +799,11 @@ public sealed partial class StartMenuWindow : Window
         flyout.ShowAt(AppsGrid, new FlyoutShowOptions { Position = e.GetPosition(AppsGrid) });
     }
 
-    private void OnFlyoutOpened(object? sender, object args) => _openFlyout = sender as FlyoutBase;
+    private void OnFlyoutOpened(object? sender, object args)
+    {
+        _openFlyout = sender as FlyoutBase;
+        ThemeApplicator.ApplyTransientTheme(Root);
+    }
 
     private void OnFlyoutClosed(object? sender, object args)
     {
@@ -879,6 +868,7 @@ public sealed partial class StartMenuWindow : Window
             DefaultButton = ContentDialogButton.Close,
         };
 
+        dialog.Opened += (_, _) => ThemeApplicator.ApplyTransientTheme(Root);
         _powerDialog = dialog;
         try
         {
@@ -945,20 +935,150 @@ public sealed partial class StartMenuWindow : Window
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     private static extern bool LockWorkStation();
 
-    /// <summary>Тот же Acrylic-фон, что у остальных панелей, но с ползунком меню «Пуск».</summary>
-    private void ApplyBackdrop()
+    private bool TryApplyMenuRegion(RectInt32 bounds, double scale, bool redraw)
     {
-        if (_closed)
+        var radius = Math.Max(1, (int)Math.Round(8 * scale));
+        var shape = (bounds.Width, bounds.Height, radius);
+        if (_appliedRegion == shape) return true;
+        if (!OverlayWindow.ApplyRoundedRegion(_hwnd,
+            new PixelRegion(new PixelRect(0, 0, bounds.Width, bounds.Height), radius), redraw))
         {
-            return;
+            return false;
         }
 
-        var previous = _backdrop;
-        SystemBackdrop = null;
-        previous?.Dispose();
-        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.StartMenu) as PanelBackdrop;
-        SystemBackdrop = _backdrop;
+        _appliedRegion = shape;
+        return true;
     }
+
+    private void RefreshAppearance()
+    {
+        if (_closed) return;
+
+        _themes.ApplyFromSettings(Root, Root, PanelSurface.StartMenu, _behindLuminance);
+        var colors = GlazePalette.Create(Root.RequestedTheme == ElementTheme.Light, _themes.BaseColorId, _themes.AccentId, 0);
+        var material = ThemeApplicator.GetReadingMaterial(Root);
+        _panelTint = _themes.HighContrast
+            ? ((SolidColorBrush)Application.Current.Resources["GlazeStartMenuGlassBrush"]).Color : material?.Tint ?? colors.Glass;
+        _panelOpacity = material?.Opacity ?? byte.MaxValue;
+        UpdateStartPalette();
+
+        var key = (_themes.HighContrast, _themes.TransparencyEnabled, _themes.StartMenuTransparency, Root.RequestedTheme, _themes.BaseColorId);
+        if (_backdropKey != key)
+        {
+            _backdropKey = key;
+            var previous = _backdrop;
+            _backdrop = null;
+            SystemBackdrop = null;
+            previous?.Dispose();
+            _backdrop = _themes.CreatePanelBackdrop(PanelSurface.StartMenu, _panelTint, OnMaterialChanged) as PanelBackdrop;
+            SystemBackdrop = _backdrop;
+        }
+        UpdatePanelFill();
+    }
+
+    private SolidColorBrush StartBrush(string key) => (SolidColorBrush)Root.Resources[key];
+
+    private void ConfigureStartControls()
+    {
+        ConfigureStartButton(PinnedButton, "ToggleButton");
+        foreach (var button in new[] { StartHomeButton, ResetPositionButton, StartExplorerButton, StartFoldersButton,
+            StartSettingsButton, StartPowerButton })
+        {
+            ConfigureStartButton(button, "Button");
+        }
+
+        foreach (var state in new[] { "", "PointerOver", "Focused", "Disabled" })
+        {
+            SearchBox.Resources["TextControlBackground" + state] = StartBrush("StartClearBrush");
+            SearchBox.Resources["TextControlBorderBrush" + state] = StartBrush("StartClearBrush");
+            SearchBox.Resources["TextControlForeground" + state] = StartBrush("StartControlInk");
+            SearchBox.Resources["TextControlPlaceholderForeground" + state] = StartBrush("StartControlSecondaryInk");
+            SearchBox.Resources["TextControlButtonBackground" + state] = StartBrush("StartClearBrush");
+            SearchBox.Resources["TextControlButtonForeground" + state] = StartBrush("StartControlInk");
+            SearchBox.Resources["TextControlButtonBorderBrush" + state] = StartBrush("StartClearBrush");
+        }
+
+        SearchBox.Resources["TextControlButtonBackgroundPressed"] = StartBrush("StartControlPressed");
+        SearchBox.Resources["TextControlButtonForegroundPressed"] = StartBrush("StartControlInk");
+        SearchBox.Resources["TextControlButtonBorderBrushPressed"] = StartBrush("StartClearBrush");
+        SearchBox.Background = StartBrush("StartClearBrush");
+    }
+
+    private void ConfigureStartButton(ButtonBase button, string kind)
+    {
+        var ink = StartBrush("StartControlInk");
+        var fill = StartBrush("StartControlFill");
+        var hover = StartBrush("StartControlHover");
+        var pressed = StartBrush("StartControlPressed");
+        var edge = StartBrush("StartControlBorder");
+        var focus = StartBrush("StartFocusInk");
+        button.Foreground = ink;
+        button.Background = fill;
+        button.BorderBrush = edge;
+
+        foreach (var state in new[] { "", "PointerOver", "Pressed", "Disabled" })
+        {
+            var surface = state switch { "PointerOver" => hover, "Pressed" => pressed, _ => fill };
+            button.Resources[kind + "Background" + state] = surface;
+            button.Resources[kind + "Foreground" + state] = state == "Disabled"
+                ? StartBrush("StartControlSecondaryInk") : ink;
+            button.Resources[kind + "BorderBrush" + state] =
+                button == ResetPositionButton && (state is "PointerOver" or "Pressed") ? focus : edge;
+            if (button is not ToggleButton) continue;
+            button.Resources[kind + "BackgroundChecked" + state] = pressed;
+            button.Resources[kind + "ForegroundChecked" + state] = ink;
+            button.Resources[kind + "BorderBrushChecked" + state] = focus;
+        }
+    }
+
+    private void UpdateStartPalette()
+    {
+        var light = GlazePalette.OnAccent(_panelTint) == Microsoft.UI.Colors.Black;
+        var colors = GlazePalette.Create(light, _themes.BaseColorId, _themes.AccentId, 0);
+        var shared = Application.Current.Resources;
+        var contrast = _themes.HighContrast;
+        var controlFill = contrast ? ((SolidColorBrush)shared["GlazePanelCardBrush"]).Color
+            : GlazePalette.Mix(colors.Surface, colors.Elevated, 0.62);
+        var hover = contrast ? controlFill : GlazePalette.Mix(controlFill, colors.DefaultAccent, 0.10);
+        var pressed = contrast ? controlFill : GlazePalette.Mix(controlFill, colors.DefaultAccent, 0.19);
+        var foreground = contrast ? ((SolidColorBrush)shared["GlazePanelTextPrimaryBrush"]).Color : colors.TextPrimary;
+        var secondary = contrast ? ((SolidColorBrush)shared["GlazePanelTextSecondaryBrush"]).Color : colors.TextSecondary;
+        var controlInk = contrast ? ((SolidColorBrush)shared["GlazePanelCardTextPrimaryBrush"]).Color
+            : GlazePalette.EnsureContrast(colors.TextPrimary, controlFill, hover, pressed);
+        var controlSecondary = contrast ? ((SolidColorBrush)shared["GlazePanelCardTextSecondaryBrush"]).Color
+            : GlazePalette.EnsureContrast(colors.TextSecondary, controlFill, hover, pressed);
+        var edge = contrast ? foreground : GlazePalette.WithAlpha(controlSecondary, 0x70);
+        var focus = contrast ? foreground : GlazePalette.EnsureContrast(colors.AccentForeground, controlFill, hover, pressed);
+
+        StartBrush("StartInk").Color = foreground;
+        StartBrush("StartSecondaryInk").Color = secondary;
+        StartBrush("StartControlInk").Color = controlInk;
+        StartBrush("StartControlSecondaryInk").Color = controlSecondary;
+        StartBrush("StartControlFill").Color = controlFill;
+        StartBrush("StartControlBorder").Color = edge;
+        StartBrush("StartFocusInk").Color = focus;
+        StartBrush("StartControlHover").Color = hover;
+        StartBrush("StartControlPressed").Color = pressed;
+
+        SearchBox.Foreground = StartBrush("StartControlInk");
+        SearchBox.PlaceholderForeground = StartBrush("StartControlSecondaryInk");
+        UpdateSearchFocus();
+    }
+
+    private void OnSearchSurfaceFocusChanged(object sender, RoutedEventArgs args) => UpdateSearchFocus();
+
+    private void UpdateSearchFocus() =>
+        SearchSurface.BorderBrush = StartBrush(SearchBox.FocusState == FocusState.Unfocused ? "StartControlBorder" : "StartFocusInk");
+
+    private void OnMaterialChanged() => _ = DispatcherQueue.TryEnqueue(() =>
+    {
+        if (!_closed) UpdatePanelFill();
+    });
+
+    private void UpdatePanelFill() =>
+        _panelFill.Color = _backdrop?.IsActive == true
+            ? GlazePalette.WithAlpha(_panelTint, _panelOpacity)
+            : _panelTint;
 
     /// <summary>Пользователь выбрал приложение.</summary>
     public event EventHandler<StartMenuItemViewModel>? ItemActivated;

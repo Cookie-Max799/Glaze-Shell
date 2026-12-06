@@ -6,8 +6,12 @@ using GlazeShell.Core.Display;
 using GlazeShell.Core.Events;
 using GlazeShell.Core.Interfaces;
 using GlazeShell.Core.Switching;
+using GlazeShell.Core.Theming;
 using GlazeShell.Windows.Shell;
+using GlazeShell.Windows.SystemStatus;
+using AppPalette = GlazeShell.App.Theming.GlazePalette;
 using GlazeShell.Windows.WindowManagement;
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -144,6 +148,10 @@ public sealed partial class DockWindow : Window
     private double _layoutScale = 1;
     private int _dockHeight;
     private RectInt32 _appliedPlacement;
+    private readonly SolidColorBrush _dockTintBrush = new();
+    private global::Windows.UI.Color _dockTint;
+    private bool? _dockLightBackground;
+    private long _nextDockSample;
 
     /// <summary>Состав плиток на прошлом проходе: по нему видно, какие плитки появились.</summary>
     private bool _tileEntrancePending;
@@ -193,6 +201,7 @@ public sealed partial class DockWindow : Window
         ViewModel = new DockViewModel(applications, launcher, windows, settings, events, DispatcherQueue);
 
         InitializeComponent();
+        DockTint.Background = _dockTintBrush;
         _hoverMotion = new UiFrameLoop(DispatcherQueue, RenderHoverMotion);
         _revealWatch = new UiFrameLoop(DispatcherQueue, RenderReveal);
         DockScroll.ViewChanged += (_, _) =>
@@ -208,12 +217,15 @@ public sealed partial class DockWindow : Window
         Bindings?.Update();
 
         _themes.ApplyFromSettings(Root, Root, PanelSurface.Dock);
+        RefreshDockContrast();
 
         ViewModel.StartRequested += OnStartRequested;
         ViewModel.Items.CollectionChanged += OnItemsChanged;
         Tiles.SizeChanged += OnTilesSizeChanged;
         Tiles.LayoutUpdated += OnTilesLayoutUpdated;
         DockScroll.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnDockWheel), true);
+        Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnDockMouseButton), true);
+        Root.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnDockMouseButton), true);
         _settingsChanged = events.Subscribe<SettingsChanged>(OnSettingsChanged);
         _displayChanged = events.Subscribe<DisplayChanged>(OnDisplayChanged);
 
@@ -277,6 +289,7 @@ public sealed partial class DockWindow : Window
     /// </summary>
     private bool _pinned;
     private bool _overviewVisible;
+    private bool _taskViewHidden;
     private nint _movingWindow;
     private PixelRect? _movingBounds;
 
@@ -329,7 +342,7 @@ public sealed partial class DockWindow : Window
 
     private bool RestoreNativePanelForReveal()
     {
-        if (_closed || _windowSwitch.Closing || _windowSwitch.Pending) return false;
+        if (_closed || _taskViewHidden || _windowSwitch.Closing || _windowSwitch.Pending) return false;
 
         _nativeHiddenForHandoff = false;
         ApplyDockPlacement();
@@ -338,6 +351,26 @@ public sealed partial class DockWindow : Window
     }
 
     internal void FinishPanelActivation(bool succeeded) => _windowSwitch.FinishActivation(succeeded);
+
+    internal void SetTaskViewHidden(bool hidden)
+    {
+        if (_closed || _taskViewHidden == hidden) return;
+        _taskViewHidden = hidden;
+        if (hidden)
+        {
+            _nativeHiddenForHandoff = true;
+            _reveal = _revealTarget = 0;
+            _revealUntil = _cursorExitUntil = DateTimeOffset.MinValue;
+            StopRevealWatch();
+            _dockClicks.Cancel();
+            HideDockArtwork();
+            OverlayWindow.HideWithoutActivation(_hwnd);
+            ApplyDockPlacement();
+            return;
+        }
+        UpdateForegroundState();
+        UpdateReveal();
+    }
 
     public void SetOverviewVisible(bool visible)
     {
@@ -759,6 +792,7 @@ public sealed partial class DockWindow : Window
         }
 
         _themes.ApplyFromSettings(Root, Root, PanelSurface.Dock);
+        RefreshDockContrast();
         _fallbackArtwork.Clear();
         ApplyBackdrop();
         WarmFallbackArtwork();
@@ -803,9 +837,45 @@ public sealed partial class DockWindow : Window
         var previous = SystemBackdrop as PanelBackdrop;
         SystemBackdrop = null;
         previous?.Dispose();
-        SystemBackdrop = _themes.CreatePanelBackdrop(PanelSurface.Dock);
+        SystemBackdrop = _themes.CreatePanelBackdrop(PanelSurface.Dock, _dockTint,
+            () => _ = DispatcherQueue.TryEnqueue(PaintDockTint));
+        PaintDockTint();
     }
 
+
+    private void RefreshDockContrast()
+    {
+        _dockTint = _themes.ApplyDockContrast(Root, _themes.TransparencyEnabled ? _dockLightBackground : null);
+        (SystemBackdrop as PanelBackdrop)?.UpdateTint(_dockTint);
+        PaintDockTint();
+    }
+
+    private void PaintDockTint()
+    {
+        if (_closed) return;
+        _dockTintBrush.Color = AppPalette.WithAlpha(_dockTint, SystemBackdrop is PanelBackdrop { IsActive: true }
+            ? AppPalette.GlassAlphaFor(_themes.DockTransparency) : byte.MaxValue);
+    }
+
+    private void SampleDockContrast(bool pointerInside)
+    {
+        if (_themes.HighContrast || !_themes.TransparencyEnabled || _dockWidth <= 0 ||
+            _reveal < 0.97 || pointerInside || _contextFlyout is not null ||
+            Application.Current is App { IsStartMenuOpen: true }) return;
+
+        var now = Environment.TickCount64;
+        if (now < _nextDockSample) return;
+        _nextDockSample = now + 650;
+        var pixels = Math.Max(1, (int)Math.Round(16 * _deviceScale));
+        var top = _dockTop - 2 * pixels;
+        if (_monitorTarget.Target is { } monitor && top < monitor.Bounds.Y) return;
+        var light = (ScreenLuminance.Read(_dockLeft, top, _dockWidth, pixels) ?? DesktopWallpaper.Luminance) is { } luminance
+            ? DockContrast.UseLightColors(luminance, _dockLightBackground)
+            : (bool?)null;
+        if (light == _dockLightBackground) return;
+        _dockLightBackground = light;
+        RefreshDockContrast();
+    }
 
     /// <summary>
     /// Следит за активным окном: на рабочем столе dock виден всегда, в чужом приложении
@@ -877,8 +947,7 @@ public sealed partial class DockWindow : Window
     /// </summary>
     private void UpdateReveal()
     {
-
-        if (_windowSwitch.Pending)
+        if (_taskViewHidden || _windowSwitch.Pending)
         {
             return;
         }
@@ -968,6 +1037,7 @@ public sealed partial class DockWindow : Window
     /// </summary>
     private void SetRevealTarget(double target)
     {
+        if (_taskViewHidden) return;
         if (_nativeHiddenForHandoff && (target <= 0 || !RestoreNativePanelForReveal())) return;
 
         // Доступность (I5): при «уменьшить движение» панель перескакивает к цели сразу,
@@ -1103,6 +1173,7 @@ public sealed partial class DockWindow : Window
         var inside = OverlayWindow.TryGetCursorScreenPosition(out var screenX, out var screenY) &&
             DockContainsScreenPoint(screenX, screenY);
 
+        SampleDockContrast(inside);
         var interval = inside ? ActiveCursorInterval : IdleCursorInterval;
         if (_cursorWatch.Interval != interval)
         {
@@ -1111,6 +1182,7 @@ public sealed partial class DockWindow : Window
 
         if (!inside)
         {
+            _dockClicks.Cancel();
             if (_cursorInside)
             {
                 _cursorInside = false;
@@ -1288,9 +1360,41 @@ public sealed partial class DockWindow : Window
     private Storyboard? _bounce;
     private Border? _bouncingTile;
 
+    private void OnDockMouseButton(object sender, PointerRoutedEventArgs e)
+    {
+        if (_closed || e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
+        var point = e.GetCurrentPoint(Root);
+        var change = point.Properties.PointerUpdateKind;
+        var button = change switch
+        {
+            PointerUpdateKind.LeftButtonPressed or PointerUpdateKind.LeftButtonReleased => DockPointerButton.Primary,
+            PointerUpdateKind.RightButtonPressed or PointerUpdateKind.RightButtonReleased => DockPointerButton.Context,
+            _ => (DockPointerButton?)null,
+        };
+        if (button is not { } route) return;
+        var x = _appliedPlacement.X + (int)Math.Round(point.Position.X * _deviceScale);
+        var y = _appliedPlacement.Y + (int)Math.Round(point.Position.Y * _deviceScale);
+        if (change is PointerUpdateKind.LeftButtonPressed or PointerUpdateKind.RightButtonPressed)
+        {
+            Border? hit = null;
+            for (var source = e.OriginalSource as DependencyObject; source is not null; source = VisualTreeHelper.GetParent(source))
+            {
+                if (source is not Border { Name: "TileBorder", DataContext: DockItemViewModel } tile) continue;
+                hit = tile;
+                break;
+            }
+            PressDockTile(route, hit, x, y);
+        }
+        else
+        {
+            ReleaseDockTile(route, x, y);
+        }
+    }
+
     private async void OnTileTapped(object sender, TappedRoutedEventArgs e)
     {
-        if (sender is not Border { DataContext: DockItemViewModel item } tile)
+        if (e.PointerDeviceType == PointerDeviceType.Mouse ||
+            sender is not Border { DataContext: DockItemViewModel item } tile)
         {
             return;
         }
@@ -1449,7 +1553,8 @@ public sealed partial class DockWindow : Window
     /// </summary>
     private void OnTileRightTapped(object sender, RightTappedRoutedEventArgs e)
     {
-        if (sender is not Border { DataContext: DockItemViewModel item } tile)
+        if (e.PointerDeviceType == PointerDeviceType.Mouse ||
+            sender is not Border { DataContext: DockItemViewModel item } tile)
         {
             return;
         }
@@ -1515,6 +1620,7 @@ public sealed partial class DockWindow : Window
             ResetTiles();
         };
 
+        flyout.Opened += (_, _) => ThemeApplicator.ApplyTransientTheme(Root);
         flyout.ShowAt(tile, new FlyoutShowOptions { Position = position });
     }
 

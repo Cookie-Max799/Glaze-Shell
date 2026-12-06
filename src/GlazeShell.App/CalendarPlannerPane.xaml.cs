@@ -193,7 +193,11 @@ public sealed partial class CalendarPlannerPane : UserControl
 
     private void OnSearchChanged(object sender, TextChangedEventArgs args)
     {
-        if (_ready) RenderAgenda();
+        if (_ready)
+        {
+            RenderAgenda();
+            _ = DispatcherQueue.TryEnqueue(() => Theming.ThemeApplicator.RefreshLocalText(this));
+        }
     }
 
     private void MovePeriod(int direction)
@@ -223,6 +227,7 @@ public sealed partial class CalendarPlannerPane : UserControl
         RenderDays(week);
         if (PlannerViewport.Visibility == Visibility.Visible) RenderAgenda();
         RenderReminders();
+        _ = DispatcherQueue.TryEnqueue(() => Theming.ThemeApplicator.RefreshLocalText(this));
     }
 
     private void RenderDays(DateOnly week)
@@ -247,8 +252,8 @@ public sealed partial class CalendarPlannerPane : UserControl
             var label = new TextBlock
             {
                 Text = dayNames[(column + 1) % 7].ToUpper(CalendarCulture),
-                FontSize = 10,
-                Foreground = Color("GlazePanelCardTextSecondaryBrush"),
+                FontSize = 11,
+                Foreground = Color("GlazePopoverSecondary"),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 1, 0, 5),
             };
@@ -268,14 +273,13 @@ public sealed partial class CalendarPlannerPane : UserControl
                     Text = day.Day.ToString(CalendarCulture),
                     FontSize = 13,
                     HorizontalAlignment = HorizontalAlignment.Center,
-                    Foreground = Color("GlazePanelCardTextPrimaryBrush"),
-                    Opacity = day.Month == _month.Month ? 1 : 0.48,
+                    Foreground = Color(day.Month == _month.Month ? "GlazePopoverPrimary" : "GlazePopoverSecondary"),
                 };
                 var indicator = new TextBlock
                 {
                     Text = count == 0 ? "" : count <= 3 ? new string('•', count) : "•••",
                     FontSize = 8,
-                    Foreground = Color("GlazePanelTextAccentBrush"),
+                    Foreground = Color("GlazePopoverAccent"),
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Bottom,
                     Margin = new Thickness(0, 0, 0, 1),
@@ -292,8 +296,8 @@ public sealed partial class CalendarPlannerPane : UserControl
                     Padding = new Thickness(0),
                     CornerRadius = new CornerRadius(10),
                     BorderThickness = new Thickness(day == _selectedDate || day == Today ? 1 : 0),
-                    BorderBrush = Color("GlazeAccentBrush"),
-                    Background = day == _selectedDate ? Color("GlazeElevatedBrush") : new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                    BorderBrush = Color("GlazePopoverAccent"),
+                    Background = day == _selectedDate ? Color("GlazePopoverSelected") : new SolidColorBrush(Microsoft.UI.Colors.Transparent),
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     VerticalContentAlignment = VerticalAlignment.Stretch,
@@ -349,7 +353,7 @@ public sealed partial class CalendarPlannerPane : UserControl
                         Margin = new Thickness(0, 4, 0, 0),
                         FontSize = 11,
                         FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                        Foreground = Color("GlazePanelTextAccentBrush"),
+                        Foreground = Color("GlazePopoverAccent"),
                     });
                 }
 
@@ -412,7 +416,7 @@ public sealed partial class CalendarPlannerPane : UserControl
             Text = time + " · " + Categories[(int)entry.Category],
             FontSize = 10,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Foreground = Color("GlazePanelTextAccentBrush"),
+            Foreground = Color("GlazePopoverAccent"),
         });
         stack.Children.Add(new TextBlock
         {
@@ -420,7 +424,7 @@ public sealed partial class CalendarPlannerPane : UserControl
             FontSize = 13,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Foreground = Color("GlazePanelCardTextPrimaryBrush"),
+            Foreground = Color("GlazePopoverPrimary"),
         });
         if (entry.Details.Length > 0)
         {
@@ -429,7 +433,7 @@ public sealed partial class CalendarPlannerPane : UserControl
                 Text = entry.Details.Replace('\r', ' ').Replace('\n', ' '),
                 FontSize = 11,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Foreground = Color("GlazePanelCardTextSecondaryBrush"),
+                Foreground = Color("GlazePopoverSecondary"),
             });
         }
 
@@ -440,8 +444,8 @@ public sealed partial class CalendarPlannerPane : UserControl
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             CornerRadius = new CornerRadius(12),
             BorderThickness = new Thickness(1),
-            BorderBrush = Color("GlazeBorderBrush"),
-            Background = Color("GlazeElevatedBrush"),
+            BorderBrush = Color("GlazePopoverBorder"),
+            Background = Color("GlazePopoverElevated"),
             Padding = new Thickness(9, 6, 9, 6),
         };
         AutomationProperties.SetName(button, $"{entry.Title}. {time}");
@@ -630,10 +634,8 @@ public sealed partial class CalendarPlannerPane : UserControl
 
     private void OnAcknowledge(object sender, RoutedEventArgs args)
     {
-        var dates = _reminders.GroupBy(item => item.Entry.Id)
-            .ToDictionary(group => group.Key, group => group.Max(item => item.Occurrence));
-        _ = TrySave(_entries.Select(entry => dates.TryGetValue(entry.Id, out var date)
-            ? entry with { ReminderAcknowledgedDate = date } : entry).ToArray(), null);
+        if (_reminders.Count == 0) return;
+        _ = TrySave(PlannerSchedule.AcknowledgeReminder(_entries, _reminders[0]), null);
     }
 
     private void ShowStatus(string? status)
@@ -666,5 +668,5 @@ public sealed partial class CalendarPlannerPane : UserControl
         return true;
     }
 
-    private static Brush Color(string key) => (Brush)Application.Current.Resources[key];
+    private Brush Color(string key) => (Brush)Resources[key];
 }

@@ -20,7 +20,10 @@
             <SolidColorBrush x:Key="GlazeTopBarPillBrush" Color="#F5F2FC" />
             <SolidColorBrush x:Key="GlazeBarTextPrimaryBrush" Color="#201C28" />
             <SolidColorBrush x:Key="GlazeBarTextSecondaryBrush" Color="#46434E" />
-            <SolidColorBrush x:Key="GlazeBarCardBorderBrush" Color="#406C4DFF" />
+            <SolidColorBrush x:Key="GlazeBarCardFillBrush" Color="#F5F2FC" />
+            <SolidColorBrush x:Key="GlazeBarCardSelectedBrush" Color="#DDD6F1" />
+            <SolidColorBrush x:Key="GlazeBarActionHoverBrush" Color="#EAE4F6" />
+            <SolidColorBrush x:Key="GlazeBarActionPressedBrush" Color="#E1D9F3" />
             <SolidColorBrush x:Key="GlazeBarCardAccentBrush" Color="#5B3BE8" />
             <Style x:Key="TopBarActionStyle" TargetType="Button">
                 <Setter Property="Template">
@@ -35,12 +38,12 @@
                                         <VisualState x:Name="Normal" />
                                         <VisualState x:Name="PointerOver">
                                             <VisualState.Setters>
-                                                <Setter Target="Highlight.Background" Value="{StaticResource GlazeHoverBrush}" />
+                                                <Setter Target="Highlight.Background" Value="{StaticResource GlazeBarActionHoverBrush}" />
                                             </VisualState.Setters>
                                         </VisualState>
                                         <VisualState x:Name="Pressed">
                                             <VisualState.Setters>
-                                                <Setter Target="Highlight.Background" Value="{StaticResource GlazePressedBrush}" />
+                                                <Setter Target="Highlight.Background" Value="{StaticResource GlazeBarActionPressedBrush}" />
                                             </VisualState.Setters>
                                         </VisualState>
                                         <VisualState x:Name="Disabled">
@@ -95,6 +98,7 @@
                 -->
                 <Border
                     x:Name="LauncherPill"
+                    Width="90" Height="20"
                     Margin="0,3"
                     Padding="3,0"
                     VerticalAlignment="Center"
@@ -173,17 +177,19 @@
 
                 <Border
                     x:Name="AppPill"
+                    Width="90" Height="20"
                     Margin="0,3"
                     Padding="4,0,10,0"
                 VerticalAlignment="Center"
-                AutomationProperties.Name="Активное приложение"
+                AutomationProperties.Name="{x:Bind ViewModel.AppName, Mode=OneWay}"
                 Background="{StaticResource GlazeTopBarPillBrush}"
                 CornerRadius="10"
                 IsHitTestVisible="False">
-                <StackPanel
-                    Orientation="Horizontal"
-                    Spacing="7"
-                    VerticalAlignment="Center">
+                <Grid ColumnSpacing="7" VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="16" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
                     <Grid
                         Width="16"
                         Height="16"
@@ -208,14 +214,14 @@
                             Visibility="{x:Bind ViewModel.HasAppIcon, Mode=OneWay}" />
                     </Grid>
                     <TextBlock
-                        MaxWidth="150"
+                        Grid.Column="1"
                         VerticalAlignment="Center"
                         FontSize="11"
                         FontWeight="SemiBold"
                         Foreground="{StaticResource GlazeBarTextPrimaryBrush}"
                         Text="{x:Bind ViewModel.AppName, Mode=OneWay}"
                         TextTrimming="CharacterEllipsis" />
-                </StackPanel>
+                </Grid>
             </Border>
             </StackPanel>
 
@@ -597,6 +603,7 @@
 
             <Border
                 x:Name="ResultsPanel"
+                Canvas.ZIndex="4"
                 Width="440"
                 Margin="0,57,0,0"
                 Padding="6"
@@ -731,8 +738,8 @@
                         VerticalAlignment="Center"
                         FontSize="13"
                         Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
-                        Text="Ничего не найдено"
-                        Visibility="{x:Bind ViewModel.ShowEmptyState, Mode=OneWay}" />
+                        Text="{x:Bind ViewModel.SearchMessage, Mode=OneWay}"
+                        Visibility="{x:Bind ViewModel.ShowSearchMessage, Mode=OneWay}" />
                 </Grid>
             </Border>
 
@@ -750,6 +757,16 @@
             BorderThickness="1"
             CornerRadius="32"
             Visibility="Collapsed">
+            <Border.Resources>
+                <SolidColorBrush x:Key="GlazePopoverPrimary" Color="#191D2D" />
+                <SolidColorBrush x:Key="GlazePopoverSecondary" Color="#414759" />
+                <SolidColorBrush x:Key="GlazePopoverAccent" Color="#4C35AC" />
+                <SolidColorBrush x:Key="GlazePopoverCard" Color="#ECEFF7" />
+                <SolidColorBrush x:Key="GlazePopoverElevated" Color="#E2E7F5" />
+                <SolidColorBrush x:Key="GlazePopoverBorder" Color="#703C4F76" />
+                <SolidColorBrush x:Key="GlazePopoverSelected" Color="#D8DFF3" />
+                <SolidColorBrush x:Key="GlazePopoverTrack" Color="#75414C65" />
+            </Border.Resources>
             <ScrollViewer
                 HorizontalScrollBarVisibility="Disabled"
                 HorizontalScrollMode="Disabled"
@@ -760,13 +777,13 @@
                 <TextBlock
                     FontSize="19"
                     FontWeight="SemiBold"
-                    Foreground="{StaticResource GlazePanelTextPrimaryBrush}"
+                    Foreground="{StaticResource GlazePopoverPrimary}"
                     Text="Центр управления" />
 
                 <StackPanel Spacing="8">
                     <TextBlock
-                        FontSize="11.5"
-                        Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
+                        FontSize="12"
+                        Foreground="{StaticResource GlazePopoverSecondary}"
                         Text="ЗВУК" />
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
@@ -781,7 +798,7 @@
                             Height="40"
                             Padding="0"
                             AutomationProperties.Name="Выключить звук"
-                            Background="{StaticResource GlazeElevatedBrush}"
+                            Background="{StaticResource GlazePopoverElevated}"
                             BorderThickness="0"
                             Click="OnToggleMute"
                             CornerRadius="20"
@@ -789,7 +806,7 @@
                             ToolTipService.ToolTip="Выключить звук">
                             <FontIcon
                                 FontSize="15"
-                                Foreground="{StaticResource GlazePanelTextPrimaryBrush}"
+                                Foreground="{StaticResource GlazePopoverPrimary}"
                                 Glyph="{x:Bind ViewModel.QuickSettings.VolumeGlyph, Mode=OneWay}" />
                         </Button>
 
@@ -800,29 +817,35 @@
                             IsEnabled="{x:Bind ViewModel.QuickSettings.IsVolumeAvailable, Mode=OneWay}"
                             Maximum="100"
                             Minimum="0"
-                            Value="{x:Bind ViewModel.QuickSettings.VolumePercent, Mode=TwoWay}" />
+                            Value="{x:Bind ViewModel.QuickSettings.VolumePercent, Mode=TwoWay}">
+                            <Slider.Resources>
+                                <StaticResource x:Key="SliderTrackFill" ResourceKey="GlazePopoverTrack" />
+                                <StaticResource x:Key="SliderTrackValueFill" ResourceKey="GlazePopoverAccent" />
+                                <StaticResource x:Key="SliderThumbBackground" ResourceKey="GlazePopoverAccent" />
+                            </Slider.Resources>
+                        </Slider>
 
                         <TextBlock
                             Grid.Column="2"
                             Width="64"
                             VerticalAlignment="Center"
                             FontSize="12"
-                            Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
+                            Foreground="{StaticResource GlazePopoverSecondary}"
                             Text="{x:Bind ViewModel.QuickSettings.VolumeLabel, Mode=OneWay}"
                             TextAlignment="Right" />
                     </Grid>
 
                     <TextBlock
-                        FontSize="11.5"
-                        Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
+                        FontSize="12"
+                        Foreground="{StaticResource GlazePopoverSecondary}"
                         Text="Устройство вывода не найдено"
                         Visibility="{x:Bind ViewModel.QuickSettings.HasNoVolume, Mode=OneWay}" />
                 </StackPanel>
 
                 <StackPanel Spacing="8">
                     <TextBlock
-                        FontSize="11.5"
-                        Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
+                        FontSize="12"
+                        Foreground="{StaticResource GlazePopoverSecondary}"
                         Text="ОФОРМЛЕНИЕ" />
                     <ComboBox
                         HorizontalAlignment="Stretch"
@@ -840,8 +863,8 @@
 
                 <StackPanel Spacing="8">
                     <TextBlock
-                        FontSize="11.5"
-                        Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
+                        FontSize="12"
+                        Foreground="{StaticResource GlazePopoverSecondary}"
                         Text="СИСТЕМА" />
                     <Button
                         MinHeight="44"
@@ -849,7 +872,7 @@
                         HorizontalAlignment="Stretch"
                         HorizontalContentAlignment="Stretch"
                         AutomationProperties.Name="Параметры Windows"
-                        Background="{StaticResource GlazeSelectionBrush}"
+                        Background="{StaticResource GlazePopoverSelected}"
                         Click="OnOpenWindowsSettings"
                         CornerRadius="14">
                         <Grid ColumnSpacing="10">
@@ -859,12 +882,12 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <FontIcon FontSize="16" Glyph="&#xE713;"
-                                      Foreground="{StaticResource GlazePanelTextPrimaryBrush}" />
+                                      Foreground="{StaticResource GlazePopoverPrimary}" />
                             <TextBlock Grid.Column="1" VerticalAlignment="Center"
                                        Text="Параметры Windows" FontWeight="SemiBold" TextWrapping="Wrap"
-                                       Foreground="{StaticResource GlazePanelTextPrimaryBrush}" />
+                                       Foreground="{StaticResource GlazePopoverPrimary}" />
                             <FontIcon Grid.Column="2" FontSize="12" Glyph="&#xE76C;"
-                                      Foreground="{StaticResource GlazePanelTextSecondaryBrush}" />
+                                      Foreground="{StaticResource GlazePopoverSecondary}" />
                         </Grid>
                     </Button>
                     <Grid ColumnSpacing="8">
@@ -893,8 +916,8 @@
 
                 <StackPanel Spacing="8">
                     <TextBlock
-                        FontSize="11.5"
-                        Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
+                        FontSize="12"
+                        Foreground="{StaticResource GlazePopoverSecondary}"
                         Text="ПРИЛОЖЕНИЕ" />
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>

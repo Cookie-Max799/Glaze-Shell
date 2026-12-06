@@ -155,6 +155,7 @@ public partial class App : Application
     /// </summary>
     private AppSwitcherController? _appSwitcher;
     private bool _windowOverviewVisible;
+    private bool _taskViewVisible;
     private WindowTransitionWindow? _windowTransition;
 
     /// <summary>Заглушка меню «Пуск» (этап 5), открывающаяся клавишей Windows.</summary>
@@ -448,7 +449,8 @@ public partial class App : Application
                 _topBar.OverviewDesktopRenameRequested += desktop => _appSwitcher?.RenameOverviewDesktop(desktop);
                 _topBar.OverviewDesktopRemoveRequested += desktop => _appSwitcher?.RemoveOverviewDesktop(desktop);
                 _topBar.OverviewLayoutChanged += () => _appSwitcher?.UpdateOverviewLayout();
-                _topBar.SetOverviewVisible(_windowOverviewVisible);
+                _topBar.SetTaskViewMode(_taskViewVisible);
+                _topBar.SetOverviewVisible(_windowOverviewVisible && !_taskViewVisible);
 
                 // Аппаратные клавиши громкости забираются у системы: иначе Windows рисует
                 // свой индикатор поверх стеклянных панелей.
@@ -511,7 +513,8 @@ public partial class App : Application
                 {
                     _dock.StartRequested -= OnDockStartRequested;
                     _dock.StartRequested += OnDockStartRequested;
-                    _dock.SetOverviewVisible(_windowOverviewVisible);
+                    _dock.SetTaskViewHidden(_taskViewVisible);
+                    _dock.SetOverviewVisible(_windowOverviewVisible && !_taskViewVisible);
                     _dock.BoundsChanged += () => _desktopLayer?.UpdateDockBounds(_dock?.OverviewBounds);
                 }
             }
@@ -543,6 +546,7 @@ public partial class App : Application
                 _desktopLayer.OpenGlazeSettings = OpenSettings;
                 _desktopLayer.PinToDock = TryPinToDock;
                 _desktopLayer.GetDockTileBounds = id => _dock?.GetPinnedTileBounds(id);
+                _desktopLayer.PlayLaunchTransition = _safeMode ? null : PlayWindowTransitionAsync;
             }
             else
             {
@@ -553,7 +557,7 @@ public partial class App : Application
 
         // Переключатель приложений Alt+Tab живёт отдельно от панелей: ему нужен только
         // хук, MRU и собственное окно панели. В безопасном режиме он не запускается.
-        void ApplyAppSwitcher(bool enabled)
+        void ApplyAppSwitcher(bool enabled, bool replaceAltTab = false)
         {
             if (!enabled)
             {
@@ -564,7 +568,7 @@ public partial class App : Application
 
             if (_appSwitcher is not null)
             {
-                _appSwitcher.SetEnabled(true);
+                _appSwitcher.SetAltTabEnabled(replaceAltTab);
                 return;
             }
 
@@ -577,16 +581,20 @@ public partial class App : Application
                 _logger,
                 store);
 
-            controller.DockBounds = () => _dock?.OverviewBounds;
+            controller.DockBounds = () => _taskViewVisible ? null : _dock?.OverviewBounds;
             controller.KeepPanelsAbove = KeepPanelsAbove;
             controller.PlayWindowTransition = PlayWindowTransitionAsync;
             controller.HasCompactDesktopStrip = monitor => _topBar?.IsOnMonitor(monitor.Id) == true;
             controller.FindTopBarDesktop = (x, y) => _topBar?.FindOverviewDesktop(x, y);
+            controller.HighlightTopBarDesktop = desktop => _topBar?.HighlightOverviewDropTarget(desktop);
             controller.GetOverviewBarBounds = () => _topBar?.GetOverviewBarBounds() ?? [];
+            controller.GetAttachedBarFill = id => _topBar?.IsOnMonitor(id) == true ? _topBar.OverviewGlassColor : null;
             controller.DesktopListChanged = () => _topBar?.RefreshOverviewDesktops();
             controller.OverviewVisibilityChanged += SetWindowOverviewVisible;
+            controller.TaskViewModeChanged += SetTaskViewVisible;
             controller.PanelSwitchStarted += () =>
             {
+                _panelToggleUntil = DateTimeOffset.MinValue;
                 _topBar?.BeginPanelSwitch();
                 _dock?.BeginPanelSwitch();
             };
@@ -603,10 +611,10 @@ public partial class App : Application
             controller.DesktopChanged += (id, name) =>
             {
                 _desktopLayer?.RefreshDesktopPlacement();
-                _topBar?.ShowDesktopChanged(id, name);
+                if (!_taskViewVisible) _topBar?.ShowDesktopChanged(id, name);
             };
 
-            if (controller.Start())
+            if (controller.Start(replaceAltTab))
             {
                 _appSwitcher = controller;
             }
@@ -688,26 +696,21 @@ public partial class App : Application
             }
         }
 
-        void ApplySystemMenuReplacement(bool enabled, bool taskbarReplaced)
+        void ApplySystemMenuReplacement(bool enabled, bool taskbarReplaced, bool replaceTaskView)
         {
-            if (!enabled)
+            if (!enabled && !replaceTaskView)
             {
                 _winKeyInterceptor?.Dispose();
                 _winKeyInterceptor = null;
-                _gestureSuppressor?.Dispose();
-                _gestureSuppressor = null;
-                _searchDismissTimer?.Stop();
-                _searchDismissTimer = null;
-                return;
             }
-
-            if (_winKeyInterceptor is null)
+            else if (_winKeyInterceptor is null)
             {
                 var interceptor = new WindowsKeyInterceptor(
                     exception => _logger.Write(GlazeLogLevel.Error, "WinKey", "The Windows key handler failed.", exception));
                 interceptor.Pressed += OnWindowsKeyPressed;
                 interceptor.GesturePressed += OnWindowsKeyGesture;
                 interceptor.DesktopTogglePressed += ToggleDesktopRequested;
+                interceptor.TaskViewPressed += (_, _) => RunOnUiThread(() => _appSwitcher?.ToggleTaskView());
                 if (interceptor.Start())
                 {
                     _winKeyInterceptor = interceptor;
@@ -719,7 +722,16 @@ public partial class App : Application
                 }
             }
 
-            _winKeyInterceptor?.SetEnabled(true, taskbarReplaced);
+            _winKeyInterceptor?.SetEnabled(enabled, taskbarReplaced, replaceTaskView);
+            if (!enabled)
+            {
+                _gestureSuppressor?.Dispose();
+                _gestureSuppressor = null;
+                _searchDismissTimer?.Stop();
+                _searchDismissTimer = null;
+                return;
+            }
+
             if (_gestureSuppressor is null)
             {
                 var suppressor = new GestureSystemWindowSuppressor(_logger);
@@ -770,11 +782,13 @@ public partial class App : Application
             ApplyDock(!_safeMode && current.DockEnabled);
             ApplyStartMenu(!_safeMode && (current.TopBarEnabled || current.DockEnabled));
             ApplyTaskbarReplacement(IsShellUiActive);
-            ApplySystemMenuReplacement(IsShellUiActive, _replaceTaskbar);
+
             ApplyDesktopLayer(!_safeMode && current.GlazeDesktopLayerEnabled);
             _desktopLayer?.UpdateAppearance(current.TopBarEnabled, current.DockEnabled);
             _desktopLayer?.UpdateDockBounds(_dock?.OverviewBounds);
-            if (!_safeMode) ApplyAppSwitcher(current.AltTabSwitcherEnabled);
+            if (!_safeMode) ApplyAppSwitcher(current.AltTabSwitcherEnabled || IsShellUiActive,
+                replaceAltTab: current.AltTabSwitcherEnabled);
+            ApplySystemMenuReplacement(IsShellUiActive, _replaceTaskbar, _appSwitcher is not null);
             if (!_safeMode && (current.EdgeDesktopDrag || current.TopBarEnabled || current.DockEnabled))
                 _desktopEdgeTransfer ??= new DesktopEdgeTransfer(DispatcherQueue.GetForCurrentThread(),
                     (window, bounds) =>
@@ -1316,8 +1330,11 @@ public partial class App : Application
             TogglePanels();
         });
 
+    private DateTimeOffset _panelToggleUntil;
+
     private void TogglePanels()
     {
+        _appSwitcher?.ReleaseOverviewForPanels();
         if (OverlayWindow.TryGetForegroundWindow(out var hwnd, out var processId) &&
             IsDesktopWindow(hwnd, processId))
         {
@@ -1325,13 +1342,16 @@ public partial class App : Application
             return;
         }
 
-        if (_topBar?.IsRevealed == true || _dock?.IsRevealed == true)
+        var now = DateTimeOffset.UtcNow;
+        if (now < _panelToggleUntil)
         {
+            _panelToggleUntil = DateTimeOffset.MinValue;
             _topBar?.SetSuppressed(true);
             _dock?.SetSuppressed(true);
         }
         else
         {
+            _panelToggleUntil = now.AddMilliseconds(1200);
             RevealPanels();
         }
     }
@@ -1372,18 +1392,22 @@ public partial class App : Application
 
     private void OnSystemSearchOpened(nint hwnd, uint processId)
     {
-        if (!IsReplacedSystemMenu(processId) || _startMenu is null)
+        if (!IsReplacedSystemMenu(processId))
         {
             return;
         }
 
         if (ShellForeground.IsSystemStartUi(processId))
         {
-            TogglePanels();
+            RevealPanelsFromStartButton();
+        }
+        else if (_startMenu is not null)
+        {
+            ToggleStartMenuFromGesture(fromSystemSearch: true);
         }
         else
         {
-            ToggleStartMenuFromGesture(fromSystemSearch: true);
+            return;
         }
         _searchDismissTimer?.Stop();
         _searchDismissTimer = _window?.DispatcherQueue.CreateTimer();
@@ -1473,14 +1497,30 @@ public partial class App : Application
     private void KeepPanelsAbove(nint window)
     {
         _topBar?.KeepAboveOverview(window);
-        _dock?.KeepAboveOverview(window);
+        if (!_taskViewVisible) _dock?.KeepAboveOverview(window);
     }
 
     private void SetWindowOverviewVisible(bool visible)
     {
         _windowOverviewVisible = visible;
-        _topBar?.SetOverviewVisible(visible);
-        _dock?.SetOverviewVisible(visible);
+        _topBar?.SetOverviewVisible(visible && !_taskViewVisible);
+        _dock?.SetOverviewVisible(visible && !_taskViewVisible);
+    }
+
+    internal bool TryToggleTaskView()
+    {
+        if (_appSwitcher is not { } switcher) return false;
+        switcher.ToggleTaskView();
+        return true;
+    }
+
+    private void SetTaskViewVisible(bool visible)
+    {
+        if (_taskViewVisible == visible) return;
+        _taskViewVisible = visible;
+        if (visible) _startMenu?.HideMenu();
+        _topBar?.SetTaskViewMode(visible);
+        _dock?.SetTaskViewHidden(visible);
     }
 
     private void RevealPanels()
@@ -1489,7 +1529,19 @@ public partial class App : Application
         _dock?.Reveal();
     }
 
-    private void OnDockStartRequested(object? sender, EventArgs e) => _startMenu?.Toggle();
+    private void OnDockStartRequested(object? sender, EventArgs e)
+    {
+        if (!IsShellUiActive) return;
+        RevealPanelsFromStartButton();
+        _startMenu?.Toggle();
+    }
+
+    private void RevealPanelsFromStartButton()
+    {
+        _panelToggleUntil = DateTimeOffset.MinValue;
+        _appSwitcher?.ReleaseOverviewForPanels();
+        RevealPanels();
+    }
 
     private void OnStartMenuItemActivated(object? sender, StartMenuItemViewModel item)
     {

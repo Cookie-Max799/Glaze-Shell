@@ -24,11 +24,16 @@ public static class ShellIconProvider
     private const int BytesPerPixel = 4;
 
     public static IconPixels? TryGetIcon(string? path, int size = 64) =>
-        TryGetImage(path, size, Shell32.SiigbfIconOnly | Shell32.SiigbfResizeToFit);
+        TryGetImage(path, size, IconFlags(size));
 
     public static IconPixels? TryGetApplicationIcon(string? appUserModelId, int size) =>
         string.IsNullOrWhiteSpace(appUserModelId) ? null : TryGetImage(
-            @"shell:AppsFolder\" + appUserModelId, size, Shell32.SiigbfIconOnly, allowShellItem: true);
+            @"shell:AppsFolder\" + appUserModelId, size, IconFlags(size), allowShellItem: true);
+
+    // Keep a larger shell-cache entry instead of scaling it down and then magnifying
+    // it again in the dock/overview. Do not fetch oversized artwork for small chips.
+    private static uint IconFlags(int size) =>
+        Shell32.SiigbfIconOnly | (size >= 48 ? Shell32.SiigbfBiggerSizeOk : Shell32.SiigbfResizeToFit);
 
     /// <summary>
     /// Достаёт уменьшенное изображение файла (например, обоев) через тот же shell-провайдер.
@@ -101,11 +106,30 @@ public static class ShellIconProvider
         }
     }
 
-    public static IconPixels? TryReadResourceIcon(string? path, int index)
+    public static IconPixels? TryReadResourceIcon(string? path, int index, int size = 0)
     {
-        if (string.IsNullOrWhiteSpace(path)) return null;
+        if (string.IsNullOrWhiteSpace(path) || size is < 0 or > 256) return null;
         path = Environment.ExpandEnvironmentVariables(path);
         if (!File.Exists(path)) return null;
+        if (size > 0)
+        {
+            nint requested = 0;
+            try
+            {
+                // ExtractIconEx only gives the system large/small frames (often 32/16px).
+                // Ask the resource loader for the physical size that this surface needs.
+                if (SHDefExtractIcon(path, index, 0, out requested, 0, (uint)size) == 0 &&
+                    ReadIcon(requested) is { } pixels)
+                {
+                    return pixels;
+                }
+            }
+            finally
+            {
+                if (requested != 0) _ = User32.DestroyIcon(requested);
+            }
+        }
+
         var count = Shell32.ExtractIconExW(path, index, out var large, out var small, 1);
         try
         {
@@ -117,6 +141,9 @@ public static class ShellIconProvider
             if (small != 0 && small != large) _ = User32.DestroyIcon(small);
         }
     }
+
+    [DllImport("shell32.dll", EntryPoint = "SHDefExtractIconW", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern int SHDefExtractIcon(string path, int index, uint flags, out nint large, nint small, uint sizes);
 
     /// <summary>Reads the app's own current window icon without waiting on a hung application.</summary>
     public static IconPixels? TryGetWindowIcon(string? windowId)
@@ -175,7 +202,7 @@ public static class ShellIconProvider
         if (path is null) return null;
         length = GetPrivateProfileString("InternetShortcut", "IconIndex", "0", buffer, (uint)buffer.Length, shortcut);
         _ = int.TryParse(buffer.AsSpan(0, (int)length), NumberStyles.Integer, CultureInfo.InvariantCulture, out var index);
-        return TryReadResourceIcon(path, index) ?? TryGetIcon(path, size);
+        return TryReadResourceIcon(path, index, size) ?? TryGetIcon(path, size);
     }
 
     [DllImport("kernel32.dll", EntryPoint = "GetPrivateProfileStringW", ExactSpelling = true, CharSet = CharSet.Unicode)]

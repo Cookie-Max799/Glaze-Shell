@@ -77,6 +77,24 @@ public sealed class ShellLinkResolverTests
     }
 
     [TestMethod]
+    public void KeepsShortcutDescriptionSeparateFromArgumentsDirectoryAndIcon()
+    {
+        var target = TestShortcutFactory.SelfExecutablePath;
+        var builder = ShellLinkBuilder.WithLinkInfo();
+        builder.Name = "Рабочий калькулятор";
+        builder.WorkingDirectory = @"C:\Program Files";
+        builder.Arguments = "--example";
+        builder.IconLocation = @"C:\Windows\System32\shell32.dll";
+        var data = ShellLinkData.TryParse(builder.BuildBytes(target));
+
+        Assert.IsNotNull(data);
+        Assert.AreEqual(builder.Name, data.Name);
+        Assert.AreEqual(builder.WorkingDirectory, data.WorkingDirectory);
+        Assert.AreEqual(builder.Arguments, data.Arguments);
+        Assert.AreEqual(builder.IconLocation, data.IconLocation);
+    }
+
+    [TestMethod]
     public void ExpandsEnvironmentVariablesInTarget()
     {
         var target = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");

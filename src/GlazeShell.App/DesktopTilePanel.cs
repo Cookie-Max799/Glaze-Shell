@@ -46,7 +46,9 @@ public sealed class DesktopTilePanel : Panel
         Geometry = geometry;
         var order = Children.OfType<GridViewItem>().Select(container => container.Content)
             .OfType<Presentation.DesktopIconViewModel>().Select(Key).ToArray();
-        var preferred = _preferences.Placements.ToDictionary(p => p.Key, p => new DesktopGridPoint(p.X, p.Y), StringComparer.Ordinal);
+        var preferred = _preferences.Placements.ToDictionary(p => p.Key,
+            p => geometry.ImportPlacement(p, _preferences.Snap, height, _preferences.IconSize, _preferences.Spacing),
+            StringComparer.Ordinal);
         Positions = geometry.Arrange(order, preferred, _preferences.AutoArrange, _preferences.Snap);
 
         foreach (var child in Children)

@@ -5,12 +5,14 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using GlazeShell.Core.Discovery;
+using GlazeShell.Core.Display;
 using GlazeShell.Core.Events;
 using GlazeShell.Core.Interfaces;
 using GlazeShell.Core.Models;
 using GlazeShell.Core.Services;
 using GlazeShell.Core.Settings;
 using GlazeShell.Windows.Applications;
+using GlazeShell.Windows.Shell;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using CoreApplication = GlazeShell.Core.Models.Application;
@@ -279,6 +281,7 @@ public sealed class DockViewModel : IDisposable
     private readonly HashSet<string> _runningIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DockItemViewModel> _itemsByKey = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IconLoad> _iconLoads = new(StringComparer.Ordinal);
+    private readonly DockActivationGate _activationGate = new();
     private readonly Dictionary<string, string> _primaryWindowByAppId = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _windowCountByAppId = new(StringComparer.OrdinalIgnoreCase);
 
@@ -431,45 +434,71 @@ public sealed class DockViewModel : IDisposable
             return;
         }
 
-        if (_runningIds.Contains(applicationId) &&
-            _primaryWindowByAppId.TryGetValue(applicationId, out var windowId))
+        if (!_activationGate.TryBegin(applicationId, Environment.TickCount64)) return;
+        var launched = false;
+        try
         {
-            // Поведение панели задач: повторное нажатие по активному приложению
-            // сворачивает его окно, а не оставляет фокус на месте.
-            if (IsForegroundWindow(windowId))
+            launched = await ActivateApplicationAsync(item, applicationId, prepareFocusRetry);
+        }
+        finally
+        {
+            _activationGate.Complete(applicationId, launched, Environment.TickCount64);
+        }
+    }
+
+    private async Task<bool> ActivateApplicationAsync(DockItemViewModel item, string applicationId, Action? prepareFocusRetry)
+    {
+        var isExplorer = IsExplorerItem(item);
+        _primaryWindowByAppId.TryGetValue(applicationId, out var cachedWindowId);
+        if (DockActivationTarget.Resolve(GetWindows(item), cachedWindowId) is { } selected)
+        {
+            if (selected.State != WindowState.Minimized && IsForegroundWindow(selected.Id))
             {
-                _windows.MinimizeWindow(windowId);
-                return;
+                _windows.MinimizeWindow(selected.Id);
+                return false;
             }
 
             for (var attempt = 0; attempt < 3; attempt++)
             {
-                if (_windows.GetWindow(windowId) is null)
+                if (_windows.GetWindow(selected.Id) is not { } target ||
+                    target.ProcessId != selected.ProcessId ||
+                    (isExplorer && !FileExplorer.IsFolderWindow(target)))
                 {
-                    break;
+                    if (DockActivationTarget.Resolve(GetWindows(item), cachedWindowId: null) is not { } replacement)
+                        break;
+                    selected = replacement;
+                    continue;
                 }
 
-                if (_windows.FocusWindow(windowId))
+                if (_windows.FocusWindow(selected.Id))
                 {
-                    return;
+                    return false;
                 }
 
                 if (attempt == 0) prepareFocusRetry?.Invoke();
                 if (attempt < 2) await Task.Delay(35);
             }
 
-            if (_windows.GetWindow(windowId) is not null)
-            {
-                return;
-            }
+            if (GetWindows(item).Count != 0) return false;
         }
 
+        if (!_activationGate.CanLaunch(applicationId, Environment.TickCount64)) return false;
+
+        var launched = false;
         try
         {
-            if (GetPinnedFile(applicationId) is { } path)
+            if (isExplorer)
+            {
+                FileExplorer.Open();
+                launched = true;
+            }
+            else if (GetPinnedFile(applicationId) is { } path)
+            {
                 ShellTargets.Open(path);
+                launched = true;
+            }
             else
-                await _launcher.LaunchAsync(applicationId);
+                launched = (await _launcher.LaunchAsync(applicationId)).Started;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -477,6 +506,7 @@ public sealed class DockViewModel : IDisposable
         }
 
         _runningRefresh.Request();
+        return launched;
     }
 
     /// <summary>Закрепляет или открепляет приложение и сохраняет список закреплённых.</summary>
@@ -508,10 +538,14 @@ public sealed class DockViewModel : IDisposable
         Rebuild();
     }
 
+    private bool IsExplorerItem(DockItemViewModel item) =>
+        FileExplorer.IsApplication(item.ExecutablePath,
+            item.ApplicationId is { } id && _appById.TryGetValue(id, out var app) ? app.ApplicationUserModelId : null);
+
     /// <summary>
     /// Окна приложения для контекстного меню плитки. Отбор тот же, что при пересборке
     /// dock: собственные окна, системные окна и окна без заголовка не считаются.
-    /// Стоит один вызов перечисления окон, поэтому вызывается только по правой кнопке.
+    /// Используется для команды открытия и контекстного меню, но не для отрисовки.
     /// </summary>
     public IReadOnlyList<WindowInfo> GetWindows(DockItemViewModel item)
     {
@@ -527,6 +561,7 @@ public sealed class DockViewModel : IDisposable
         try
         {
             var result = new List<WindowInfo>();
+            var isExplorer = IsExplorerItem(item);
 
             foreach (var window in _windows.GetWindows())
             {
@@ -534,6 +569,12 @@ public sealed class DockViewModel : IDisposable
                     window.Type is WindowType.None or WindowType.System ||
                     string.IsNullOrWhiteSpace(window.Title))
                 {
+                    continue;
+                }
+
+                if (FileExplorer.HostsWindow(window) || isExplorer)
+                {
+                    if (isExplorer && FileExplorer.IsFolderWindow(window)) result.Add(window);
                     continue;
                 }
 
@@ -770,6 +811,11 @@ public sealed class DockViewModel : IDisposable
                 continue;
             }
 
+            if (FileExplorer.HostsWindow(window) && !FileExplorer.IsFolderWindow(window))
+            {
+                continue;
+            }
+
             candidates.Add(window);
         }
 
@@ -783,7 +829,9 @@ public sealed class DockViewModel : IDisposable
 
             foreach (var window in candidates)
             {
-                if (!ApplicationProcessMatcher.Matches(application, window.ExecutablePath, window.ProcessName))
+                if (FileExplorer.HostsWindow(window) ||
+                    FileExplorer.IsApplication(application.ExecutablePath, application.ApplicationUserModelId) ||
+                    !ApplicationProcessMatcher.Matches(application, window.ExecutablePath, window.ProcessName))
                 {
                     continue;
                 }
@@ -833,24 +881,30 @@ public sealed class DockViewModel : IDisposable
 
         foreach (var window in candidates)
         {
-            if (matchedWindowIds.Contains(window.Id) || string.IsNullOrWhiteSpace(window.ExecutablePath))
+            var path = FileExplorer.HostsWindow(window) ? FileExplorer.ExecutablePath : window.ExecutablePath;
+            if (matchedWindowIds.Contains(window.Id) || string.IsNullOrWhiteSpace(path))
             {
                 continue;
             }
 
-            if (unknown.TryGetValue(window.ExecutablePath, out var existing))
+            if (unknown.TryGetValue(path, out var existing))
             {
-                unknown[window.ExecutablePath] = existing with { Count = existing.Count + 1 };
+                var primary = window.IsForeground && FileExplorer.IsApplication(path) ? window : existing.Primary;
+                unknown[path] = new UnknownApplication(primary, existing.Count + 1);
                 continue;
             }
 
-            unknown[window.ExecutablePath] = new UnknownApplication(window, 1);
+            unknown[path] = new UnknownApplication(window, 1);
         }
 
         foreach (var (executablePath, entry) in unknown)
         {
-            var id = $"running:{executablePath}";
-            var name = Path.GetFileNameWithoutExtension(executablePath);
+            var isExplorer = FileExplorer.IsApplication(executablePath);
+            var id = isExplorer
+                ? _pinnedIds.FirstOrDefault(pin => TryResolvePinned(pin, out var app) &&
+                    FileExplorer.IsApplication(app.ExecutablePath, app.ApplicationUserModelId)) ?? $"running:{executablePath}"
+                : $"running:{executablePath}";
+            var name = isExplorer ? "Проводник" : Path.GetFileNameWithoutExtension(executablePath);
 
             if (string.IsNullOrWhiteSpace(name))
             {
@@ -954,7 +1008,8 @@ public sealed class DockViewModel : IDisposable
         var runningOrder = Items.Where(item => item is { IsPinned: false, ApplicationId: not null })
             .Select((item, index) => (item.ApplicationId, index))
             .ToDictionary(entry => entry.ApplicationId!, entry => entry.index, StringComparer.OrdinalIgnoreCase);
-        var runningOnly = running.Where(application => !_pinnedSet.Contains(application.Id))
+        var runningOnly = running.Where(application => !_pinnedSet.Contains(application.Id) &&
+            !FileExplorer.IsApplication(application.ExecutablePath))
             .OrderBy(application => runningOrder.GetValueOrDefault(application.Id, int.MaxValue))
             .ToList();
 
@@ -970,6 +1025,11 @@ public sealed class DockViewModel : IDisposable
 
         // Секция системных папок по DESIGN §7.5: папка «Загрузки» и корзина в конце dock.
         desired.Add(GetOrCreateSeparator("sep-folders"));
+        if (!desired.Any(IsExplorerItem))
+        {
+            desired.Add(GetOrCreateRunning(new CoreApplication(
+                $"running:{FileExplorer.ExecutablePath}", "Проводник", executablePath: FileExplorer.ExecutablePath)));
+        }
         desired.Add(GetOrCreateDownloads());
         desired.Add(GetOrCreateTrash());
 

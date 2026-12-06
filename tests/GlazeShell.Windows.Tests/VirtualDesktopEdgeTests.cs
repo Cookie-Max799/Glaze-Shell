@@ -1,4 +1,5 @@
 using GlazeShell.Windows.Switching;
+using GlazeShell.Windows.Tests.WindowManagement;
 
 namespace GlazeShell.Windows.Tests;
 
@@ -52,5 +53,15 @@ public sealed class VirtualDesktopEdgeTests
         Assert.IsNull(VirtualDesktopStrip.ResolveEdgeTarget([new("First", true, First), new("Unknown adjacent", false)], 1));
         Assert.IsNull(VirtualDesktopStrip.ResolveEdgeTarget([new("First", true, First)], 0));
         Assert.IsNull(VirtualDesktopStrip.ResolveEdgeTarget([new("First", true, First)], 2));
+    }
+
+    [TestMethod]
+    public void TransferRejectsInvalidOrMismatchedWindowIdentity()
+    {
+        using var owner = new Win32TestWindow("Window transfer identity");
+        Assert.IsTrue(VirtualDesktopStrip.MatchesWindowProcess(owner.Handle, Environment.ProcessId));
+        Assert.IsFalse(VirtualDesktopStrip.MatchesWindowProcess(owner.Handle, Environment.ProcessId + 1));
+        Assert.IsFalse(VirtualDesktopStrip.MatchesWindowProcess(0, Environment.ProcessId));
+        Assert.IsFalse(VirtualDesktopStrip.TryTransferWindow(owner.Handle, Guid.Empty));
     }
 }

@@ -53,6 +53,13 @@ internal static class GlazePalette
 
     public static Color OnAccent(Color accent) => ToColor(GlazeColor.OnAccent(ToCore(accent)));
 
+    public static Color EnsureContrast(Color foreground, Color first, Color second, Color third)
+    {
+        var backing = new[] { ToCore(first), ToCore(second), ToCore(third) };
+        return ToColor(ToCore(foreground).EnsureContrastAgainst(backing, 4.5,
+            towardWhite: GlazeColor.OnAccent(backing[0]) == GlazeColor.White));
+    }
+
     private static GlazeTheme Convert(CoreTheme theme) => new(
         ToColor(theme.Background),
         ToColor(theme.Surface),

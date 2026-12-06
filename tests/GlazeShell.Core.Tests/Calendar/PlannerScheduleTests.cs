@@ -43,6 +43,38 @@ public sealed class PlannerScheduleTests
     }
 
     [TestMethod]
+    public void AcknowledgingDisplayedReminderLeavesAnotherEventUnread()
+    {
+        var date = new DateOnly(2026, 12, 4);
+        var first = Entry(date) with { StartTime = new TimeOnly(9, 0), ReminderMinutes = 0 };
+        var second = Entry(date) with { StartTime = new TimeOnly(9, 15), ReminderMinutes = 0 };
+        var now = date.ToDateTime(new TimeOnly(10, 0));
+        var queue = PlannerSchedule.DueReminders([second, first], now);
+        Assert.HasCount(2, queue);
+        Assert.AreEqual(first.Id, queue[0].Entry.Id);
+
+        var updated = PlannerSchedule.AcknowledgeReminder([second, first], queue[0]);
+        Assert.AreEqual(second.Id, PlannerSchedule.DueReminders(updated, now).Single().Entry.Id);
+    }
+
+    [TestMethod]
+    public void AcknowledgingOneOccurrenceLeavesNextOccurrenceAcrossMidnight()
+    {
+        var date = new DateOnly(2026, 12, 4);
+        var recurring = Entry(date) with { Repeat = PlannerRepeat.Daily, StartTime = new TimeOnly(0, 15), ReminderMinutes = 30 };
+        var now = date.ToDateTime(new TimeOnly(23, 45));
+        var queue = PlannerSchedule.DueReminders([recurring], now);
+        Assert.HasCount(2, queue);
+
+        var updated = PlannerSchedule.AcknowledgeReminder([recurring], queue[0]);
+        Assert.AreEqual(date.AddDays(1), PlannerSchedule.DueReminders(updated, now).Single().Occurrence);
+
+        var caughtUp = PlannerSchedule.AcknowledgeReminder(updated, queue[1]);
+        var staleClick = PlannerSchedule.AcknowledgeReminder(caughtUp, queue[0]);
+        Assert.IsEmpty(PlannerSchedule.DueReminders(staleClick, now));
+    }
+
+    [TestMethod]
     public void ValidationRejectsBackwardsTimesAndRepeatedNotes()
     {
         var start = new DateOnly(2026, 12, 4);

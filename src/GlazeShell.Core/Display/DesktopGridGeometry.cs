@@ -2,7 +2,7 @@ namespace GlazeShell.Core.Display;
 
 public readonly record struct DesktopGridPoint(double X, double Y);
 
-public sealed record DesktopGridPlacement(string Key, double X, double Y);
+public sealed record DesktopGridPlacement(string Key, double X, double Y, bool UniformSpacing = false);
 
 public enum DesktopGridSort { Layout, Name, Size, Type, Modified }
 
@@ -37,28 +37,34 @@ public sealed class DesktopGridGeometry
     private readonly double _exclusionY;
     private readonly double _exclusionWidth;
     private readonly double _exclusionHeight;
-    private readonly int _viewportRows;
+    private readonly int _bottomVisibleRow;
     private readonly double _bottomRowOffset;
 
     public DesktopGridGeometry(double width, double height, int count, int iconSize, int spacing,
         double exclusionX = 0, double exclusionY = 0, double exclusionWidth = 0, double exclusionHeight = 0)
     {
         var compact = iconSize <= DesktopGridPreferences.SmallIconSize;
-        TileWidth = iconSize + (compact ? 28 : Math.Min(52, 32 + (iconSize - 32) * 1.25));
-        TileHeight = iconSize + 54;
+        TileWidth = iconSize + (compact ? 24 : Math.Min(40, 28 + (iconSize - 36) * 0.6));
+        TileHeight = iconSize + 42;
+        StepX = TileWidth + spacing;
         StepY = TileHeight + spacing;
         Width = Math.Max(TileWidth, width);
-        var minimumStep = TileWidth + spacing;
-        Columns = Math.Max(1, (int)Math.Floor((Width + spacing) / minimumStep));
-        StepX = compact && Columns > 1 ? (Width - TileWidth) / (Columns - 1) : minimumStep;
+        Columns = Math.Max(1, (int)Math.Floor((Width + spacing) / StepX));
         _exclusionX = exclusionX;
         _exclusionY = exclusionY;
         _exclusionWidth = exclusionWidth;
         _exclusionHeight = exclusionHeight;
-        _viewportRows = Math.Max(1, (int)Math.Floor((height + spacing) / StepY));
-        _bottomRowOffset = exclusionWidth > 0 ? Math.Max(0, height - (_viewportRows * StepY - spacing)) : 0;
-        Rows = Math.Max(_viewportRows, (int)Math.Ceiling(count / (double)Columns));
-        var blocked = Enumerable.Range(0, _viewportRows * Columns).Count(cell => OverlapsExclusion(At(cell)));
+        var viewportRows = Math.Max(1, (int)Math.Floor((height + spacing) / StepY));
+        _bottomVisibleRow = viewportRows - 1;
+        // A regular grid can leave nearly a whole tile of unused space below its last
+        // row. With a bottom dock, use that space next to it without clipping labels.
+        if (viewportRows > 1 && exclusionWidth > 0 && exclusionHeight > 0 &&
+            exclusionY + exclusionHeight >= height - PlacementTolerance)
+        {
+            _bottomRowOffset = Math.Max(0, height - TileHeight - _bottomVisibleRow * StepY);
+        }
+        Rows = Math.Max(viewportRows, (int)Math.Ceiling(count / (double)Columns));
+        var blocked = Enumerable.Range(0, viewportRows * Columns).Count(cell => OverlapsExclusion(At(cell)));
         Rows = Math.Max(Rows, (int)Math.Ceiling((count + blocked) / (double)Columns));
         Height = Math.Max(height, At((Rows - 1) * Columns).Y + TileHeight);
     }
@@ -76,11 +82,33 @@ public sealed class DesktopGridGeometry
         Math.Clamp(position.X, 0, Width - TileWidth),
         Math.Clamp(position.Y, 0, Height - TileHeight));
 
-    public DesktopGridPoint At(int cell)
+    public DesktopGridPoint At(int cell) => new(cell % Columns * StepX, RowY(cell / Columns));
+
+    private double RowY(int row) => row * StepY + (row >= _bottomVisibleRow ? _bottomRowOffset : 0);
+
+    public DesktopGridPoint ImportPlacement(DesktopGridPlacement placement, bool snap,
+        double viewportHeight, int iconSize, int spacing)
     {
-        var row = cell / Columns;
-        return new DesktopGridPoint(cell % Columns * StepX,
-            row * StepY + (row >= _viewportRows - 1 ? _bottomRowOffset : 0));
+        if (!snap || placement.UniformSpacing)
+            return new DesktopGridPoint(placement.X, placement.Y);
+
+        var compact = iconSize <= DesktopGridPreferences.SmallIconSize;
+        var legacyWidth = iconSize + (compact ? 28 : Math.Min(52, 32 + (iconSize - 32) * 1.25));
+        var legacyStepX = legacyWidth + spacing;
+        var legacyColumns = Math.Max(1, (int)Math.Floor((Width + spacing) / legacyStepX));
+        if (compact && legacyColumns > 1)
+            legacyStepX = (Width - legacyWidth) / (legacyColumns - 1);
+
+        var legacyStepY = iconSize + 54 + spacing;
+        var lastVisibleRow = Math.Max(0, (int)Math.Floor((viewportHeight + spacing) / legacyStepY) - 1);
+        var offset = _exclusionWidth > 0 && _exclusionHeight > 0
+            ? Math.Max(0, viewportHeight - ((lastVisibleRow + 1) * legacyStepY - spacing)) : 0;
+        var boundary = (lastVisibleRow - 0.5) * legacyStepY + offset / 2;
+        var row = placement.Y < boundary
+            ? Math.Round(placement.Y / legacyStepY)
+            : Math.Round((placement.Y - offset) / legacyStepY);
+
+        return new DesktopGridPoint(Math.Round(placement.X / legacyStepX) * StepX, row * StepY);
     }
 
     public bool OverlapsExclusion(DesktopGridPoint point) =>
@@ -146,11 +174,15 @@ public sealed class DesktopGridGeometry
 
     public int Cell(DesktopGridPoint point)
     {
-        var lastVisibleRow = _viewportRows - 1;
-        var boundary = (lastVisibleRow - 0.5) * StepY + _bottomRowOffset / 2;
-        var row = lastVisibleRow > 0 && point.Y < boundary
-            ? (int)Math.Clamp(Math.Round(point.Y / StepY), 0, lastVisibleRow - 1)
-            : (int)Math.Clamp(Math.Round((point.Y - _bottomRowOffset) / StepY), lastVisibleRow, Rows - 1);
+        var row = (int)Math.Clamp(Math.Round(point.Y / StepY), 0, Rows - 1);
+        if (_bottomRowOffset > 0 && row >= _bottomVisibleRow - 1)
+        {
+            // Search the closest regular row and the closest bottom/overflow row.
+            // Treat a saved pre-alignment last-row position as the same slot.
+            var regular = Math.Min(row, _bottomVisibleRow - 1);
+            var bottom = (int)Math.Clamp(Math.Round((point.Y - _bottomRowOffset) / StepY), _bottomVisibleRow, Rows - 1);
+            row = Math.Abs(point.Y - RowY(regular)) < Math.Abs(point.Y - RowY(bottom)) ? regular : bottom;
+        }
         var column = (int)Math.Clamp(Math.Round(point.X / StepX), 0, Columns - 1);
         return row * Columns + column;
     }

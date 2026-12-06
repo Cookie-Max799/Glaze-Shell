@@ -284,28 +284,29 @@ public sealed class DesktopLayerViewModel
     /// <summary>
     /// Открывает приложение Glaze или объект рабочего стола через оболочку Windows.
     /// </summary>
-    public async Task ActivateAsync(DesktopIconViewModel icon)
+    public async Task<int?> ActivateAsync(DesktopIconViewModel icon)
     {
         ArgumentNullException.ThrowIfNull(icon);
 
         if (icon.Path is not { Length: > 0 } target)
         {
-            return;
+            return null;
         }
 
         if (icon.IsDesktopFile)
         {
-            ShellTargets.Open(target);
-            return;
+            return ShellTargets.OpenAndGetProcessId(target);
         }
 
         try
         {
-            await _launcher.LaunchAsync(target);
+            var result = await _launcher.LaunchAsync(target);
+            return result.Started ? result.ProcessId : null;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
             Trace.WriteLine($"GlazeShell.DesktopLayer: launching '{target}' failed. {exception}");
+            return null;
         }
     }
 
@@ -606,20 +607,20 @@ public sealed class DesktopLayerViewModel
             if (extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) &&
                 ShellLinkResolver.TryResolve(applicationId, out var link, out _) && link is not null)
             {
-                return ShellIconProvider.TryReadResourceIcon(link.IconPath, link.IconIndex)
+                return ShellIconProvider.TryReadResourceIcon(link.IconPath, link.IconIndex, IconSize)
                     ?? ShellIconProvider.TryGetIcon(applicationId, IconSize)
                     ?? ShellIconProvider.TryGetIcon(link.Path, IconSize)
-                    ?? ShellIconProvider.TryReadResourceIcon(link.Path, 0);
+                    ?? ShellIconProvider.TryReadResourceIcon(link.Path, 0, IconSize);
             }
             return ShellIconProvider.TryGetIcon(applicationId, IconSize)
-                ?? ShellIconProvider.TryReadResourceIcon(applicationId, 0);
+                ?? ShellIconProvider.TryReadResourceIcon(applicationId, 0, IconSize);
         }
 
         var application = await _applications.GetAsync(applicationId).ConfigureAwait(false);
         return ShellIconProvider.TryGetApplicationIcon(application?.ApplicationUserModelId, IconSize)
-            ?? ShellIconProvider.TryReadResourceIcon(application?.IconPath, application?.IconIndex ?? 0)
+            ?? ShellIconProvider.TryReadResourceIcon(application?.IconPath, application?.IconIndex ?? 0, IconSize)
             ?? ShellIconProvider.TryGetIcon(application?.IconPath, IconSize)
             ?? ShellIconProvider.TryGetIcon(application?.ExecutablePath, IconSize)
-            ?? ShellIconProvider.TryReadResourceIcon(application?.ExecutablePath, 0);
+            ?? ShellIconProvider.TryReadResourceIcon(application?.ExecutablePath, 0, IconSize);
     }
 }

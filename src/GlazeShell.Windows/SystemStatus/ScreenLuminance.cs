@@ -66,6 +66,7 @@ public static class ScreenLuminance
             }
 
             previous = Gdi32.SelectObject(memory, bitmap);
+            if (previous == 0 || previous == -1) return null;
 
             if (!Gdi32.BitBlt(memory, 0, 0, sampleWidth, sampleHeight, screen, x, y, Gdi32.SrcCopy))
             {
@@ -84,6 +85,8 @@ public static class ScreenLuminance
                 Compression = Gdi32.BiRgb,
             };
 
+            _ = Gdi32.SelectObject(memory, previous);
+            previous = 0;
             var pixels = new byte[sampleWidth * sampleHeight * 4];
 
             if (Gdi32.GetDIBits(memory, bitmap, 0, (uint)sampleHeight, pixels, ref header, Gdi32.DibRgbColors) == 0)
@@ -99,7 +102,7 @@ public static class ScreenLuminance
         }
         finally
         {
-            if (memory != 0 && previous != 0)
+            if (memory != 0 && previous != 0 && previous != -1)
             {
                 _ = Gdi32.SelectObject(memory, previous);
             }

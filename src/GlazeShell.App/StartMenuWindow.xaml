@@ -8,13 +8,25 @@
     mc:Ignorable="d">
 
     <Grid x:Name="Root" KeyDown="OnKeyDown" UseLayoutRounding="True">
+        <Grid.Resources>
+            <SolidColorBrush x:Key="StartInk" Color="#F8F4FF" />
+            <SolidColorBrush x:Key="StartSecondaryInk" Color="#C6C0EC" />
+            <SolidColorBrush x:Key="StartControlInk" Color="#F8F4FF" />
+            <SolidColorBrush x:Key="StartControlSecondaryInk" Color="#C6C0EC" />
+            <SolidColorBrush x:Key="StartControlFill" Color="#221C48" />
+            <SolidColorBrush x:Key="StartControlBorder" Color="#66B4A4FF" />
+            <SolidColorBrush x:Key="StartFocusInk" Color="#C9BEFF" />
+            <SolidColorBrush x:Key="StartControlHover" Color="#322851" />
+            <SolidColorBrush x:Key="StartControlPressed" Color="#44376B" />
+            <SolidColorBrush x:Key="StartClearBrush" Color="Transparent" />
+        </Grid.Resources>
         <Border
             x:Name="Panel"
             Background="{StaticResource GlazeStartMenuGlassBrush}"
-            BorderBrush="{StaticResource GlazeBorderBrush}"
+            BorderBrush="{StaticResource StartControlBorder}"
             BorderThickness="1"
             CornerRadius="8">
-            <Grid x:Name="PanelContent" Padding="22,20,22,18" RenderTransformOrigin="0.5,1">
+            <Grid x:Name="PanelContent" Padding="16,16,16,14" RenderTransformOrigin="0.5,1">
                 <Grid.RenderTransform>
                     <ScaleTransform x:Name="ContentScale" />
                 </Grid.RenderTransform>
@@ -26,7 +38,7 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <Grid Margin="0,0,0,18" ColumnSpacing="8">
+                <Grid Margin="0,0,0,12" ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -45,11 +57,11 @@
                         PointerCanceled="OnDragCaptureLost"
                         PointerCaptureLost="OnDragCaptureLost">
                         <FontIcon FontSize="14" Glyph="&#xE76F;"
-                            Foreground="{StaticResource GlazePanelTextSecondaryBrush}" />
+                            Foreground="{StaticResource StartSecondaryInk}" />
                         <TextBlock
-                            FontSize="26"
+                            FontSize="23"
                             FontWeight="SemiBold"
-                            Foreground="{StaticResource GlazePanelTextPrimaryBrush}"
+                            Foreground="{StaticResource StartInk}"
                             Text="Приложения" />
                     </StackPanel>
                     <ToggleButton
@@ -65,12 +77,13 @@
 
                 <!--  Поиск: рамка с иконкой и полем без собственной рамки.  -->
                 <Border
+                    x:Name="SearchSurface"
                     Grid.Row="1"
                     Margin="0,0,0,12"
                     Padding="12,4,12,4"
                     CornerRadius="12"
-                    Background="{StaticResource GlazeGlassBrush}"
-                    BorderBrush="{StaticResource GlazeBorderBrush}"
+                    Background="{StaticResource StartControlFill}"
+                    BorderBrush="{StaticResource StartControlBorder}"
                     BorderThickness="1">
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
@@ -81,7 +94,7 @@
                             Grid.Column="0"
                             VerticalAlignment="Center"
                             FontSize="14"
-                            Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
+                            Foreground="{StaticResource StartControlSecondaryInk}"
                             Glyph="&#xE721;" />
                         <TextBox
                             Grid.Column="1"
@@ -89,23 +102,16 @@
                             Background="Transparent"
                             BorderThickness="0"
                             FontSize="14"
-                            Foreground="{StaticResource GlazePanelTextPrimaryBrush}"
+                            Foreground="{StaticResource StartControlInk}"
                             IsSpellCheckEnabled="False"
-                            PlaceholderForeground="{StaticResource GlazePanelTextSecondaryBrush}"
+                            PlaceholderForeground="{StaticResource StartControlSecondaryInk}"
                             PlaceholderText="Найти приложение"
                             AutomationProperties.Name="Поиск приложений"
                             KeyDown="OnSearchKeyDown"
                             TextChanged="OnSearchTextChanged"
-                            UseSystemFocusVisuals="False">
-                            <TextBox.Resources>
-                                <SolidColorBrush x:Key="TextControlBackground" Color="Transparent" />
-                                <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
-                                <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
-                                <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent" />
-                                <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent" />
-                                <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent" />
-                            </TextBox.Resources>
-                        </TextBox>
+                            UseSystemFocusVisuals="False"
+                            GotFocus="OnSearchSurfaceFocusChanged"
+                            LostFocus="OnSearchSurfaceFocusChanged" />
                     </Grid>
                 </Border>
 
@@ -114,7 +120,7 @@
                     Grid.Row="2"
                     Margin="0,0,0,8"
                     FontSize="12"
-                    Foreground="{StaticResource GlazePanelTextSecondaryBrush}" />
+                    Foreground="{StaticResource StartSecondaryInk}" />
 
                 <Grid Grid.Row="3">
                     <GridView
@@ -133,7 +139,7 @@
                             <GridView.ItemTemplate>
                                 <DataTemplate>
                                     <StackPanel
-                                        Width="94"
+                                        Width="85"
                                         AutomationProperties.Name="{Binding Name}"
                                         ToolTipService.ToolTip="{Binding Name}"
                                         Padding="6,8,6,8"
@@ -142,12 +148,12 @@
                                             Width="46"
                                             Height="46"
                                             CornerRadius="14"
-                                            Background="{StaticResource GlazeGlassBrush}"
-                                            BorderBrush="{StaticResource GlazeBorderBrush}"
+                                            Background="{StaticResource StartControlFill}"
+                                            BorderBrush="{StaticResource StartControlBorder}"
                                             BorderThickness="1">
                                             <Grid>
                                                 <FontIcon FontSize="19" Glyph="&#xE71D;"
-                                                    Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
+                                                    Foreground="{StaticResource StartControlSecondaryInk}"
                                                     Visibility="{Binding PlaceholderVisibility}" />
                                                 <Image
                                                     Width="32"
@@ -158,7 +164,7 @@
                                         </Border>
                                         <TextBlock
                                             FontSize="11"
-                                            Foreground="{StaticResource GlazePanelTextPrimaryBrush}"
+                                            Foreground="{StaticResource StartInk}"
                                             MaxLines="2"
                                             Text="{Binding Name}"
                                             TextAlignment="Center"
@@ -175,17 +181,17 @@
                         VerticalAlignment="Top"
                         Margin="0,24,0,0"
                         FontSize="12"
-                        Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
+                        Foreground="{StaticResource StartSecondaryInk}"
                         Text="Ничего не найдено"
                         Visibility="Collapsed" />
                 </Grid>
 
                 <Border Grid.Row="4" Margin="0,10,0,0" Padding="0,12,0,0"
-                    BorderBrush="{StaticResource GlazeBorderBrush}" BorderThickness="0,1,0,0">
+                    BorderBrush="{StaticResource StartControlBorder}" BorderThickness="0,1,0,0">
                     <Border.Resources>
                         <Style x:Key="StartFooterButton" TargetType="Button">
                             <Setter Property="Height" Value="36" />
-                            <Setter Property="MinWidth" Value="38" />
+                            <Setter Property="MinWidth" Value="36" />
                             <Setter Property="VerticalAlignment" Value="Center" />
                             <Setter Property="HorizontalContentAlignment" Value="Center" />
                             <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -193,7 +199,7 @@
                             <Setter Property="CornerRadius" Value="10" />
                         </Style>
                         <Style x:Key="StartFooterIconButton" TargetType="Button" BasedOn="{StaticResource StartFooterButton}">
-                            <Setter Property="Width" Value="40" />
+                            <Setter Property="Width" Value="36" />
                             <Setter Property="Padding" Value="0" />
                         </Style>
                     </Border.Resources>
@@ -203,20 +209,12 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Orientation="Horizontal" Spacing="6">
-                            <Button Style="{StaticResource StartFooterButton}" Click="OnMainWindowClick" Content="Glaze Shell" />
+                            <Button x:Name="StartHomeButton" Style="{StaticResource StartFooterButton}" Click="OnMainWindowClick" Content="Glaze Shell" />
                             <Button x:Name="ResetPositionButton" Style="{StaticResource StartFooterIconButton}"
                                 Click="OnResetPositionClick"
                                 AutomationProperties.Name="Сбросить положение и размер меню"
                                 ToolTipService.ToolTip="Сбросить положение и размер меню">
-                                <Button.Resources>
-                                    <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="GlazePressedBrush" />
-                                    <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="GlazeSelectionBrush" />
-                                    <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="GlazeAccentBrush" />
-                                    <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="GlazeAccentBrush" />
-                                    <StaticResource x:Key="ButtonBorderBrushPointerOver" ResourceKey="GlazeAccentBrush" />
-                                    <StaticResource x:Key="ButtonBorderBrushPressed" ResourceKey="GlazeAccentBrush" />
-                                </Button.Resources>
-                                <FontIcon FontSize="18" Glyph="&#xE72B;">
+                                <FontIcon Foreground="{StaticResource StartControlInk}" FontSize="18" Glyph="&#xE72B;">
                                     <FontIcon.RenderTransform>
                                         <TranslateTransform x:Name="ResetArrowMotion" />
                                     </FontIcon.RenderTransform>
@@ -224,12 +222,12 @@
                             </Button>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                            <Button Style="{StaticResource StartFooterIconButton}" Click="OnExplorerClick" AutomationProperties.Name="Проводник"
+                            <Button x:Name="StartExplorerButton" Style="{StaticResource StartFooterIconButton}" Click="OnExplorerClick" AutomationProperties.Name="Проводник"
                                 ToolTipService.ToolTip="Проводник">
                                 <Image Width="21" Height="21"><Image.Source><SvgImageSource UriSource="ms-appx:///Assets/SystemIcons/explorer.svg" /></Image.Source></Image>
                             </Button>
-                            <Button Style="{StaticResource StartFooterIconButton}" AutomationProperties.Name="Быстрые папки" ToolTipService.ToolTip="Быстрые папки">
-                                <FontIcon FontSize="18" Glyph="&#xE8B9;" />
+                            <Button x:Name="StartFoldersButton" Style="{StaticResource StartFooterIconButton}" AutomationProperties.Name="Быстрые папки" ToolTipService.ToolTip="Быстрые папки">
+                                <FontIcon Foreground="{StaticResource StartControlInk}" FontSize="18" Glyph="&#xE8B9;" />
                                 <Button.Flyout>
                                     <MenuFlyout Placement="Top" Opened="OnFlyoutOpened" Closed="OnFlyoutClosed">
                                         <MenuFlyoutItem Text="Загрузки" Tag="shell:Downloads" Click="OnFolderClick" />
@@ -238,12 +236,12 @@
                                     </MenuFlyout>
                                 </Button.Flyout>
                             </Button>
-                            <Button Style="{StaticResource StartFooterIconButton}" Click="OnSettingsClick" AutomationProperties.Name="Параметры"
+                            <Button x:Name="StartSettingsButton" Style="{StaticResource StartFooterIconButton}" Click="OnSettingsClick" AutomationProperties.Name="Параметры"
                                 ToolTipService.ToolTip="Параметры">
                                 <Image Width="21" Height="21"><Image.Source><SvgImageSource UriSource="ms-appx:///Assets/SystemIcons/settings.svg" /></Image.Source></Image>
                             </Button>
-                            <Button Style="{StaticResource StartFooterIconButton}" AutomationProperties.Name="Питание" ToolTipService.ToolTip="Питание">
-                                <FontIcon FontSize="18" Glyph="&#xE7E8;" />
+                            <Button x:Name="StartPowerButton" Style="{StaticResource StartFooterIconButton}" AutomationProperties.Name="Питание" ToolTipService.ToolTip="Питание">
+                                <FontIcon Foreground="{StaticResource StartControlInk}" FontSize="18" Glyph="&#xE7E8;" />
                                 <Button.Flyout>
                                     <MenuFlyout Placement="Top" Opened="OnFlyoutOpened" Closed="OnFlyoutClosed">
                                         <MenuFlyoutItem Text="Заблокировать" Click="OnLockClick" />
@@ -265,7 +263,7 @@
             PointerCanceled="OnDragCaptureLost" PointerCaptureLost="OnDragCaptureLost">
             <TextBlock Text="◢" FontSize="11" Margin="0,0,4,2" IsHitTestVisible="False"
                 HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                Foreground="{StaticResource GlazePanelTextSecondaryBrush}" />
+                Foreground="{StaticResource StartSecondaryInk}" />
         </Border>
     </Grid>
 </Window>

@@ -9,7 +9,7 @@ public sealed class DesktopGridGeometryTests
     public void SnapSeparatesCollidingTilesAndKeepsThemInBoundsAfterResize()
     {
         var wide = new DesktopGridGeometry(1400, 800, 4, 48, 8);
-        var narrow = new DesktopGridGeometry(245, 205, 4, 68, 16);
+        var narrow = new DesktopGridGeometry(221, 205, 4, 68, 16);
         var saved = new Dictionary<string, DesktopGridPoint>
         {
             ["one"] = wide.At(wide.Columns * wide.Rows - 1),
@@ -32,8 +32,9 @@ public sealed class DesktopGridGeometryTests
     public void BottomRowUsesSpaceOnBothSidesOfDock()
     {
         var geometry = new DesktopGridGeometry(650, 400, 4, 48, 8, 205, 325, 240, 75);
-        var left = geometry.At(2 * geometry.Columns);
-        var right = geometry.At(3 * geometry.Columns - 1);
+        var bottomRow = (geometry.Rows - 1) * geometry.Columns;
+        var left = geometry.At(bottomRow);
+        var right = geometry.At(bottomRow + geometry.Columns - 1);
         var saved = new Dictionary<string, DesktopGridPoint>
         {
             ["left"] = left,
@@ -44,7 +45,8 @@ public sealed class DesktopGridGeometryTests
         foreach (var snap in new[] { true, false })
         {
             var layout = geometry.Arrange(["left", "right", "center", "new"], saved, auto: false, snap: snap);
-            Assert.AreEqual(400 - geometry.TileHeight, left.Y);
+            Assert.AreEqual(400, left.Y + geometry.TileHeight, 0.000001);
+            Assert.IsLessThanOrEqualTo(400, left.Y + geometry.TileHeight);
             Assert.AreEqual(left, layout["left"]);
             Assert.AreEqual(right, layout["right"]);
             Assert.IsFalse(layout.Values.Any(geometry.OverlapsExclusion));
@@ -52,24 +54,84 @@ public sealed class DesktopGridGeometryTests
     }
 
     [TestMethod]
+    public void BottomAlignmentKeepsSavedSlotsAndOverflowRowsSeparated()
+    {
+        const int width = 650;
+        const int height = 472;
+        var regular = new DesktopGridGeometry(width, height, 0, 48, 8);
+        var aligned = new DesktopGridGeometry(width, height, 64, 48, 8, 205, 402, 240, 70);
+        var lastVisibleCell = (regular.Rows - 1) * aligned.Columns;
+        var old = regular.At(lastVisibleCell);
+        var bottom = aligned.At(lastVisibleCell);
+        var overflow = aligned.At(lastVisibleCell + aligned.Columns);
+
+        Assert.AreEqual(height, bottom.Y + aligned.TileHeight, 0.000001);
+        Assert.IsGreaterThan(old.Y, bottom.Y);
+        Assert.AreEqual(bottom.Y + aligned.StepY, overflow.Y, 0.000001);
+        Assert.AreEqual(lastVisibleCell, aligned.Cell(old));
+        Assert.AreEqual(lastVisibleCell, aligned.Cell(bottom));
+        Assert.AreEqual(lastVisibleCell + aligned.Columns, aligned.Cell(overflow));
+
+        DesktopGridPoint[] moving = [new(0, 0)];
+        Assert.AreEqual(bottom, aligned.FindFreeOffset(bottom, moving, []));
+        var dockCenter = bottom with { X = 270 };
+        Assert.IsTrue(aligned.OverlapsExclusion(dockCenter));
+        var nearest = aligned.FindFreeOffset(dockCenter, moving, []);
+        Assert.IsNotNull(nearest);
+        Assert.IsFalse(aligned.OverlapsExclusion(nearest.Value));
+    }
+
+    [TestMethod]
     public void SmallIconsFitMoreColumnsAndRows()
     {
-        var small = new DesktopGridGeometry(650, 400, 0, 32, 8);
-        var medium = new DesktopGridGeometry(650, 400, 0, 48, 8);
+        var small = new DesktopGridGeometry(650, 425, 0, 32, 8);
+        var medium = new DesktopGridGeometry(650, 425, 0, 48, 8);
 
         Assert.IsGreaterThan(medium.Columns, small.Columns);
         Assert.IsGreaterThan(medium.Rows, small.Rows);
     }
 
     [TestMethod]
-    public void SmallIconColumnsUseTheEntireAvailableWidth()
+    [DataRow(36, 4)]
+    [DataRow(48, 4)]
+    [DataRow(48, 8)]
+    [DataRow(68, 16)]
+    public void OnlyTheBottomRowUsesSpareVerticalSpaceBesideDock(int iconSize, int spacing)
     {
-        var geometry = new DesktopGridGeometry(650, 400, 0, DesktopGridPreferences.SmallIconSize, 8);
+        var geometry = new DesktopGridGeometry(651, 415, 0, iconSize, spacing, 205, 310, 240, 105);
+        var withoutDock = new DesktopGridGeometry(689, 443, 0, iconSize, spacing);
 
-        Assert.AreEqual(9, geometry.Columns);
-        Assert.AreEqual(650, geometry.At(geometry.Columns - 1).X + geometry.TileWidth, 0.000001);
+        Assert.AreEqual(spacing, geometry.StepX - geometry.TileWidth, 0.000001);
+        Assert.AreEqual(spacing, geometry.StepY - geometry.TileHeight, 0.000001);
+        Assert.AreEqual(withoutDock.StepX, geometry.StepX);
+        Assert.AreEqual(withoutDock.StepY, geometry.StepY);
+        Assert.IsLessThanOrEqualTo(651, geometry.At(geometry.Columns - 1).X + geometry.TileWidth);
+        for (var row = 0; row < geometry.Rows; row++)
         for (var column = 0; column < geometry.Columns; column++)
-            Assert.AreEqual(column, geometry.Cell(geometry.At(column)));
+        {
+            var cell = row * geometry.Columns + column;
+            var point = geometry.At(cell);
+            Assert.AreEqual(column * geometry.StepX, point.X, 0.000001);
+            var expectedY = row == geometry.Rows - 1 ? 415 - geometry.TileHeight : row * geometry.StepY;
+            Assert.AreEqual(expectedY, point.Y, 0.000001);
+            Assert.AreEqual(cell, geometry.Cell(point));
+        }
+    }
+
+    [TestMethod]
+    public void SavedLegacySpacedRowsKeepTheirSlotsWithAndWithoutDock()
+    {
+        var grid = new DesktopGridGeometry(1000, 407, 3, 48, 4, 276, 340, 480, 67);
+        var oldTop = new DesktopGridPlacement("top", 400, 106);
+        var oldBottom = new DesktopGridPlacement("bottom", 800, 305);
+        var oldWithoutDock = oldBottom with { Y = 212 };
+        var withoutDock = new DesktopGridGeometry(1000, 407, 3, 48, 4);
+
+        Assert.AreEqual(grid.At(grid.Columns + 4), grid.ImportPlacement(oldTop, true, 407, 48, 4));
+        Assert.AreEqual(grid.At(2 * grid.Columns + 8), grid.ImportPlacement(oldBottom, true, 407, 48, 4));
+        Assert.AreEqual(withoutDock.At(2 * withoutDock.Columns + 8), withoutDock.ImportPlacement(oldWithoutDock, true, 407, 48, 4));
+        Assert.AreEqual(new DesktopGridPoint(800, 305), grid.ImportPlacement(oldBottom, false, 407, 48, 4));
+        Assert.AreEqual(new DesktopGridPoint(800, 305), grid.ImportPlacement(oldBottom with { UniformSpacing = true }, true, 407, 48, 4));
     }
 
     [TestMethod]
@@ -101,10 +163,10 @@ public sealed class DesktopGridGeometryTests
         DesktopGridPoint[] moving = [new(0, 0)];
         DesktopGridPoint[] occupied = [new(100, 50)];
         var free = new DesktopGridPoint(42.5, 52.75);
-        var edge = new DesktopGridPoint(44, 52.75);
+        var edge = new DesktopGridPoint(48, 52.75);
 
         Assert.AreEqual(free, geometry.FindFreeOffset(free, moving, occupied));
-        Assert.AreEqual(edge, geometry.FindFreeOffset(new(45, 52.75), moving, occupied));
+        Assert.AreEqual(edge, geometry.FindFreeOffset(new(49, 52.75), moving, occupied));
         Assert.IsTrue(geometry.CanPlace(edge, occupied));
     }
 
