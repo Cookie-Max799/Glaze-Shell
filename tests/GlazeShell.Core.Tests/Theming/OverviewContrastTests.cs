@@ -7,6 +7,17 @@ namespace GlazeShell.Core.Tests.Theming;
 public sealed class OverviewContrastTests
 {
     [TestMethod]
+    public void SharedBarTextIsPreservedUnlessTheCardNeedsMoreContrast()
+    {
+        Assert.AreEqual(GlazeColor.White, OverviewContrast.PanelCaptionText(GlazeColor.Black, GlazeColor.White));
+        Assert.AreEqual(GlazeColor.Black, OverviewContrast.PanelCaptionText(GlazeColor.White, GlazeColor.Black));
+        Assert.IsGreaterThanOrEqualTo(4.5,
+            OverviewContrast.PanelCaptionText(GlazeColor.Black, new(40, 40, 40)).ContrastRatio(GlazeColor.Black));
+        Assert.IsGreaterThanOrEqualTo(4.5,
+            OverviewContrast.PanelCaptionText(GlazeColor.White, new(230, 230, 230)).ContrastRatio(GlazeColor.White));
+    }
+
+    [TestMethod]
     public void MixedWallpaperCardsRemainReadableWithBothTopBarPalettes()
     {
         foreach (var light in new[] { false, true })
@@ -24,6 +35,20 @@ public sealed class OverviewContrastTests
                 Assert.IsGreaterThanOrEqualTo(4.5, theme.TextPrimary.ContrastRatio(fill));
                 Assert.IsGreaterThanOrEqualTo(4.5, theme.TextSecondary.ContrastRatio(button));
             }
+        }
+    }
+
+    [TestMethod]
+    public void SelectedCaptionStandsOutOnLightAndDarkSurfacesWithReadableInk()
+    {
+        foreach (var light in new[] { false, true })
+        foreach (var accent in AccentPalette.All)
+        {
+            var theme = GlazePalette.Create(light, "graphite", accent.Id);
+            var surface = GlazePalette.InsetSurface(theme);
+            var selected = OverviewContrast.SelectedCaption(surface, theme.AccentForeground);
+            Assert.IsGreaterThanOrEqualTo(3.0, selected.Fill.ContrastRatio(surface));
+            Assert.IsGreaterThanOrEqualTo(4.5, selected.Foreground.ContrastRatio(selected.Fill));
         }
     }
 

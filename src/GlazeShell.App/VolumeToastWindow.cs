@@ -220,9 +220,9 @@ internal sealed class VolumeToastWindow : Window
         {
             _displayedPercent = _targetPercent;
             _bar.Value = _displayedPercent;
-            ApplyBrushes();
 
             _placement = ComputePlacement(monitor, topOffsetDips);
+            ApplyBrushes();
 
             // Окно показывается уже на конечной позиции по X и чуть ниже по Y, но
             // прозрачным, а движение начинается с первого кадра таймера: так не бывает
@@ -270,7 +270,7 @@ internal sealed class VolumeToastWindow : Window
         _root.BorderBrush = (Brush)Application.Current.Resources["GlazeBorderBrush"];
         _icon.Foreground = (Brush)Application.Current.Resources["GlazeGlassTextPrimaryBrush"];
         _value.Foreground = (Brush)Application.Current.Resources["GlazeGlassTextPrimaryBrush"];
-        _themes.ApplyFromSettings(_root, _root, PanelSurface.Popup);
+        _themes.ApplyToast(this, _root, _placement, _visible);
     }
 
     private static RectInt32 ComputePlacement(MonitorInfo monitor, double topOffsetDips)

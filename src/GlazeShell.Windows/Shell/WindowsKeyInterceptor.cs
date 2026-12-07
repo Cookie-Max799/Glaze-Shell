@@ -48,6 +48,7 @@ public sealed class WindowsKeyInterceptor : IDisposable
     private volatile bool _replaceWidgets;
     private volatile bool _replaceTaskView;
     private readonly TaskViewKeyRouting _taskViewKeys = new();
+    private nint _taskViewNavigationWindow;
     private bool _winUsedForTaskView;
 
     // Состояние физического нажатия Windows. Пишется и читается только из хук-потока.
@@ -74,6 +75,9 @@ public sealed class WindowsKeyInterceptor : IDisposable
 
     public event EventHandler? DesktopTogglePressed;
     public event EventHandler? TaskViewPressed;
+    public event Action<int>? TaskViewTabPressed;
+
+    public void SetTaskViewNavigationWindow(nint hwnd) => Volatile.Write(ref _taskViewNavigationWindow, hwnd);
 
     /// <summary>
     /// Включает или выключает перехват. Пока выключено, клавиша проходит в систему
@@ -285,22 +289,24 @@ public sealed class WindowsKeyInterceptor : IDisposable
         if (input.VkCode == User32.VkTab)
         {
             const int vkControl = 0x11;
-            var modified = (input.Flags & User32.LlkhfAltDown) != 0 ||
+            var ctrlOrAlt = (input.Flags & User32.LlkhfAltDown) != 0 ||
                 User32.GetAsyncKeyState(vkControl) < 0 ||
-                User32.GetAsyncKeyState(User32.VkShift) < 0 ||
                 User32.GetAsyncKeyState(User32.VkMenu) < 0;
-            var action = _taskViewKeys.OnTab(isDown, _replaceTaskView, _winHeld && _handledShortcut == 0, modified);
-            if (action == TaskViewKeyAction.Trigger)
+            var shift = User32.GetAsyncKeyState(User32.VkShift) < 0;
+            var navigationWindow = Volatile.Read(ref _taskViewNavigationWindow);
+            var navigationFocused = _replaceTaskView && navigationWindow != 0 &&
+                User32.GetForegroundWindow() == navigationWindow;
+            var winTabEligible = _replaceTaskView && _winHeld && !_winForwarded && _handledShortcut == 0;
+            var action = _taskViewKeys.OnTab(isDown, winTabEligible, _winUsedForTaskView,
+                navigationFocused && !_winHeld, ctrlOrAlt, shift);
+            if (action == TaskViewKeyAction.Toggle)
             {
                 _winUsedForTaskView = true;
-                try
-                {
-                    TaskViewPressed?.Invoke(this, EventArgs.Empty);
-                }
-                catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
-                {
-                    System.Diagnostics.Trace.WriteLine($"GlazeShell.WinKey: task view handler failed. {exception}");
-                }
+                TaskViewPressed?.Invoke(this, EventArgs.Empty);
+            }
+            else if (action is TaskViewKeyAction.SelectNext or TaskViewKeyAction.SelectPrevious)
+            {
+                TaskViewTabPressed?.Invoke(action == TaskViewKeyAction.SelectPrevious ? -1 : 1);
             }
             if (action != TaskViewKeyAction.Pass) return User32.LlhcBlocked;
         }

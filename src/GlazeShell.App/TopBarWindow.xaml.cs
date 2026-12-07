@@ -120,6 +120,8 @@ public sealed partial class TopBarWindow : Window
 
     /// <summary>Текущий Acrylic-backdrop полосы: нужен для восстановления после ресайза.</summary>
     private PanelBackdrop? _backdrop;
+    private (int Transparency, global::Windows.UI.Color Tint)? _backdropKey;
+    private nint _taskViewOverviewHwnd;
 
     public TopBarWindow(
         ISettingsManager settings,
@@ -191,7 +193,7 @@ public sealed partial class TopBarWindow : Window
             // Схема подписей считается по фону под полосой, а он известен только после
             // раскладки. Без пересчёта подписи оставались бы в цветах темы, пока
             // активное окно не сменится.
-            _ = DispatcherQueue.TryEnqueue(RefreshGlassText);
+            QueueGlassTextRefresh();
 
             // Панели Wi-Fi и Bluetooth прогреваются сразу после старта: к моменту клика
             // их окна уже созданы и Acrylic подключён, поэтому прозрачность видна
@@ -411,6 +413,7 @@ public sealed partial class TopBarWindow : Window
     private bool _overviewPointerDown;
     private long _desktopPanelClosingAt;
     private bool _boundsUpdatePending;
+    private bool _glassRefreshPending;
     private readonly Dictionary<FrameworkElement, (double Width, double ContentHeight)> _popupMeasurements = [];
     private readonly List<PixelRegion> _appliedPopupRegions = [];
     private PixelRect? _appliedBarRegion;
@@ -474,6 +477,20 @@ public sealed partial class TopBarWindow : Window
     internal global::Windows.UI.Color? OverviewGlassColor =>
         ((_sharedDesktopSurface ? Root.Background : BarBackground.Background) as SolidColorBrush)?.Color;
 
+    internal OverviewPanelPalette? OverviewPanelColors
+    {
+        get
+        {
+            if (_closed) return null;
+            return Root.Resources.TryGetValue("GlazeBarCardFillBrush", out var fill) && fill is SolidColorBrush surface &&
+                Root.Resources.TryGetValue("GlazeBarTextPrimaryBrush", out var primary) && primary is SolidColorBrush text &&
+                Root.Resources.TryGetValue("GlazeBarTextSecondaryBrush", out var secondary) && secondary is SolidColorBrush details &&
+                Root.Resources.TryGetValue("GlazeBarCardAccentBrush", out var accent) && accent is SolidColorBrush marker
+                ? new OverviewPanelPalette(surface.Color, text.Color, details.Color, marker.Color)
+                : null;
+        }
+    }
+
     private void ShowOverviewHeader()
     {
         SearchHit.Visibility = Visibility.Collapsed;
@@ -485,13 +502,14 @@ public sealed partial class TopBarWindow : Window
     {
         if (_closed || _taskViewBarVisible == visible) return;
         _taskViewBarVisible = visible;
+        if (!visible) _taskViewOverviewHwnd = 0;
         Layout.IsHitTestVisible = !visible;
         if (visible)
         {
             _windowSwitch.Allow();
             CancelSearchFocus();
-            SetSharedDesktopSurface(false);
             CollapseOverviewElement(OverviewDesktopPanel);
+            SetSharedDesktopSurface(true);
             ShowOverviewHeader();
             RevealImmediately();
             OverlayWindow.RaiseTopMost(_hwnd);
@@ -499,6 +517,7 @@ public sealed partial class TopBarWindow : Window
         else
         {
             CollapseOverviewElement(OverviewDesktops);
+            SetSharedDesktopSurface(false);
             if (!_windowSwitch.Closing) SearchHit.Visibility = Visibility.Visible;
             UpdateForegroundState();
         }
@@ -592,6 +611,7 @@ public sealed partial class TopBarWindow : Window
 
     internal void KeepAboveOverview(nint overview)
     {
+        if (_taskViewBarVisible) _taskViewOverviewHwnd = overview;
         if (!_nativeHiddenForHandoff) OverlayWindow.KeepAbove(_hwnd, overview);
     }
 
@@ -1091,8 +1111,10 @@ public sealed partial class TopBarWindow : Window
     /// </summary>
     private void OnRevealWatchTick(object? sender, object e)
     {
-        if (_closed || _taskViewBarVisible || _hwnd == 0)
+        if (_closed || _hwnd == 0) return;
+        if (_taskViewBarVisible)
         {
+            if (!_nativeHiddenForHandoff) OverlayWindow.KeepAbove(_hwnd, _taskViewOverviewHwnd);
             return;
         }
 
@@ -1283,7 +1305,7 @@ public sealed partial class TopBarWindow : Window
         // Активное окно сменилось — сменился и фон под панелью: подписи пересчитываются
         // под него. Уход в чужое приложение и возврат на рабочий стол — это как раз те
         // переходы, когда под прозрачной панелью оказывается другое содержимое.
-        _ = DispatcherQueue.TryEnqueue(RefreshGlassText);
+        QueueGlassTextRefresh();
 
         if (foreign)
         {
@@ -1724,8 +1746,8 @@ public sealed partial class TopBarWindow : Window
     /// </summary>
     private void EnableInput()
     {
-        _networkPanel?.ClosePanel();
-        _bluetoothPanel?.ClosePanel();
+        _networkPanel?.ClosePanel(immediate: true);
+        _bluetoothPanel?.ClosePanel(immediate: true);
         if (_hwnd == 0)
         {
             return;
@@ -1758,7 +1780,8 @@ public sealed partial class TopBarWindow : Window
             return;
         }
         if (_hwnd == 0 || _searchFocusPending || ViewModel.HasQuery ||
-            ViewModel.QuickSettings.IsOpen || ViewModel.Calendar.IsOpen)
+            ViewModel.QuickSettings.IsOpen || ViewModel.Calendar.IsOpen ||
+            _networkPanel?.IsOpenOrOpening == true || _bluetoothPanel?.IsOpenOrOpening == true)
         {
             return;
         }
@@ -1795,6 +1818,7 @@ public sealed partial class TopBarWindow : Window
     {
         if (!ViewModel.QuickSettings.IsOpen)
         {
+            ViewModel.CloseCalendar();
             EnableInput();
             ViewModel.ClearSearch();
         }
@@ -1917,7 +1941,12 @@ public sealed partial class TopBarWindow : Window
     /// </summary>
     private void OnClockClick(object sender, RoutedEventArgs e)
     {
-        EnableInput();
+        if (!ViewModel.Calendar.IsOpen)
+        {
+            ViewModel.CloseQuickSettings();
+            ViewModel.ClearSearch();
+            EnableInput();
+        }
         ViewModel.ToggleCalendar();
         HoldRevealed();
     }
@@ -1953,9 +1982,11 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
+        CloseInlineStatusPanels();
+        _bluetoothPanel?.ClosePanel(immediate: true);
         _ = panel.ShowNearIconAsync(
             GetIconCenterX(NetworkIcon),
-            panel.IsPresented ? panel.AppWindow.Position.Y : NextPopupTop(),
+            StatusPopupTop(),
             _screenLeft,
             _screenWidth,
             _scale);
@@ -1970,15 +2001,27 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
+        CloseInlineStatusPanels();
+        _networkPanel?.ClosePanel(immediate: true);
         _ = panel.ShowNearIconAsync(
             GetIconCenterX(BluetoothIcon),
-            panel.IsPresented ? panel.AppWindow.Position.Y : NextPopupTop(),
+            StatusPopupTop(),
             _screenLeft,
             _screenWidth,
             _scale);
     }
 
     /// <summary>Окно панели Wi-Fi, созданное при старте и готовое к показу.</summary>
+    private void CloseInlineStatusPanels()
+    {
+        CancelSearchFocus();
+        ViewModel.CloseQuickSettings();
+        ViewModel.CloseCalendar();
+        ViewModel.ClearSearch();
+    }
+
+    private int StatusPopupTop() => _screenTop - _lastHidden + (int)Math.Round((BarHeight + PopupGap) * _scale);
+
     private NetworkPanelWindow EnsureNetworkPanel()
     {
         if (_networkPanel is { } existing)
@@ -2085,6 +2128,15 @@ public sealed partial class TopBarWindow : Window
         return false;
     }
 
+    private bool HasOtherPrimaryPopup(FrameworkElement closing)
+    {
+        if (closing != CalendarPanel && closing != QuickSettingsPanel && closing != ResultsPanel) return false;
+        return (closing != CalendarPanel && ViewModel.Calendar.IsOpen) ||
+               (closing != QuickSettingsPanel && ViewModel.QuickSettings.IsOpen) ||
+               (closing != ResultsPanel && ViewModel.HasQuery) ||
+               _networkPanel?.IsOpenOrOpening == true || _bluetoothPanel?.IsOpenOrOpening == true;
+    }
+
     private double LayoutPopupStack()
     {
         var active = _activePopups;
@@ -2094,8 +2146,8 @@ public sealed partial class TopBarWindow : Window
         if (ViewModel.HasQuery) active.Add(ResultsPanel);
         if (ViewModel.QuickSettings.IsOpen) active.Add(QuickSettingsPanel);
         if (ViewModel.Calendar.IsOpen) active.Add(CalendarPanel);
-        if (_networkPanel is { IsPresented: true } network) active.Add(network);
-        if (_bluetoothPanel is { IsPresented: true } bluetooth) active.Add(bluetooth);
+        if (_networkPanel is { IsPresented: true, IsOpenOrOpening: true } network) active.Add(network);
+        if (_bluetoothPanel is { IsPresented: true, IsOpenOrOpening: true } bluetooth) active.Add(bluetooth);
         if (_volumeToast is { PopupBounds: not null } volume) active.Add(volume);
         if (_languageToast is { PopupBounds: not null } language) active.Add(language);
         foreach (var toast in _deviceToasts.Values)
@@ -2111,7 +2163,7 @@ public sealed partial class TopBarWindow : Window
                 continue;
             }
 
-            if (popup is FrameworkElement inline && !_themes.ReduceMotion)
+            if (popup is FrameworkElement inline && !_themes.ReduceMotion && !HasOtherPrimaryPopup(inline))
             {
                 if (_closingInlinePanels.Add(inline))
                 {
@@ -2124,7 +2176,7 @@ public sealed partial class TopBarWindow : Window
                         if (inline == OverviewDesktopPanel)
                         {
                             _desktopPanelClosingAt = 0;
-                            SetSharedDesktopSurface(false);
+                            SetSharedDesktopSurface(_taskViewBarVisible);
                         }
                         QueueOverlayBoundsUpdate();
                     }
@@ -2136,8 +2188,12 @@ public sealed partial class TopBarWindow : Window
             }
 
             if (ReferenceEquals(popup, MoveLayoutPanel)) MoveLayoutPanel.Reset();
-            if (popup is FrameworkElement hidden) hidden.Visibility = Visibility.Collapsed;
-            if (ReferenceEquals(popup, OverviewDesktopPanel)) SetSharedDesktopSurface(false);
+            if (popup is FrameworkElement hidden)
+            {
+                if (_closingInlinePanels.Remove(hidden)) CollapseOverviewElement(hidden);
+                else hidden.Visibility = Visibility.Collapsed;
+            }
+            if (ReferenceEquals(popup, OverviewDesktopPanel)) SetSharedDesktopSurface(_taskViewBarVisible);
             _popupOrder.RemoveAt(i);
         }
 
@@ -2173,7 +2229,7 @@ public sealed partial class TopBarWindow : Window
         // Даже пока Wi-Fi или toast закрывается, «Центр управления» остаётся у своего
         // якоря. Сохраняем это место и на время его собственного закрытия.
         QuickSettingsPlacement? quickSettings = null;
-        if (_popupOrder.Remove(QuickSettingsPanel))
+        if (ViewModel.QuickSettings.IsOpen && _popupOrder.Remove(QuickSettingsPanel))
         {
             _popupOrder.Insert(0, QuickSettingsPanel);
             quickSettings = ResolveQuickSettingsPlacement();
@@ -2181,7 +2237,12 @@ public sealed partial class TopBarWindow : Window
 
         var search = ResolveSearchPopupPlacement();
         if (SearchPill.Width != search.Width) SearchPill.Width = search.Width;
-        if (_popupOrder.Remove(ResultsPanel)) _popupOrder.Insert(0, ResultsPanel);
+        if (ViewModel.Calendar.IsOpen && _popupOrder.Remove(CalendarPanel)) _popupOrder.Insert(0, CalendarPanel);
+        if (_networkPanel is { IsPresented: true, IsOpenOrOpening: true } shownNetwork && _popupOrder.Remove(shownNetwork))
+            _popupOrder.Insert(0, shownNetwork);
+        if (_bluetoothPanel is { IsPresented: true, IsOpenOrOpening: true } shownBluetooth && _popupOrder.Remove(shownBluetooth))
+            _popupOrder.Insert(0, shownBluetooth);
+        if (ViewModel.HasQuery && _popupOrder.Remove(ResultsPanel)) _popupOrder.Insert(0, ResultsPanel);
 
         double top = quickSettings?.Top ??
             (ReferenceEquals(_popupOrder.FirstOrDefault(), OverviewDesktopPanel) ? BarHeight - 4 : BarHeight + PopupGap);
@@ -2190,6 +2251,12 @@ public sealed partial class TopBarWindow : Window
         {
             if (popup is FrameworkElement panel)
             {
+                // The old popover can finish fading in place, without shifting the new anchor.
+                if (_closingInlinePanels.Contains(panel))
+                {
+                    inlineBottom = Math.Max(inlineBottom, panel.Margin.Top + panel.ActualHeight);
+                    continue;
+                }
                 if (panel == ResultsPanel)
                 {
                     if (panel.Width != search.Width) panel.Width = search.Width;
@@ -2403,11 +2470,11 @@ public sealed partial class TopBarWindow : Window
                 _ = DispatcherQueue.TryEnqueue(RestoreInput);
             }
 
-            UpdateOverlayBounds();
+            QueueOverlayBoundsUpdate();
 
             // Схема подписей панели считается по фону под ней, а он известен только
             // после раскладки: сначала окно получает новую высоту, потом читается фон.
-            _ = DispatcherQueue.TryEnqueue(RefreshGlassText);
+            QueueGlassTextRefresh();
         }
     }
 
@@ -2467,14 +2534,14 @@ public sealed partial class TopBarWindow : Window
             ThemeApplicator.ApplyPopoverChildPalette(CalendarPanel, PlannerPane);
     }
 
-    private void RefreshGlassText()
+    private void QueueGlassTextRefresh()
     {
-        if (_closed)
+        if (_closed || _glassRefreshPending) return;
+        _glassRefreshPending = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            return;
-        }
-
-        ApplyPanelTheme();
+            _glassRefreshPending = false;
+            if (!_closed) ApplyPanelTheme();
+        });
     }
 
     private void OnCalendarPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -2491,8 +2558,8 @@ public sealed partial class TopBarWindow : Window
                 _ = DispatcherQueue.TryEnqueue(RestoreInput);
             }
 
-            UpdateOverlayBounds();
-            _ = DispatcherQueue.TryEnqueue(RefreshGlassText);
+            QueueOverlayBoundsUpdate();
+            QueueGlassTextRefresh();
         }
     }
 
@@ -2631,17 +2698,18 @@ public sealed partial class TopBarWindow : Window
     /// внутри полосы и раскрытых панелей, а не по всему прямоугольнику окна. Плотность
     /// тонирования берётся из ползунка прозрачности верхней панели.
     /// </summary>
-    private void ApplyBackdrop()
+    private bool ApplyBackdrop()
     {
-        if (_closed)
-        {
-            return;
-        }
+        if (_closed) return false;
+        var key = _themes.GetTopBarMaterialKey();
+        if (_backdropKey == key) return false;
+        _backdropKey = key;
 
         var previous = _backdrop;
         SystemBackdrop = null;
         previous?.Dispose();
         _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar) as PanelBackdrop;
         SystemBackdrop = _backdrop;
+        return true;
     }
 }

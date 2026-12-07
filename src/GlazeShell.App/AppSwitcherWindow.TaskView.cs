@@ -14,6 +14,8 @@ internal sealed partial class AppSwitcherWindow
 {
     private readonly List<TaskDesktopScene> _taskDesktopScenes = [];
     private readonly Border _taskDesktopTray = new();
+    private readonly Border _taskDesktopHeader = new();
+    private const double TaskDesktopCaptionHeight = 30;
     private readonly LinearGradientBrush _taskDesktopTrayFill = new()
     {
         StartPoint = new Point(0.5, 0),
@@ -23,8 +25,7 @@ internal sealed partial class AppSwitcherWindow
     private void AttachTaskDesktopTray(Grid root)
     {
         _taskDesktopTrayFill.GradientStops.Add(new GradientStop { Offset = 0 });
-        _taskDesktopTrayFill.GradientStops.Add(new GradientStop { Offset = 0.095 });
-        _taskDesktopTrayFill.GradientStops.Add(new GradientStop { Offset = 0.32 });
+        _taskDesktopTrayFill.GradientStops.Add(new GradientStop { Offset = 0.20 });
         _taskDesktopTrayFill.GradientStops.Add(new GradientStop { Offset = 1 });
 
         _taskDesktopTray.Background = _taskDesktopTrayFill;
@@ -34,37 +35,57 @@ internal sealed partial class AppSwitcherWindow
         _taskDesktopTray.IsHitTestVisible = false;
         _taskDesktopTray.Visibility = Visibility.Collapsed;
         root.Children.Add(_taskDesktopTray);
+
+        _taskDesktopHeader.Height = 20;
+        _taskDesktopHeader.Padding = new Thickness(12, 0, 12, 0);
+        _taskDesktopHeader.Margin = new Thickness(0, 5, 0, 0);
+        _taskDesktopHeader.Background = _overviewFill;
+        _taskDesktopHeader.CornerRadius = new CornerRadius(10);
+        _taskDesktopHeader.VerticalAlignment = VerticalAlignment.Top;
+        _taskDesktopHeader.HorizontalAlignment = HorizontalAlignment.Center;
+        _taskDesktopHeader.IsHitTestVisible = false;
+        _taskDesktopHeader.Visibility = Visibility.Collapsed;
+        _taskDesktopHeader.Child = new TextBlock
+        {
+            Text = "Рабочие столы",
+            Foreground = _overviewPrimary,
+            FontSize = 11,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        root.Children.Add(_taskDesktopHeader);
     }
 
     private void SetTaskDesktopTrayPalette(global::Windows.UI.Color fill, global::Windows.UI.Color? attachedFill, bool highContrast)
     {
-        // A tapered overlap hides the boundary between the two native HWNDs;
-        // the real top bar retains its own acrylic and normal controls.
         var stops = _taskDesktopTrayFill.GradientStops;
         var tint = highContrast ? fill : attachedFill ?? fill;
-        stops[0].Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(tint, highContrast ? (byte)255 : (byte)0);
-        stops[1].Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(tint, highContrast ? (byte)255 : (byte)92);
-        stops[2].Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(tint, highContrast ? (byte)255 : (byte)176);
-        stops[3].Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(tint, highContrast ? (byte)255 : (byte)218);
+        var alpha = highContrast || !_themes.TransparencyEnabled ? byte.MaxValue :
+            attachedFill?.A ?? GlazeShell.App.Theming.GlazePalette.GlassAlphaFor(_themes.TopBarTransparency);
+        stops[0].Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(tint, alpha);
+        stops[1].Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(tint, (byte)(alpha + (255 - alpha) * 0.08));
+        stops[2].Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(tint, (byte)(alpha + (255 - alpha) * 0.16));
     }
 
-
-    private double TaskDesktopPreviewWidth => Math.Clamp(_width * 0.22, 185, 294);
-    private double TaskDesktopPreviewHeight => Math.Clamp(_height * 0.20, 107, 178);
-    private double TaskDesktopStripHeight => TaskViewGeometry.PreviewTop + TaskDesktopPreviewHeight + 40;
+    private double TaskDesktopPreviewWidth => Math.Min(Math.Clamp(_width * 0.21, 208, 280),
+        Math.Max(1, _width - 2 * (Gap + TaskViewGeometry.TrayPadding)));
+    private double TaskDesktopPreviewHeight => Math.Clamp(TaskDesktopPreviewWidth * _height / Math.Max(1, _width) + 18, 110, 178);
+    private double TaskDesktopStripHeight => TaskViewGeometry.PreviewTop + TaskDesktopPreviewHeight + TaskDesktopCaptionHeight + 14;
 
     private Canvas BuildTaskDesktopScene(IReadOnlyList<DesktopWindowInfo> windows, DesktopCardBrushes palette)
     {
-        var surface = new Canvas { Margin = new Thickness(5, 28, 5, 26), IsHitTestVisible = false };
+        var surface = new Canvas { Margin = new Thickness(8, 8, 8, 28), IsHitTestVisible = false };
         var scene = new TaskDesktopScene(surface);
         _taskDesktopScenes.Add(scene);
+        var placeholderFill = _themes.HighContrast ? palette.Fill : new SolidColorBrush(
+            GlazeShell.App.Theming.GlazePalette.WithAlpha(palette.Fill.Color, 120));
         foreach (var window in windows.Take(18).Reverse())
         {
             if (window.WindowHandle == 0) continue;
             var placeholder = new Border
             {
-                Background = palette.Fill,
-                BorderBrush = palette.Secondary,
+                Background = placeholderFill,
+                BorderBrush = palette.Outline,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(3),
                 Visibility = Visibility.Collapsed,
@@ -104,12 +125,13 @@ internal sealed partial class AppSwitcherWindow
         }
 
         var root = (UIElement)Content;
+        var inset = Gap + TaskViewGeometry.TrayPadding;
         var viewport = _desktopScroll.TransformToVisual(root).TransformBounds(
-            new Rect(Gap, TaskViewGeometry.PreviewTop, Math.Max(0, _desktopScroll.ActualWidth - 2 * Gap),
+            new Rect(inset, TaskViewGeometry.PreviewTop, Math.Max(0, _desktopScroll.ActualWidth - 2 * inset),
                 Math.Max(0, _desktopScroll.ActualHeight - TaskViewGeometry.PreviewTop)));
         var monitor = new DrawingRect(_screen.X, _screen.Y, _screen.Width, _screen.Height);
         // Desktop cards do not fade with the paginated window list. They do fade when the whole overview opens.
-        var opacity = (byte)Math.Round(((UIElement)Content).Opacity * byte.MaxValue);
+        var opacity = (byte)Math.Round(((UIElement)Content).Opacity * _overviewChrome.Opacity * byte.MaxValue);
         foreach (var scene in _taskDesktopScenes)
         {
             var surface = scene.Surface;
@@ -129,7 +151,9 @@ internal sealed partial class AppSwitcherWindow
                 {
                     source.Measured = true;
                     source.HasBounds = false;
-                    if (source.Identity.Exists && OverlayWindow.TryGetWindowBounds(source.Identity.Handle, out var bounds))
+                    if (source.Identity.Exists &&
+                        (OverlayWindow.TryGetWindowBounds(source.Identity.Handle, out var bounds) ||
+                         OverlayWindow.TryGetRestoreBounds(source.Identity.Handle, out bounds)))
                     {
                         source.HasBounds = true;
                         source.Window = bounds;

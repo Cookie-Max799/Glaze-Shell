@@ -103,6 +103,16 @@ internal static class Gdi32
     /// <summary>Копирование пикселей экрана в буфер: <c>SRCCOPY</c>.</summary>
     internal const uint SrcCopy = 0x00CC0020;
 
+    [DllImport("gdi32.dll", ExactSpelling = true)]
+    internal static extern int SetStretchBltMode(nint dc, int mode);
+
+    [DllImport("gdi32.dll", ExactSpelling = true)]
+    internal static extern bool SetBrushOrgEx(nint dc, int x, int y, nint previous);
+
+    [DllImport("gdi32.dll", ExactSpelling = true)]
+    internal static extern bool StretchBlt(nint destination, int x, int y, int width, int height,
+        nint source, int sourceX, int sourceY, int sourceWidth, int sourceHeight, uint rasterOperation);
+
     /// <summary>
     /// Создаёт прямоугольную область для региональной маски окна — например, нижнюю полосу,
     /// которая закрывает скруглённые нижние углы капсулы и делает нижний край прямым.

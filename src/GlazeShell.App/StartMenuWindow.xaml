@@ -19,6 +19,64 @@
             <SolidColorBrush x:Key="StartControlHover" Color="#322851" />
             <SolidColorBrush x:Key="StartControlPressed" Color="#44376B" />
             <SolidColorBrush x:Key="StartClearBrush" Color="Transparent" />
+            <ControlTemplate x:Key="StartButtonTemplate" TargetType="ButtonBase">
+                <Border x:Name="Chrome"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{TemplateBinding CornerRadius}">
+                    <VisualStateManager.VisualStateGroups>
+                        <VisualStateGroup x:Name="CommonStates">
+                            <VisualState x:Name="Normal" />
+                            <VisualState x:Name="PointerOver">
+                                <VisualState.Setters>
+                                    <Setter Target="Chrome.Background" Value="{StaticResource StartControlHover}" />
+                                </VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="Pressed">
+                                <VisualState.Setters>
+                                    <Setter Target="Chrome.Background" Value="{StaticResource StartControlPressed}" />
+                                </VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="Checked">
+                                <VisualState.Setters>
+                                    <Setter Target="Chrome.Background" Value="{StaticResource StartControlPressed}" />
+                                    <Setter Target="Chrome.BorderBrush" Value="{StaticResource StartFocusInk}" />
+                                </VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="CheckedPointerOver">
+                                <VisualState.Setters>
+                                    <Setter Target="Chrome.Background" Value="{StaticResource StartControlPressed}" />
+                                    <Setter Target="Chrome.BorderBrush" Value="{StaticResource StartFocusInk}" />
+                                </VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="CheckedPressed">
+                                <VisualState.Setters>
+                                    <Setter Target="Chrome.Background" Value="{StaticResource StartControlPressed}" />
+                                    <Setter Target="Chrome.BorderBrush" Value="{StaticResource StartFocusInk}" />
+                                </VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="Disabled">
+                                <VisualState.Setters>
+                                    <Setter Target="Chrome.Opacity" Value="0.72" />
+                                </VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="CheckedDisabled">
+                                <VisualState.Setters>
+                                    <Setter Target="Chrome.Opacity" Value="0.72" />
+                                </VisualState.Setters>
+                            </VisualState>
+                        </VisualStateGroup>
+                    </VisualStateManager.VisualStateGroups>
+                    <ContentPresenter
+                        Content="{TemplateBinding Content}"
+                        ContentTemplate="{TemplateBinding ContentTemplate}"
+                        Padding="{TemplateBinding Padding}"
+                        HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                        VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                        Foreground="{TemplateBinding Foreground}" />
+                </Border>
+            </ControlTemplate>
         </Grid.Resources>
         <Border
             x:Name="Panel"
@@ -69,10 +127,18 @@
                         x:Name="PinnedButton"
                         HorizontalAlignment="Right"
                         VerticalAlignment="Center"
-                        Content="Закреплённые"
+                        Template="{StaticResource StartButtonTemplate}"
+                        CornerRadius="10"
+                        BorderThickness="1"
+                        Padding="10,4"
+                        HorizontalContentAlignment="Center"
+                        UseSystemFocusVisuals="True"
+                        AutomationProperties.Name="Закреплённые"
                         Checked="OnPinnedFilterChanged"
                         Unchecked="OnPinnedFilterChanged"
-                        ToolTipService.ToolTip="Приложения, закреплённые в Dock" />
+                        ToolTipService.ToolTip="Приложения, закреплённые в Dock">
+                        <TextBlock Text="Закреплённые" Foreground="{StaticResource StartControlInk}" />
+                    </ToggleButton>
                 </Grid>
 
                 <!--  Поиск: рамка с иконкой и полем без собственной рамки.  -->
@@ -190,6 +256,9 @@
                     BorderBrush="{StaticResource StartControlBorder}" BorderThickness="0,1,0,0">
                     <Border.Resources>
                         <Style x:Key="StartFooterButton" TargetType="Button">
+                            <Setter Property="Template" Value="{StaticResource StartButtonTemplate}" />
+                            <Setter Property="BorderThickness" Value="1" />
+                            <Setter Property="UseSystemFocusVisuals" Value="True" />
                             <Setter Property="Height" Value="36" />
                             <Setter Property="MinWidth" Value="36" />
                             <Setter Property="VerticalAlignment" Value="Center" />
@@ -209,7 +278,9 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Orientation="Horizontal" Spacing="6">
-                            <Button x:Name="StartHomeButton" Style="{StaticResource StartFooterButton}" Click="OnMainWindowClick" Content="Glaze Shell" />
+                            <Button x:Name="StartHomeButton" Style="{StaticResource StartFooterButton}" Click="OnMainWindowClick" AutomationProperties.Name="Glaze Shell">
+                                <TextBlock Text="Glaze Shell" Foreground="{StaticResource StartControlInk}" />
+                            </Button>
                             <Button x:Name="ResetPositionButton" Style="{StaticResource StartFooterIconButton}"
                                 Click="OnResetPositionClick"
                                 AutomationProperties.Name="Сбросить положение и размер меню"

@@ -4,12 +4,14 @@ public sealed class WindowSwitchSession
 {
     private readonly List<SwitchableWindow> _items;
 
-    public WindowSwitchSession(IReadOnlyList<SwitchableWindow> items, long foreground, bool backwards)
+    public WindowSwitchSession(IReadOnlyList<SwitchableWindow> items, long foreground, bool backwards,
+        bool advanceFromForeground = true)
     {
         _items = [.. items];
         var current = _items.FindIndex(window => window.Handle == foreground);
         SelectedIndex = _items.Count == 0 ? -1 :
-            current < 0 ? (backwards ? _items.Count - 1 : 0) : Wrap(current + (backwards ? -1 : 1));
+            current < 0 ? (backwards ? _items.Count - 1 : 0) :
+            advanceFromForeground ? Wrap(current + (backwards ? -1 : 1)) : current;
     }
 
     public IReadOnlyList<SwitchableWindow> Items => _items;

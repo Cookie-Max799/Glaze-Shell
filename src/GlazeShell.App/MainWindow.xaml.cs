@@ -276,6 +276,7 @@ public sealed partial class MainWindow : Window
                 XamlRoot = Root.XamlRoot,
             };
 
+            ThemeApplicator.PrepareGlazeDialog(dialog, Root);
             if (await dialog.ShowAsync() == ContentDialogResult.Primary)
             {
                 await ViewModel.TerminateSelectedAsync();
@@ -320,6 +321,7 @@ public sealed partial class MainWindow : Window
                 XamlRoot = Root.XamlRoot,
             };
 
+            ThemeApplicator.PrepareGlazeDialog(dialog, Root);
             var result = await dialog.ShowAsync();
 
             switch (result)

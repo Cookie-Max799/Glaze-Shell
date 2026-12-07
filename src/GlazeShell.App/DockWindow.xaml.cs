@@ -151,6 +151,7 @@ public sealed partial class DockWindow : Window
     private readonly SolidColorBrush _dockTintBrush = new();
     private global::Windows.UI.Color _dockTint;
     private bool? _dockLightBackground;
+    private GlazeShell.Core.Theming.GlassBackdrop? _dockSample;
     private long _nextDockSample;
 
     /// <summary>Состав плиток на прошлом проходе: по нему видно, какие плитки появились.</summary>
@@ -845,7 +846,7 @@ public sealed partial class DockWindow : Window
 
     private void RefreshDockContrast()
     {
-        _dockTint = _themes.ApplyDockContrast(Root, _themes.TransparencyEnabled ? _dockLightBackground : null);
+        _dockTint = _themes.ApplyDockContrast(Root, _themes.TransparencyEnabled ? _dockLightBackground : null, _dockSample);
         (SystemBackdrop as PanelBackdrop)?.UpdateTint(_dockTint);
         PaintDockTint();
     }
@@ -853,7 +854,7 @@ public sealed partial class DockWindow : Window
     private void PaintDockTint()
     {
         if (_closed) return;
-        _dockTintBrush.Color = AppPalette.WithAlpha(_dockTint, SystemBackdrop is PanelBackdrop { IsActive: true }
+        _dockTintBrush.Color = AppPalette.WithAlpha(_dockTint, SystemBackdrop is PanelBackdrop { HasGlass: true }
             ? AppPalette.GlassAlphaFor(_themes.DockTransparency) : byte.MaxValue);
     }
 
@@ -869,10 +870,13 @@ public sealed partial class DockWindow : Window
         var pixels = Math.Max(1, (int)Math.Round(16 * _deviceScale));
         var top = _dockTop - 2 * pixels;
         if (_monitorTarget.Target is { } monitor && top < monitor.Bounds.Y) return;
-        var light = (ScreenLuminance.Read(_dockLeft, top, _dockWidth, pixels) ?? DesktopWallpaper.Luminance) is { } luminance
+        var sample = ScreenLuminance.Sample(_dockLeft, top, _dockWidth, pixels);
+        var light = (sample?.Average.RelativeLuminance ?? DesktopWallpaper.Luminance) is { } luminance
             ? DockContrast.UseLightColors(luminance, _dockLightBackground)
             : (bool?)null;
-        if (light == _dockLightBackground) return;
+        if (light == _dockLightBackground && (sample == _dockSample ||
+            (sample is { } current && _dockSample is { } previous && current.SimilarTo(previous)))) return;
+        _dockSample = sample;
         _dockLightBackground = light;
         RefreshDockContrast();
     }

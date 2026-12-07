@@ -17,6 +17,7 @@
     -->
     <Grid x:Name="Root" Background="Transparent" UseLayoutRounding="True">
         <Grid.Resources>
+            <SolidColorBrush x:Key="GlazeTopBarGlassBrush" Color="Transparent" />
             <SolidColorBrush x:Key="GlazeTopBarPillBrush" Color="#F5F2FC" />
             <SolidColorBrush x:Key="GlazeBarTextPrimaryBrush" Color="#201C28" />
             <SolidColorBrush x:Key="GlazeBarTextSecondaryBrush" Color="#46434E" />

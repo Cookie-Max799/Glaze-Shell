@@ -6,6 +6,15 @@ namespace GlazeShell.Core.Tests;
 public sealed class OverviewDropTargetingTests
 {
     [TestMethod]
+    public void TallPreviewCanReachStripWhilePointerIsStillBelowIt()
+    {
+        Assert.AreEqual(110.0, OverviewDropTargeting.RaisedCardProbeY(290, 420, 180));
+        Assert.AreEqual(0.0, OverviewDropTargeting.RaisedCardProbeY(60, 420, 180));
+        Assert.IsNull(OverviewDropTargeting.RaisedCardProbeY(405, 420, 180));
+        Assert.IsNull(OverviewDropTargeting.RaisedCardProbeY(290, 420, 3));
+    }
+
+    [TestMethod]
     public void LowerDesktopReachPreservesColumnBoundaries()
     {
         Assert.IsTrue(OverviewDropTargeting.IsBelowCard(175, 140, 150, 300, 100));

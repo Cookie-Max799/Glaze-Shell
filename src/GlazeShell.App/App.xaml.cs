@@ -589,9 +589,11 @@ public partial class App : Application
             controller.HighlightTopBarDesktop = desktop => _topBar?.HighlightOverviewDropTarget(desktop);
             controller.GetOverviewBarBounds = () => _topBar?.GetOverviewBarBounds() ?? [];
             controller.GetAttachedBarFill = id => _topBar?.IsOnMonitor(id) == true ? _topBar.OverviewGlassColor : null;
+            controller.GetAttachedBarPalette = id => _topBar?.IsOnMonitor(id) == true ? _topBar.OverviewPanelColors : null;
             controller.DesktopListChanged = () => _topBar?.RefreshOverviewDesktops();
             controller.OverviewVisibilityChanged += SetWindowOverviewVisible;
             controller.TaskViewModeChanged += SetTaskViewVisible;
+            controller.TaskViewKeyboardWindowChanged += hwnd => _winKeyInterceptor?.SetTaskViewNavigationWindow(hwnd);
             controller.PanelSwitchStarted += () =>
             {
                 _panelToggleUntil = DateTimeOffset.MinValue;
@@ -711,6 +713,7 @@ public partial class App : Application
                 interceptor.GesturePressed += OnWindowsKeyGesture;
                 interceptor.DesktopTogglePressed += ToggleDesktopRequested;
                 interceptor.TaskViewPressed += (_, _) => RunOnUiThread(() => _appSwitcher?.ToggleTaskView());
+                interceptor.TaskViewTabPressed += direction => _appSwitcher?.NavigateTaskView(direction);
                 if (interceptor.Start())
                 {
                     _winKeyInterceptor = interceptor;

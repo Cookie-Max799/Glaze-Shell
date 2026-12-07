@@ -23,11 +23,16 @@ using Windows.Graphics;
 namespace GlazeShell.App;
 
 internal readonly record struct OverviewDesktopDrop(Guid Desktop, int EdgeDirection = 0, bool Create = false);
+internal readonly record struct OverviewPanelPalette(global::Windows.UI.Color Fill, global::Windows.UI.Color Primary,
+    global::Windows.UI.Color Secondary, global::Windows.UI.Color Accent);
 
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001", Justification = "The Window.Closed handler disposes the edge cue.")]
 internal sealed partial class AppSwitcherWindow : Window
 {
     private const double Gap = 18;
+    private const double CardGap = 14;
+    private const double MaxCardGap = 22;
+    private const double PreviewCornerRadius = 9;
     private const double TitleHeight = 30;
     private const double DesktopStripHeight = 172;
     private const double CompactTopBarHeight = 30;
@@ -43,6 +48,7 @@ internal sealed partial class AppSwitcherWindow : Window
 
     private readonly ThemeApplicator _themes;
     private readonly Image _wallpaper = new() { Stretch = Stretch.UniformToFill, IsHitTestVisible = false };
+    private readonly Grid _overviewChrome = new();
     private string? _wallpaperPath;
     private readonly Canvas _cards = new();
     private readonly StackPanel _desktops = new()
@@ -66,7 +72,7 @@ internal sealed partial class AppSwitcherWindow : Window
     private readonly SolidColorBrush _overviewBase = new();
     private readonly SolidColorBrush _overviewShade = new();
     private global::Windows.UI.Color _overviewSelectedFill;
-    private readonly SolidColorBrush _overviewMarker = new();
+    private readonly SolidColorBrush _overviewSelectedInk = new();
     private readonly SolidColorBrush _overviewAccent = new();
     private readonly SolidColorBrush _overviewOnAccent = new();
     private readonly TextBlock _status = new() { HorizontalAlignment = HorizontalAlignment.Center, FontSize = 12 };
@@ -138,23 +144,21 @@ internal sealed partial class AppSwitcherWindow : Window
         }
         _desktopStrip.Children.Add(_desktops);
         var root = new Grid { Background = _overviewBase };
-        Grid.SetRowSpan(_wallpaper, 2);
         root.Children.Add(_wallpaper);
         var shade = new Border
         {
             Background = _overviewShade,
             IsHitTestVisible = false,
         };
-        Grid.SetRowSpan(shade, 2);
         root.Children.Add(shade);
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(0) });
-        root.RowDefinitions.Add(new RowDefinition());
+        root.Children.Add(_overviewChrome);
+        _overviewChrome.RowDefinitions.Add(new RowDefinition { Height = new GridLength(0) });
+        _overviewChrome.RowDefinitions.Add(new RowDefinition());
 
         _desktopScroll = new ScrollViewer
         {
             Content = _desktopStrip,
             Visibility = Visibility.Collapsed,
-            Background = _overviewBase,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             HorizontalScrollMode = ScrollMode.Enabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -163,10 +167,10 @@ internal sealed partial class AppSwitcherWindow : Window
             Padding = new Thickness(Gap, DesktopTopPadding, Gap, 0),
         };
         _desktopScroll.ViewChanged += (_, _) => OnTaskDesktopScrolled();
-        AttachTaskDesktopTray(root);
-        root.Children.Add(_desktopScroll);
+        AttachTaskDesktopTray(_overviewChrome);
+        _overviewChrome.Children.Add(_desktopScroll);
         Grid.SetRow(_cards, 1);
-        root.Children.Add(_cards);
+        _overviewChrome.Children.Add(_cards);
         _status.HorizontalAlignment = HorizontalAlignment.Right;
         _status.VerticalAlignment = VerticalAlignment.Bottom;
         _status.IsHitTestVisible = false;
@@ -186,7 +190,7 @@ internal sealed partial class AppSwitcherWindow : Window
             Child = _status,
         };
         Grid.SetRow(statusBadge, 1);
-        root.Children.Add(statusBadge);
+        _overviewChrome.Children.Add(statusBadge);
         _status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
             statusBadge.Visibility = string.IsNullOrEmpty(_status.Text) ? Visibility.Collapsed : Visibility.Visible);
         _status.Margin = new Thickness(0);
@@ -254,7 +258,7 @@ internal sealed partial class AppSwitcherWindow : Window
 
     public event Action? DesktopListChanged;
 
-    public int Columns { get; private set; } = 1;
+    private int Columns { get; set; } = 1;
 
     public bool ShowOverview(IReadOnlyList<SwitchableWindow> windows, int selectedIndex, MonitorInfo monitor, bool compactDesktopStrip, bool persistent = false)
     {
@@ -267,7 +271,6 @@ internal sealed partial class AppSwitcherWindow : Window
         AppWindow.MoveAndResize(_screen);
         _width = bounds.Width / _scale;
         _height = bounds.Height / _scale;
-        _desktopStrip.MinWidth = Math.Max(0, _width - 2 * Gap);
         UpdateWallpaper();
         UpdateOverviewPalette();
         var desktops = VirtualDesktopStrip.Read();
@@ -280,7 +283,8 @@ internal sealed partial class AppSwitcherWindow : Window
         _commitAt = 0;
         _commitHandoff = false;
         _previewOpacity = _themes.ReduceMotion ? 1 : 0;
-        ((UIElement)Content).Opacity = _previewOpacity;
+        ((UIElement)Content).Opacity = 1;
+        _overviewChrome.Opacity = _previewOpacity;
         _windows = windows;
         SetDesktopDetails(persistent || !compactDesktopStrip);
         Refresh(windows, selectedIndex);
@@ -317,6 +321,8 @@ internal sealed partial class AppSwitcherWindow : Window
 
     internal Action<int>? PersistentTabRequested { get; set; }
     internal Func<string, global::Windows.UI.Color?>? GetAttachedBarFill { get; set; }
+    internal Func<string, OverviewPanelPalette?>? GetAttachedBarPalette { get; set; }
+    private OverviewPanelPalette? _attachedPanelPalette;
 
     private void OnPersistentOverviewTab(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
     {
@@ -329,7 +335,6 @@ internal sealed partial class AppSwitcherWindow : Window
 
         args.Handled = true;
         if (_windows.Count == 0) return;
-        if (Content is Grid root) _ = root.Focus(FocusState.Programmatic);
         PersistentTabRequested?.Invoke(IsOverviewKeyDown(global::Windows.System.VirtualKey.Shift) ? -1 : 1);
     }
 
@@ -374,10 +379,13 @@ internal sealed partial class AppSwitcherWindow : Window
         _desktopDetailsVisible = visible;
         var showTray = visible && _persistentOverview;
         _taskDesktopTray.Visibility = showTray ? Visibility.Visible : Visibility.Collapsed;
-        _desktopScroll.Background = showTray ? null : _overviewBase;
-        _desktopScroll.Padding = new Thickness(Gap, showTray ? TaskViewGeometry.PreviewTop : DesktopTopPadding, Gap, 0);
+        _taskDesktopHeader.Visibility = showTray && _attachedPanelPalette is null ? Visibility.Visible : Visibility.Collapsed;
+        var viewportPadding = showTray ? Gap + TaskViewGeometry.TrayPadding : Gap;
+        _desktopStrip.MinWidth = Math.Max(0, _width - 2 * viewportPadding);
+        _desktopScroll.Padding = new Thickness(viewportPadding,
+            showTray ? TaskViewGeometry.PreviewTop : DesktopTopPadding, viewportPadding, 0);
         _desktopScroll.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        ((Grid)Content).RowDefinitions[0].Height = new GridLength(CardTop);
+        _overviewChrome.RowDefinitions[0].Height = new GridLength(CardTop);
         if (visible)
         {
             PopulateDesktops(VirtualDesktopStrip.Read(), _windows);
@@ -452,6 +460,21 @@ internal sealed partial class AppSwitcherWindow : Window
         return (direction > 0 ? ordered[0] : ordered[^1]).Index;
     }
 
+    internal int GetDirectionalSelection(int selectedIndex, int direction, bool vertical)
+    {
+        var position = _tiles.FindIndex(tile => tile.Index == selectedIndex);
+        if (position < 0) return selectedIndex;
+
+        Span<OverviewCardRect> bounds = stackalloc OverviewCardRect[_tiles.Count];
+        for (var index = 0; index < _tiles.Count; index++)
+        {
+            var card = _tiles[index].Bounds;
+            bounds[index] = new OverviewCardRect(card.X, card.Y, card.Width, card.Height);
+        }
+
+        return _tiles[OverviewCardLayout.FindDirectionalNeighbor(bounds, position, direction, vertical)].Index;
+    }
+
     private List<PreviewTile> GetTilesInReadingOrder()
     {
         var byTop = _tiles.OrderBy(tile => tile.Bounds.Top).ToArray();
@@ -496,7 +519,7 @@ internal sealed partial class AppSwitcherWindow : Window
         }
         else
         {
-            foreach (var tile in _tiles) tile.SelectionFrom = tile.Selection;
+            UpdateSelection(snap: false);
             _motion.Start();
         }
     }
@@ -537,7 +560,7 @@ internal sealed partial class AppSwitcherWindow : Window
         {
             var appearance = _themes.ReduceMotion || _appearAt == 0 ? 1 : UiFrameLoop.Ease(UiFrameLoop.Progress(_appearAt, 235));
             var page = _themes.ReduceMotion || _pageAt == 0 ? 1 : UiFrameLoop.Ease(UiFrameLoop.Progress(_pageAt, 155));
-            ((UIElement)Content).Opacity = appearance;
+            _overviewChrome.Opacity = appearance;
             _cards.Opacity = page;
             _previewOpacity = appearance * page;
             RefreshThumbnailOpacity();
@@ -555,23 +578,26 @@ internal sealed partial class AppSwitcherWindow : Window
 
     private void UpdateSelection(bool snap)
     {
+        var progress = snap ? 1 : UiFrameLoop.Ease(UiFrameLoop.Progress(_selectionAt, 145));
         _selectionAnimating = false;
-        var progress = snap ? 1 : UiFrameLoop.Ease(UiFrameLoop.Progress(_selectionAt, 170));
-        var normal = _overviewFill.Color;
-        var selected = _overviewSelectedFill;
         foreach (var tile in _tiles)
         {
-            var target = tile.Index == _selectedIndex ? 1.0 : 0.0;
-            var value = progress >= 1 ? target : tile.SelectionFrom + (target - tile.SelectionFrom) * progress;
-
-            _selectionAnimating |= value != target;
-            if (tile.Selection != value || snap)
+            var selected = tile.Index == _selectedIndex;
+            if (tile.IsSelected != selected || snap)
             {
-                tile.Selection = value;
-                tile.CaptionFill.Color = GlazePalette.Mix(normal, selected, value);
-                tile.Marker.Visibility = target > 0 ? Visibility.Visible : Visibility.Collapsed;
-                tile.Label.FontWeight = target > 0 ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+                tile.IsSelected = selected;
+                // Switch the whole color pair in one frame so the old card
+                // never looks selected, and text stays readable throughout.
+                tile.CaptionFill.Color = selected ? _overviewSelectedFill : _overviewFill.Color;
+                tile.Marker.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+                tile.Label.Foreground = selected ? _overviewSelectedInk : _overviewPrimary;
+                tile.Grip.Foreground = selected ? _overviewSelectedInk : _overviewSecondary;
+                tile.Label.FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(tile.Label, selected ? "Выбрано" : "");
             }
+            if (!selected) continue;
+            tile.Marker.Opacity = 0.78 + 0.22 * progress;
+            _selectionAnimating = progress < 1;
         }
     }
 
@@ -580,6 +606,7 @@ internal sealed partial class AppSwitcherWindow : Window
         _appearAt = 0;
         _pageAt = 0;
         _cards.Opacity = 1;
+        _overviewChrome.Opacity = 1;
         var opacity = 1 - progress;
         ((UIElement)Content).Opacity = opacity;
         _previewOpacity = opacity;
@@ -617,6 +644,7 @@ internal sealed partial class AppSwitcherWindow : Window
         _pressed = null;
         _desktopScroll.Visibility = Visibility.Collapsed;
         _taskDesktopTray.Visibility = Visibility.Collapsed;
+        _taskDesktopHeader.Visibility = Visibility.Collapsed;
     }
 
     internal bool AcquireCommitFocus()
@@ -693,30 +721,44 @@ internal sealed partial class AppSwitcherWindow : Window
 
     private void UpdateOverviewPalette()
     {
-        // Sample before presenting the HWND: the real app underneath, not our own shade or desktop wallpaper.
+        // Pick the actual local panel color before revealing the overview,
+        // not an independent sample from the center of the underlying app.
+        _attachedPanelPalette = GetAttachedBarPalette?.Invoke(_monitorId);
+        if (_attachedPanelPalette is { } attached)
+        {
+            ApplyOverviewPalette(attached);
+            return;
+        }
+
+        // If that monitor has no top bar, use the background under the overview.
         var sampleWidth = Math.Min(_screen.Width, Math.Max(1, Pixels(480)));
         var sampleHeight = Math.Min(_screen.Height, Math.Max(1, Pixels(120)));
         var luminance = _themes.HighContrast ? null : ScreenLuminance.Read(
             _screen.X + (_screen.Width - sampleWidth) / 2,
             _screen.Y + (_screen.Height - sampleHeight) / 3, sampleWidth, sampleHeight);
-        var palette = _themes.GetDesktopStripColors(luminance);
+        var colors = _themes.GetDesktopStripColors(luminance);
+        ApplyOverviewPalette(new(colors.Fill, colors.Primary, colors.Secondary, colors.Accent));
+    }
+
+    private void ApplyOverviewPalette(OverviewPanelPalette palette)
+    {
         _overviewFill.Color = palette.Fill;
         if (_persistentOverview)
             SetTaskDesktopTrayPalette(palette.Fill, GetAttachedBarFill?.Invoke(_monitorId), _themes.HighContrast);
-        _overviewPrimary.Color = palette.Primary;
-        _overviewSecondary.Color = palette.Secondary;
         var highContrast = _themes.HighContrast;
         var fill = ToCore(palette.Fill);
-        var secondary = ToCore(palette.Secondary);
+        var secondary = OverviewContrast.PanelCaptionText(fill, ToCore(palette.Secondary));
+        _overviewPrimary.Color = ToPlatform(OverviewContrast.PanelCaptionText(fill, ToCore(palette.Primary)));
+        _overviewSecondary.Color = ToPlatform(secondary);
         var accent = ToCore(palette.Accent);
         var light = fill.RelativeLuminance >= 0.30;
-        _overviewBase.Color = GlazePalette.WithAlpha(palette.Fill, highContrast ? (byte)255 : (byte)52);
+        _overviewBase.Color = GlazePalette.WithAlpha(palette.Fill, byte.MaxValue);
         _overviewShade.Color = GlazePalette.WithAlpha(palette.Fill, highContrast ? (byte)255 : light ? (byte)38 : (byte)85);
-        _overviewSelectedFill = highContrast ? palette.Fill :
-            ToPlatform(OverviewContrast.ButtonState(fill, secondary, accent, 0.30));
+        var selection = OverviewContrast.SelectedCaption(fill, highContrast ? ToCore(palette.Primary) : accent);
+        _overviewSelectedFill = ToPlatform(selection.Fill);
+        _overviewSelectedInk.Color = ToPlatform(selection.Foreground);
         _overviewPreview.Color = highContrast ? palette.Fill : ToPlatform(GlazeColor.Mix(fill, secondary, 0.09));
         _overviewOutline.Color = highContrast ? palette.Primary : ToPlatform(OverviewContrast.Separator(fill, secondary));
-        _overviewMarker.Color = ToPlatform(OverviewContrast.SelectionMarker(accent, fill, ToCore(_overviewSelectedFill)));
         _overviewAccent.Color = ReadableOutline(palette.Accent, palette.Fill);
         _overviewOnAccent.Color = GlazePalette.OnAccent(_overviewAccent.Color);
         ((FrameworkElement)Content).RequestedTheme = highContrast ? ElementTheme.Default : light ? ElementTheme.Light : ElementTheme.Dark;
@@ -727,7 +769,7 @@ internal sealed partial class AppSwitcherWindow : Window
         var palette = _themes.GetDesktopStripColors();
         var windowsByDesktop = VirtualDesktopStrip.ReadWindows();
         if (_persistentOverview)
-            _taskDesktopTray.Width = TaskViewGeometry.AttachedTrayWidth(_width, TaskDesktopPreviewWidth, desktops.Count, Gap);
+            _taskDesktopTray.Width = TaskViewGeometry.AttachedTrayWidth(_width, TaskDesktopPreviewWidth, desktops.Count, Gap, Gap);
         if (_hoveredDrop is { EdgeDirection: 0 }) ResetDropHighlight();
         _desktopActions.Clear();
         _desktopDropTargets.Clear();
@@ -737,13 +779,16 @@ internal sealed partial class AppSwitcherWindow : Window
         foreach (var desktop in desktops)
         {
             var colors = new DesktopCardBrushes();
-            colors.Apply(palette.Fill, palette.Primary, palette.Secondary, palette.Accent, _themes.HighContrast);
+            var chrome = _persistentOverview ? _attachedPanelPalette : null;
+            colors.Apply(chrome?.Fill ?? palette.Fill, chrome?.Primary ?? palette.Primary,
+                chrome?.Secondary ?? palette.Secondary, chrome?.Accent ?? palette.Accent, _themes.HighContrast);
             var (fill, primary, secondary, accent) = (colors.Fill, colors.Primary, colors.Secondary, colors.Accent);
             var preview = new Grid { Background = fill };
             if (GetDesktopWallpaper(desktop) is { } wallpaper)
             {
                 preview.Children.Add(new Image { Source = wallpaper, Stretch = Stretch.UniformToFill });
-                if (wallpaper is BitmapImage { UriSource.IsFile: true } image && image.UriSource.LocalPath is { } path &&
+                if (!_persistentOverview && wallpaper is BitmapImage { UriSource.IsFile: true } image &&
+                    image.UriSource.LocalPath is { } path &&
                     !string.Equals(path, _wallpaperPath, StringComparison.OrdinalIgnoreCase))
                     ReadDesktopCardColors(path, colors);
             }
@@ -809,14 +854,14 @@ internal sealed partial class AppSwitcherWindow : Window
                 });
             }
             var cardWidth = _persistentOverview ? TaskDesktopPreviewWidth : 160;
-            var card = new StackPanel { Width = cardWidth, Spacing = 5 };
+            var card = new StackPanel { Spacing = _persistentOverview ? 0 : 5 };
             var thumbnail = new Border
             {
                 Height = _persistentOverview ? TaskDesktopPreviewHeight : 86,
                 Background = fill,
                 BorderBrush = primary,
                 BorderThickness = new Thickness(_themes.HighContrast ? 1 : 0),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = _persistentOverview ? new CornerRadius(10, 10, 0, 0) : new CornerRadius(8),
                 Child = preview,
             };
             var badge = new Border
@@ -828,7 +873,7 @@ internal sealed partial class AppSwitcherWindow : Window
                 CornerRadius = new CornerRadius(8),
                 Background = accent,
                 IsHitTestVisible = false,
-                Visibility = desktop.IsCurrent ? Visibility.Visible : Visibility.Collapsed,
+                Visibility = desktop.IsCurrent && !_persistentOverview ? Visibility.Visible : Visibility.Collapsed,
                 Child = new TextBlock
                 {
                     Text = desktop.IsCurrent ? "✓ Текущий" : "↳ Перенести сюда",
@@ -837,12 +882,12 @@ internal sealed partial class AppSwitcherWindow : Window
                     FontSize = 11,
                 },
             };
-            preview.Children.Add(badge);
+            if (!_persistentOverview) preview.Children.Add(badge);
             if (desktop.Id is { } id)
             {
                 var open = new Button
                 {
-                    Width = cardWidth,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
                     Padding = new Thickness(0),
                     BorderThickness = new Thickness(0),
                     Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
@@ -856,7 +901,7 @@ internal sealed partial class AppSwitcherWindow : Window
                 if (!desktop.IsCurrent) _desktopDropTargets[id] = (card, badge);
                 var actions = new Grid();
                 actions.Children.Add(open);
-                if (desktop.CanEdit && desktops.Count > 1)
+                if (!_persistentOverview && desktop.CanEdit && desktops.Count > 1)
                 {
                     var remove = CreateDesktopAction(
                         "Удалить " + desktop.Name, () => EditDesktopRequested?.Invoke(desktop, true), secondary, "\uE711");
@@ -878,20 +923,23 @@ internal sealed partial class AppSwitcherWindow : Window
             var captionFill = desktop.IsCurrent ? colors.Selected : fill;
             var name = new TextBlock
             {
-                Text = desktop.Name,
+                Text = _persistentOverview && desktop.IsCurrent ? "✓  " + desktop.Name : desktop.Name,
                 FontWeight = desktop.IsCurrent ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
                 Foreground = primary,
                 TextAlignment = TextAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
             };
+            UIElement captionContent;
             if (desktop.CanEdit && desktop.Id is { } editableId)
             {
                 var caption = new Grid { ColumnSpacing = 3 };
-                caption.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var actionWidth = _persistentOverview && desktops.Count > 1 ? new GridLength(52) : GridLength.Auto;
+                caption.ColumnDefinitions.Add(new ColumnDefinition { Width = actionWidth });
                 caption.ColumnDefinitions.Add(new ColumnDefinition());
-                caption.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                caption.ColumnDefinitions.Add(new ColumnDefinition { Width = actionWidth });
                 var addLeft = CreateDesktopAction("Добавить рабочий стол слева", () => InsertDesktop(editableId, false), secondary);
+                addLeft.HorizontalAlignment = HorizontalAlignment.Left;
                 StyleDesktopAction(addLeft, colors);
                 caption.Children.Add(addLeft);
                 var rename = new Button
@@ -909,27 +957,73 @@ internal sealed partial class AppSwitcherWindow : Window
                 caption.Children.Add(rename);
                 var addRight = CreateDesktopAction("Добавить рабочий стол справа", () => InsertDesktop(editableId, true), secondary);
                 StyleDesktopAction(addRight, colors);
-                Grid.SetColumn(addRight, 2);
-                caption.Children.Add(addRight);
-                card.Children.Add(new Border
+                FrameworkElement right = addRight;
+                if (_persistentOverview && desktops.Count > 1)
                 {
-                    Background = captionFill,
-                    CornerRadius = new CornerRadius(12),
-                    Child = caption,
-                });
+                    var remove = CreateDesktopAction("Удалить " + desktop.Name,
+                        () => EditDesktopRequested?.Invoke(desktop, true), secondary, "\uE711");
+                    StyleDesktopAction(remove, colors);
+                    var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+                    actions.Children.Add(addRight);
+                    actions.Children.Add(remove);
+                    right = actions;
+                }
+                right.HorizontalAlignment = HorizontalAlignment.Right;
+                Grid.SetColumn(right, 2);
+                caption.Children.Add(right);
+                captionContent = caption;
             }
             else
             {
-                card.Children.Add(new Border
-                {
-                    Background = captionFill,
-                    CornerRadius = new CornerRadius(12),
-                    Padding = new Thickness(5, 3, 5, 3),
-                    Child = name,
-                });
+                captionContent = name;
             }
+
+            var captionBorder = new Border
+            {
+                Background = captionFill,
+                CornerRadius = _persistentOverview ? new CornerRadius(0, 0, 10, 10) : new CornerRadius(12),
+                Padding = desktop.CanEdit && desktop.Id is not null ? new Thickness(0) : new Thickness(5, 3, 5, 3),
+                Child = captionContent,
+            };
+            if (_persistentOverview)
+            {
+                captionBorder.Height = TaskDesktopCaptionHeight;
+                badge.HorizontalAlignment = HorizontalAlignment.Center;
+                badge.VerticalAlignment = VerticalAlignment.Center;
+                badge.Margin = new Thickness(0);
+                var captionSurface = new Grid();
+                captionSurface.Children.Add(captionBorder);
+                captionSurface.Children.Add(badge);
+                card.Children.Add(captionSurface);
+            }
+            else card.Children.Add(captionBorder);
+
             if (desktop.IsCurrent) _currentDesktopDropCard = card;
-            _desktops.Children.Add(card);
+            if (_persistentOverview)
+            {
+                var frame = new Border
+                {
+                    Width = cardWidth,
+                    CornerRadius = new CornerRadius(11),
+                    BorderThickness = new Thickness(1),
+                    BorderBrush = desktop.IsCurrent ? accent : colors.Outline,
+                    Child = card,
+                };
+                if (desktop.IsCurrent)
+                {
+                    frame.Loaded += (_, _) =>
+                    {
+                        if (_currentDesktopDropCard == card)
+                            frame.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                    };
+                }
+                _desktops.Children.Add(frame);
+            }
+            else
+            {
+                card.Width = cardWidth;
+                _desktops.Children.Add(card);
+            }
         }
     }
 
@@ -999,6 +1093,7 @@ internal sealed partial class AppSwitcherWindow : Window
         public SolidColorBrush Primary { get; } = new();
         public SolidColorBrush Secondary { get; } = new();
         public SolidColorBrush Selected { get; } = new();
+        public SolidColorBrush Outline { get; } = new();
         public SolidColorBrush Accent { get; } = new();
         public SolidColorBrush OnAccent { get; } = new();
         public SolidColorBrush Hover { get; } = new();
@@ -1010,6 +1105,7 @@ internal sealed partial class AppSwitcherWindow : Window
             Fill.Color = fill;
             Primary.Color = primary;
             Secondary.Color = secondary;
+            Outline.Color = highContrast ? primary : ToPlatform(OverviewContrast.Separator(ToCore(fill), ToCore(secondary)));
             Selected.Color = highContrast ? fill : ToPlatform(OverviewContrast.ButtonState(ToCore(fill), ToCore(secondary), ToCore(accent), 0.24));
             Accent.Color = ReadableOutline(accent, fill);
             OnAccent.Color = GlazePalette.OnAccent(Accent.Color);
@@ -1162,6 +1258,7 @@ internal sealed partial class AppSwitcherWindow : Window
     {
         _pointerTimer.Stop();
         ((UIElement)Content).Opacity = 1;
+        _overviewChrome.Opacity = 1;
         _desktopScroll.IsEnabled = false;
         _editingDesktop = true;
         foreach (var tile in _tiles)
@@ -1212,6 +1309,7 @@ internal sealed partial class AppSwitcherWindow : Window
                         : "Windows не удалось переименовать рабочий стол.";
                 }
             };
+            ThemeApplicator.PrepareGlazeDialog(dialog, (FrameworkElement)Content);
             _ = await dialog.ShowAsync();
         }
         finally
@@ -1427,7 +1525,9 @@ internal sealed partial class AppSwitcherWindow : Window
         var area = new OverviewCardRect(0, _overviewHeaderSpace, _width,
             Math.Max(1, AutomaticHeight - _overviewHeaderSpace));
         var aspects = _windows.Skip(first).Take(count).Select(window => window.PreviewAspectRatio).ToArray();
-        var layout = OverviewCardLayout.Create(aspects, Columns, first, area, Gap, TitleHeight);
+        var usageScales = OverviewCardLayout.UsageScales(_windows.Select(window => window.RecentActivationCount).ToArray());
+        var layout = OverviewCardLayout.Create(aspects, Columns, area, CardGap, TitleHeight,
+            usageScales.AsSpan(first, count).ToArray(), MaxCardGap);
 
         for (var i = 0; i < layout.Length; i++)
         {
@@ -1435,7 +1535,7 @@ internal sealed partial class AppSwitcherWindow : Window
             if (_customBounds.TryGetValue((_monitorId, window.Handle, window.ProcessId), out var saved))
             {
                 _ = OverviewCardLayout.TryKeepPlacement(layout, i, area,
-                    new OverviewCardRect(saved.X, saved.Y, saved.Width, saved.Height), Gap / 3);
+                    new OverviewCardRect(saved.X, saved.Y, saved.Width, saved.Height), CardGap / 3);
             }
         }
 
@@ -1455,21 +1555,20 @@ internal sealed partial class AppSwitcherWindow : Window
         {
             Text = window.IsMinimized ? $"{window.Title} · свёрнуто" : window.Title,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Margin = new Thickness(22, 0, ResizeGripSize + 4, 0),
+            Margin = new Thickness(26, 0, ResizeGripSize + 4, 0),
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = _overviewPrimary,
             FontSize = 13,
         };
         ToolTipService.SetToolTip(label, label.Text);
-        var marker = new Border
+        var marker = new FontIcon
         {
-            Width = 4,
-            Height = 14,
+            Glyph = "\uE73E",
+            FontSize = 12,
             Margin = new Thickness(9, 0, 0, 0),
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center,
-            CornerRadius = new CornerRadius(2),
-            Background = _overviewMarker,
+            Foreground = _overviewSelectedInk,
             Visibility = Visibility.Collapsed,
             IsHitTestVisible = false,
         };
@@ -1484,13 +1583,14 @@ internal sealed partial class AppSwitcherWindow : Window
         caption.Children.Add(label);
         caption.Children.Add(marker);
         var content = new Grid();
-        content.Children.Add(new Border
+        var previewFrame = new Border
         {
-            Margin = new Thickness(4, 4, 4, TitleHeight),
+            Margin = new Thickness(5, 5, 5, TitleHeight + 3),
             CornerRadius = new CornerRadius(8),
             Background = _overviewPreview,
             IsHitTestVisible = false,
-        });
+        };
+        content.Children.Add(previewFrame);
         var card = new Border
         {
             Width = bounds.Width,
@@ -1519,11 +1619,12 @@ internal sealed partial class AppSwitcherWindow : Window
         var image = new Image
         {
             Stretch = Stretch.Uniform,
-            Margin = new Thickness(6, 6, 6, TitleHeight + 2),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
             IsHitTestVisible = false,
         };
         content.Children.Insert(1, image);
-        var tile = new PreviewTile(index, window.Handle, card, bounds, image, captionFill, marker, label);
+        var tile = new PreviewTile(index, window.Handle, card, bounds, image, window.PreviewAspectRatio, captionFill, marker, label, grip);
         tile.ZIndex = _previewOrder.GetValueOrDefault((window.Handle, window.ProcessId));
         Canvas.SetZIndex(card, tile.ZIndex);
         _tiles.Add(tile);
@@ -1617,9 +1718,7 @@ internal sealed partial class AppSwitcherWindow : Window
                 RaisePreview(tile);
             }
             var bounds = _resizing
-                ? ConstrainResize(new Rect(_pressBounds.X, _pressBounds.Y,
-                    ClampDimension(_pressBounds.Width + dx, _width - _pressBounds.X, 110),
-                    ClampDimension(_pressBounds.Height + dy, CanvasHeight - _pressBounds.Y, 75)), _pressBounds)
+                ? ConstrainResize(tile, _pressBounds, _pressBounds.Width + dx, _pressBounds.Height + dy)
                 : ConstrainMove(new Rect(_pressBounds.X + dx, _pressBounds.Y + dy,
                     _pressBounds.Width, _pressBounds.Height), tile.Bounds);
             if (!_resizing && _dropHintBackup is not null)
@@ -1628,14 +1727,21 @@ internal sealed partial class AppSwitcherWindow : Window
             {
                 return;
             }
-            ApplyTileBounds(tile, bounds);
-            RefreshPreviewLayers();
+            if (_resizing) ApplyResize(tile, bounds);
+            else
+            {
+                ApplyTileBounds(tile, bounds);
+                RefreshPreviewLayers();
+            }
             return;
         }
 
         _pressed = null;
         if (_dragging)
         {
+            if (_resizing)
+                ApplyResize(tile, ConstrainResize(tile, _pressBounds,
+                    _pressBounds.Width + point.X - _pressPoint.X, _pressBounds.Height + point.Y - _pressPoint.Y));
             var target = _resizing || _dropHintBackup is null ? null : FindDesktopDrop(x, y);
             var armed = target is { } hit && CanCommitDesktopDrop(hit);
             ClearDropFeedback();
@@ -1702,6 +1808,27 @@ internal sealed partial class AppSwitcherWindow : Window
             var lowerReach = bars is { Count: > 1 } && _screen.Y + y >= bars[1].Y + bars[1].Height;
             if (!lowerReach || approachesStrip)
                 return new(new OverviewDesktopDrop(desktop), Soft: lowerReach);
+        }
+
+        if (OverviewDropTargeting.RaisedCardProbeY(point.Y, CardTop + _pressPoint.Y,
+            _pressPoint.Y - _pressBounds.Y) is { } probeY)
+        {
+            // The unclamped leading edge can reach the desktop strip even when
+            // the drag handle is lower down and the tile cannot cover the bar.
+            if (!_desktopDetailsVisible &&
+                FindTopBarDesktop?.Invoke(_screen.X + x, _screen.Y + probeY * _scale) is { } projected)
+                return new(new OverviewDesktopDrop(projected), Soft: true);
+
+            if (_desktopDetailsVisible)
+            {
+                foreach (var (id, (card, _)) in _desktopDropTargets)
+                {
+                    var bounds = DesktopDropBounds(card);
+                    if (bounds.Contains(new Point(point.X, probeY)) ||
+                        OverviewDropTargeting.IsBelowCard(point.X, probeY, bounds.Left, bounds.Right, bounds.Bottom))
+                        return new(new OverviewDesktopDrop(id), Soft: true);
+                }
+            }
         }
 
         var direction = OverviewDropTargeting.SideDirection(point.X, _width, deltaX, deltaY);
@@ -1810,11 +1937,8 @@ internal sealed partial class AppSwitcherWindow : Window
 
         var previous = tile.Bounds;
         var scale = direction > 0 ? 1.1 : 1 / 1.1;
-        var bounds = ConstrainResize(new Rect(previous.X, previous.Y,
-            ClampDimension(previous.Width * scale, _width - previous.X, 110),
-            ClampDimension(previous.Height * scale, CanvasHeight - previous.Y, 75)), previous);
-        ApplyTileBounds(tile, bounds);
-        RefreshPreviewLayers();
+        var bounds = ConstrainResize(tile, previous, previous.Width * scale, previous.Height * scale);
+        if (!ApplyResize(tile, bounds)) return;
         var placementKey = (_monitorId, tile.Handle, _windows[index].ProcessId);
         _customBounds[placementKey] = bounds;
         _placementsDirty = true;
@@ -1871,10 +1995,16 @@ internal sealed partial class AppSwitcherWindow : Window
 
     internal void UpdateDesktopPanelLayout()
     {
-        if (_presenting && _pressed is null && !Nullable.Equals(ReadDesktopPanelFootprint(), _desktopPanelFootprint))
+        if (!_presenting || _pressed is not null) return;
+        if (GetAttachedBarPalette?.Invoke(_monitorId) is { } current && current != _attachedPanelPalette)
         {
-            Refresh(_windows, _selectedIndex);
+            _attachedPanelPalette = current;
+            ApplyOverviewPalette(current);
+            UpdateSelection(snap: true);
+            RefreshPreviewLayers();
         }
+        if (!Nullable.Equals(ReadDesktopPanelFootprint(), _desktopPanelFootprint))
+            Refresh(_windows, _selectedIndex);
     }
 
     private Rect? ReadDesktopPanelFootprint()
@@ -1984,40 +2114,36 @@ internal sealed partial class AppSwitcherWindow : Window
         return best;
     }
 
-    private Rect ConstrainResize(Rect candidate, Rect fallback)
+    private Rect ConstrainResize(PreviewTile tile, Rect start, double desiredWidth, double desiredHeight)
     {
-        if (TopBarObstacles().Any(bar => Overlaps(candidate, bar)))
-        {
-            return fallback;
-        }
+        var obstacles = TopBarObstacles().Concat(_tiles.Where(other => other != tile).Select(other => other.Bounds));
+        if (DockObstacle() is { } dock) obstacles = obstacles.Append(dock);
+        var limited = OverviewCardLayout.LimitResize(ToOverviewRect(start), desiredWidth, desiredHeight,
+            new OverviewCardRect(0, 0, _width, CanvasHeight), obstacles.Select(ToOverviewRect));
+        return new Rect(limited.X, limited.Y, limited.Width, limited.Height);
+    }
 
-        if (DockObstacle() is not { } dock || !Overlaps(candidate, dock))
-        {
-            return candidate;
-        }
+    private static OverviewCardRect ToOverviewRect(Rect rect) => new(rect.X, rect.Y, rect.Width, rect.Height);
 
-        var widthAtDock = dock.Left - candidate.X;
-        var heightAtDock = dock.Top - candidate.Y;
-        if (widthAtDock >= 32 && (heightAtDock < TitleHeight + 16 ||
-            widthAtDock * candidate.Height >= heightAtDock * candidate.Width))
-        {
-            return new Rect(candidate.X, candidate.Y, widthAtDock, candidate.Height);
-        }
+    private bool ApplyResize(PreviewTile tile, Rect bounds)
+    {
+        var old = tile.Bounds;
+        if (Pixels(old.Width) == Pixels(bounds.Width) && Pixels(old.Height) == Pixels(bounds.Height))
+            return false;
 
-        return heightAtDock >= TitleHeight + 16
-            ? new Rect(candidate.X, candidate.Y, candidate.Width, heightAtDock)
-            : fallback;
+        ApplyTileBounds(tile, bounds);
+        // Keep lower thumbnails in sync only while unwinding a pre-existing
+        // overlap. Normally no other thumbnail destination changes at all.
+        if (_tiles.Any(other => other != tile && (Overlaps(old, other.Bounds) || Overlaps(bounds, other.Bounds))))
+            RefreshPreviewLayers();
+        else
+            UpdateThumbnail(tile);
+        return true;
     }
 
     private static bool Overlaps(Rect first, Rect second) =>
         first.Left < second.Right && first.Right > second.Left &&
         first.Top < second.Bottom && first.Bottom > second.Top;
-
-    private static double ClampDimension(double value, double available, double minimum)
-    {
-        available = Math.Max(1, available);
-        return Math.Clamp(value, Math.Min(minimum, available), available);
-    }
 
     private static void ApplyTileBounds(PreviewTile tile, Rect bounds)
     {
@@ -2167,6 +2293,8 @@ internal sealed partial class AppSwitcherWindow : Window
         var full = thumbnail.GetFittedBounds(new PixelRect(Pixels(bounds.X + 6),
             Pixels(CardTop + bounds.Y + 6), Pixels(bounds.Width - 12), Pixels(bounds.Height - TitleHeight - 8)));
         tile.FullThumbnailBounds = full;
+        SetPreviewFrame(tile, new OverviewCardRect(full.X / _scale - bounds.X,
+            full.Y / _scale - CardTop - bounds.Y, full.Width / _scale, full.Height / _scale));
         var fragments = tile.VisibleFragments;
         fragments.Clear();
         fragments.Add(full);
@@ -2212,22 +2340,63 @@ internal sealed partial class AppSwitcherWindow : Window
                 var extra = CreateThumbnail(tile);
                 if (extra is null)
                 {
-                    break;
+                    ShowThumbnailFallback(tile);
+                    return;
                 }
                 tile.ExtraThumbnails.Add(extra);
             }
 
             if (!tile.ExtraThumbnails[i - 1].UpdateClippedBounds(full, fragments[i], opacity))
             {
-                tile.ExtraThumbnails[i - 1].Dispose();
-                tile.ExtraThumbnails.RemoveAt(i - 1);
-                break;
+                ShowThumbnailFallback(tile);
+                return;
             }
         }
 
         for (var i = Math.Max(0, fragments.Count - 1); i < tile.ExtraThumbnails.Count; i++)
         {
             _ = tile.ExtraThumbnails[i].UpdateClippedBounds(full, full, 0);
+        }
+        ApplyPreviewCorners(tile, opacity);
+    }
+
+    private void ApplyPreviewCorners(PreviewTile tile, byte opacity)
+    {
+        var full = tile.FullThumbnailBounds;
+        var fragments = tile.VisibleFragments;
+        if (opacity == 0 || fragments.Count == 0 || full.Width < 2 || full.Height < 2)
+        {
+            tile.CornerSurface?.Hide();
+            tile.CornerOpacity = 0;
+            return;
+        }
+
+        var color = ToCueColor(_overviewPreview.Color);
+        var repaint = tile.CornerBounds != full || tile.CornerColor != color ||
+            !tile.CornerFragments.SequenceEqual(fragments);
+        if (!repaint && tile.CornerOpacity == opacity) return;
+
+        if (repaint)
+        {
+            var length = checked(full.Width * full.Height * 4);
+            if (tile.CornerPixels.Length < length) tile.CornerPixels = new byte[length];
+            RoundedThumbnailMask.Paint(full, fragments, Pixels(PreviewCornerRadius), color, tile.CornerPixels);
+            tile.CornerBounds = full;
+            tile.CornerColor = color;
+            tile.CornerFragments.Clear();
+            tile.CornerFragments.AddRange(fragments);
+        }
+
+        tile.CornerSurface ??= new LayeredDockArtwork(_hwnd, clickThrough: true);
+        var bounds = full with { X = full.X + _screen.X, Y = full.Y + _screen.Y };
+        if (tile.CornerSurface.Present(bounds, tile.CornerPixels, opacity, refreshPixels: repaint))
+            tile.CornerOpacity = opacity;
+        else
+        {
+            tile.CornerSurface.Hide();
+            tile.CornerOpacity = 0;
+            // Do not suppress the next paint if the native surface failed.
+            tile.CornerBounds = default;
         }
     }
 
@@ -2270,13 +2439,38 @@ internal sealed partial class AppSwitcherWindow : Window
     {
         tile.Thumbnail?.Dispose();
         tile.Thumbnail = null;
+        tile.CornerSurface?.Dispose();
+        tile.CornerSurface = null;
+        tile.CornerBounds = default;
+        tile.CornerOpacity = 0;
         foreach (var extra in tile.ExtraThumbnails) extra.Dispose();
         tile.ExtraThumbnails.Clear();
+    }
+
+    private static void SetPreviewFrame(PreviewTile tile, OverviewCardRect preview)
+    {
+        if (tile.AppliedPreviewFrame == preview) return;
+        var radius = Math.Min(PreviewCornerRadius, Math.Min(preview.Width, preview.Height) / 2);
+        tile.Snapshot.Width = preview.Width;
+        tile.Snapshot.Height = preview.Height;
+        tile.Snapshot.Margin = new Thickness(preview.X, preview.Y, 0, 0);
+        if (tile.SnapshotClip is null)
+        {
+            var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(tile.Snapshot);
+            tile.SnapshotClip = visual.Compositor.CreateRoundedRectangleGeometry();
+            visual.Clip = visual.Compositor.CreateGeometricClip(tile.SnapshotClip);
+        }
+        tile.SnapshotClip.Size = new System.Numerics.Vector2((float)preview.Width, (float)preview.Height);
+        tile.SnapshotClip.CornerRadius = new System.Numerics.Vector2((float)radius);
+        tile.AppliedPreviewFrame = preview;
     }
 
     private void ShowThumbnailFallback(PreviewTile tile)
     {
         ClearTileThumbnails(tile);
+        var aspect = tile.Frame is { Height: > 0 } frame ? frame.Width / (double)frame.Height : tile.PreviewAspect;
+        SetPreviewFrame(tile, OverviewCardLayout.FitPreview(new OverviewCardRect(6, 6,
+            Math.Max(1, tile.Bounds.Width - 12), Math.Max(1, tile.Bounds.Height - TitleHeight - 8)), aspect));
         if (tile.Frame is not null)
         {
             if (tile.Fallback is not null) tile.Fallback.Visibility = Visibility.Collapsed;
@@ -2313,20 +2507,23 @@ internal sealed partial class AppSwitcherWindow : Window
     }
 
     private sealed class PreviewTile(int index, long handle, Border border, Rect bounds, Image snapshot,
-        SolidColorBrush captionFill, Border marker, TextBlock label)
+        double previewAspect, SolidColorBrush captionFill, FontIcon marker, TextBlock label, TextBlock grip)
     {
         public int Index { get; } = index;
         public SolidColorBrush CaptionFill { get; } = captionFill;
-        public Border Marker { get; } = marker;
+        public FontIcon Marker { get; } = marker;
         public TextBlock Label { get; } = label;
-        public double Selection { get; set; }
-        public double SelectionFrom { get; set; }
+        public TextBlock Grip { get; } = grip;
+        public bool IsSelected { get; set; }
         public long Handle { get; } = handle;
         public Border Border { get; } = border;
         public Rect Bounds { get; set; } = bounds;
         public DesktopThumbnail? Thumbnail { get; set; }
         public PreviewWindowIdentity Source { get; } = PreviewWindowIdentity.Read((nint)handle);
         public Image Snapshot { get; } = snapshot;
+        public double PreviewAspect { get; } = previewAspect;
+        public OverviewCardRect? AppliedPreviewFrame { get; set; }
+        public Microsoft.UI.Composition.CompositionRoundedRectangleGeometry? SnapshotClip { get; set; }
         public WindowPreviewFrame? Frame { get; set; }
         public bool UseSystemThumbnail { get; set; }
         public long RetryAfter { get; set; }
@@ -2334,6 +2531,12 @@ internal sealed partial class AppSwitcherWindow : Window
         public UIElement? Fallback { get; set; }
         public PixelRect FullThumbnailBounds { get; set; }
         public List<PixelRect> VisibleFragments { get; } = new(8);
+        public LayeredDockArtwork? CornerSurface { get; set; }
+        public List<PixelRect> CornerFragments { get; } = new(8);
+        public byte[] CornerPixels { get; set; } = [];
+        public PixelRect CornerBounds { get; set; }
+        public uint CornerColor { get; set; }
+        public byte CornerOpacity { get; set; }
         public List<DesktopThumbnail> ExtraThumbnails { get; } = [];
         public int ZIndex { get; set; }
     }

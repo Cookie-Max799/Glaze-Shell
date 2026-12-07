@@ -9,28 +9,53 @@ public sealed class TaskViewKeyRoutingTests
     public void PlainWinTabTriggersOnceAndOwnsTabReleaseAfterWindowsKey()
     {
         var route = new TaskViewKeyRouting();
-        Assert.AreEqual(TaskViewKeyAction.Trigger, route.OnTab(true, true, true, false));
-        Assert.AreEqual(TaskViewKeyAction.Consume, route.OnTab(true, true, true, false));
-        Assert.AreEqual(TaskViewKeyAction.Consume, route.OnTab(false, false, false, false));
-        Assert.AreEqual(TaskViewKeyAction.Pass, route.OnTab(true, true, false, false));
+        Assert.AreEqual(TaskViewKeyAction.Toggle, Press(route, win: true));
+        Assert.AreEqual(TaskViewKeyAction.Consume, Press(route, win: true, usedWin: true));
+        Assert.AreEqual(TaskViewKeyAction.Consume, Release(route));
+        Assert.AreEqual(TaskViewKeyAction.Pass, Press(route));
     }
 
     [TestMethod]
     public void ExtraModifierPreservesEntireTabPressEvenIfModifierIsReleasedFirst()
     {
         var route = new TaskViewKeyRouting();
-        Assert.AreEqual(TaskViewKeyAction.Pass, route.OnTab(true, true, true, true));
-        Assert.AreEqual(TaskViewKeyAction.Pass, route.OnTab(true, true, true, false));
-        Assert.AreEqual(TaskViewKeyAction.Pass, route.OnTab(false, true, true, false));
-        Assert.AreEqual(TaskViewKeyAction.Trigger, route.OnTab(true, true, true, false));
+        Assert.AreEqual(TaskViewKeyAction.Pass, Press(route, win: true, shift: true));
+        Assert.AreEqual(TaskViewKeyAction.Pass, Press(route, win: true));
+        Assert.AreEqual(TaskViewKeyAction.Pass, Release(route));
+        Assert.AreEqual(TaskViewKeyAction.Toggle, Press(route, win: true));
     }
 
     [TestMethod]
-    public void DisabledModeAndUnpairedReleaseArePassedThrough()
+    public void HoldingWindowsAndPressingTabAgainNavigatesTheOpenOverview()
     {
         var route = new TaskViewKeyRouting();
-        Assert.AreEqual(TaskViewKeyAction.Pass, route.OnTab(false, true, true, false));
-        Assert.AreEqual(TaskViewKeyAction.Pass, route.OnTab(true, false, true, false));
-        Assert.AreEqual(TaskViewKeyAction.Pass, route.OnTab(false, false, true, false));
+        Assert.AreEqual(TaskViewKeyAction.Toggle, Press(route, win: true));
+        Assert.AreEqual(TaskViewKeyAction.Consume, Release(route));
+        Assert.AreEqual(TaskViewKeyAction.SelectNext, Press(route, win: true, usedWin: true));
+        Assert.AreEqual(TaskViewKeyAction.Consume, Release(route));
+        Assert.AreEqual(TaskViewKeyAction.SelectPrevious, Press(route, win: true, usedWin: true, shift: true));
+        Assert.AreEqual(TaskViewKeyAction.Consume, Release(route));
+        Assert.AreEqual(TaskViewKeyAction.Toggle, Press(route, win: true, focused: true));
     }
+
+    [TestMethod]
+    public void PlainTabNavigatesOnlyWhenTheOverviewOwnsTheKeyboard()
+    {
+        var route = new TaskViewKeyRouting();
+        Assert.AreEqual(TaskViewKeyAction.Pass, Release(route));
+        Assert.AreEqual(TaskViewKeyAction.Pass, Press(route));
+        Assert.AreEqual(TaskViewKeyAction.Pass, Release(route));
+        Assert.AreEqual(TaskViewKeyAction.SelectNext, Press(route, focused: true));
+        Assert.AreEqual(TaskViewKeyAction.Consume, Release(route));
+        Assert.AreEqual(TaskViewKeyAction.SelectPrevious, Press(route, focused: true, shift: true));
+        Assert.AreEqual(TaskViewKeyAction.Consume, Release(route));
+        Assert.AreEqual(TaskViewKeyAction.Pass, Press(route, focused: true, ctrlOrAlt: true));
+    }
+
+    private static TaskViewKeyAction Press(TaskViewKeyRouting route, bool win = false, bool usedWin = false,
+        bool focused = false, bool ctrlOrAlt = false, bool shift = false) =>
+        route.OnTab(true, win, usedWin, focused, ctrlOrAlt, shift);
+
+    private static TaskViewKeyAction Release(TaskViewKeyRouting route) =>
+        route.OnTab(false, false, false, false, false, false);
 }

@@ -9,6 +9,11 @@ public static class OverviewDropTargeting
     public static bool IsBelowCard(double x, double y, double left, double right, double bottom) =>
         x >= left && x < right && y >= bottom && y - bottom <= ReachBelowCard;
 
+    // When the user grabs a tall preview near its bottom, its leading edge can
+    // reach the strip well before the cursor. Only probe on a deliberate upward drag.
+    public static double? RaisedCardProbeY(double cursorY, double pressY, double gripOffset) =>
+        pressY - cursorY >= 24 && gripOffset >= 12 ? Math.Max(0, cursorY - gripOffset) : null;
+
     public static int SideDirection(double x, double screenWidth, double deltaX, double deltaY)
     {
         if (x < 0 || x >= screenWidth) return 0;

@@ -161,7 +161,6 @@ internal sealed class LanguageToastWindow : Window
         _root.BorderBrush = (Brush)Application.Current.Resources["GlazeBorderBrush"];
         _code.Foreground = (Brush)Application.Current.Resources["GlazeGlassTextPrimaryBrush"];
         _name.Foreground = (Brush)Application.Current.Resources["GlazeGlassTextSecondaryBrush"];
-        _themes.ApplyFromSettings(_root, _root, PanelSurface.Popup);
         _code.Text = code;
         _name.Text = name;
         _code.Visibility = centered ? Visibility.Collapsed : Visibility.Visible;
@@ -170,7 +169,6 @@ internal sealed class LanguageToastWindow : Window
         _name.TextAlignment = centered ? TextAlignment.Center : TextAlignment.Right;
         _name.FontSize = centered ? 15 : 11.5;
         _name.FontWeight = centered ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
-        if (centered) _name.Foreground = _code.Foreground;
 
         var scale = monitor.ScaleFactor;
         var area = monitor.Bounds;
@@ -179,6 +177,8 @@ internal sealed class LanguageToastWindow : Window
         var width = (int)Math.Round(WidthDips * scale);
         var height = (int)Math.Round(HeightDips * scale);
         _target = new RectInt32(centered ? area.X + (area.Width - width) / 2 : right - width, top, width, height);
+        _themes.ApplyToast(this, _root, _target, _visible);
+        if (centered) _name.Foreground = _code.Foreground;
         AppWindow.MoveAndResize(_target);
 
         if (centered || !_visible || _dismissing)

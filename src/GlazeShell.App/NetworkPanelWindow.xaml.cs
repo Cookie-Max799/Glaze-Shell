@@ -39,13 +39,14 @@ public sealed partial class NetworkPanelWindow : Window
     private readonly ThemeApplicator _themes;
     private bool _closed;
     private bool _presented;
-    private double? _behindLuminance;
+    private GlazeShell.Core.Theming.GlassBackdrop? _backdropSample;
     private int _preparedWidth = 1;
     private int _preparedHeight = 1;
     private readonly uint _ownProcessId = (uint)Environment.ProcessId;
     private long _shownAtTick;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _dismissTimer;
     private PanelBackdrop? _backdrop;
+    private (int Transparency, global::Windows.UI.Color Tint) _backdropKey;
     private readonly AnchoredPanelState _anchor = new();
     private Task? _preparation;
     private nint _returnFocus;
@@ -72,10 +73,11 @@ public sealed partial class NetworkPanelWindow : Window
 
         _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar) as PanelBackdrop;
         SystemBackdrop = _backdrop;
+        _backdropKey = _themes.GetTopBarMaterialKey();
 
         // Схема подписей читается по фону под панелью, а он известен только после показа
         // и раскладки: до этого ActualWidth ещё нулевой.
-        Root.Loaded += (_, _) => _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _behindLuminance);
+        Root.Loaded += (_, _) => _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
 
         // Панель забирает фокус при показе, поэтому любой клик вне её — по рабочему столу,
         // верхней панели или приложению — уводит фокус. Таймер замечает это и закрывает
@@ -99,12 +101,16 @@ public sealed partial class NetworkPanelWindow : Window
             return;
         }
 
+        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
+        var key = _themes.GetTopBarMaterialKey();
+        if (_backdropKey == key) return;
+        _backdropKey = key;
+
         var previous = _backdrop;
         SystemBackdrop = null;
         previous?.Dispose();
         _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar) as PanelBackdrop;
         SystemBackdrop = _backdrop;
-        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _behindLuminance);
     }
 
     /// <summary>
@@ -135,12 +141,11 @@ public sealed partial class NetworkPanelWindow : Window
     }
 
     /// <summary>Закрывает панель: окно уезжает за экран и остаётся готовым к следующему показу.</summary>
-    public void ClosePanel()
+    public void ClosePanel(bool immediate = false)
     {
-        if (_closed || _anchor.BeginClose() is not { } version)
-        {
-            return;
-        }
+        if (_closed) return;
+        var version = _anchor.BeginClose();
+        if (version is null && (!immediate || !_presented)) return;
 
         _dismissTimer?.Stop();
         if (!_presented)
@@ -149,13 +154,14 @@ public sealed partial class NetworkPanelWindow : Window
         }
 
         Root.IsHitTestVisible = false;
-        TopBarPopupMotion.Hide(Root, _themes.ReduceMotion, () =>
+        TopBarPopupMotion.Hide(Root, immediate || _themes.ReduceMotion, () =>
         {
-            if (_closed || !_anchor.IsCurrent(version)) return;
+            if (_closed || _anchor.WantsOpen ||
+                (version is { } stamp && !_anchor.IsCurrent(stamp))) return;
 
             _presented = false;
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            var restoreFocus = OverlayWindow.IsActiveWindow(hwnd) ? _returnFocus : 0;
+            var restoreFocus = !immediate && OverlayWindow.IsActiveWindow(hwnd) ? _returnFocus : 0;
             _returnFocus = 0;
             AppWindow.MoveAndResize(new RectInt32(OffscreenX, OffscreenY, _preparedWidth, _preparedHeight));
             if (restoreFocus != 0) OverlayWindow.RestoreForegroundWindow(restoreFocus);
@@ -227,7 +233,7 @@ public sealed partial class NetworkPanelWindow : Window
         var margin = (int)Math.Round(8 * scale);
         var x = Math.Clamp(iconX - (width / 2), screenLeft + margin, screenLeft + screenWidth - width - margin);
         if (!_presented && _themes.TransparencyEnabled && !_themes.HighContrast)
-            _behindLuminance = GlazeShell.Windows.SystemStatus.ScreenLuminance.Read(x, popupTop, width, height);
+            _backdropSample = GlazeShell.Windows.SystemStatus.ScreenLuminance.Sample(x, popupTop, width, height);
         AppWindow.MoveAndResize(new RectInt32(x, popupTop, width, height));
         _preparedWidth = Math.Max(1, width);
         _preparedHeight = Math.Max(1, height);
@@ -238,12 +244,12 @@ public sealed partial class NetworkPanelWindow : Window
         Activate();
         OverlayWindow.ActivateForInput(hwnd);
         _dismissTimer?.Start();
-        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _behindLuminance);
+        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
 
         await RefreshAsync(version);
         if (!_closed && _anchor.IsCurrent(version))
         {
-            _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _behindLuminance);
+            _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
         }
     }
 

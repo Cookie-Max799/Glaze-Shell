@@ -30,6 +30,18 @@ internal static class Dwmapi
     [DllImport("dwmapi.dll", ExactSpelling = true)]
     internal static extern int DwmExtendFrameIntoClientArea(nint hwnd, ref Margins margins);
 
+    [DllImport("dwmapi.dll", ExactSpelling = true)]
+    internal static extern int DwmEnableBlurBehindWindow(nint hwnd, ref BlurBehind options);
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct BlurBehind
+    {
+        internal uint Flags;
+        internal int Enabled;
+        internal nint Region;
+        internal int Transition;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     internal struct Margins
     {

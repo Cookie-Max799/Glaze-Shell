@@ -6,6 +6,7 @@ namespace GlazeShell.Windows.WindowManagement;
 public sealed class LayeredDockArtwork : IDisposable
 {
     private readonly nint _owner;
+    private readonly bool _clickThrough;
     private readonly SubclassProcedure _procedure;
     private nint _window;
     private nint _dc;
@@ -17,16 +18,17 @@ public sealed class LayeredDockArtwork : IDisposable
     private bool _visible;
     private PixelRect _bounds;
 
-    public LayeredDockArtwork(nint owner)
+    public LayeredDockArtwork(nint owner, bool clickThrough = false)
     {
         _owner = owner;
+        _clickThrough = clickThrough;
         _procedure = OnMessage;
     }
 
     internal nint Handle => _window;
     public event Action<int, int, uint, int>? PointerMessage;
 
-    public bool Present(PixelRect bounds, byte[] premultipliedBgra)
+    public bool Present(PixelRect bounds, byte[] premultipliedBgra, byte opacity = 255, bool refreshPixels = true)
     {
         if (bounds.Width <= 0 || bounds.Height <= 0) return false;
         var pixelCount = (long)bounds.Width * bounds.Height;
@@ -34,7 +36,8 @@ public sealed class LayeredDockArtwork : IDisposable
         if (_window == 0)
         {
             _window = User32.CreateWindowExW(
-                (uint)(User32.WsExToolWindow | User32.WsExTopmost | User32.WsExNoActivate) | 0x0008_0000u,
+                (uint)(User32.WsExToolWindow | User32.WsExTopmost | User32.WsExNoActivate) | 0x0008_0000u |
+                (_clickThrough ? 0x20u : 0),
                 "STATIC", string.Empty, 0x8000_0100, bounds.X, bounds.Y,
                 bounds.Width, bounds.Height, _owner, 0, 0, 0);
             if (_window == 0) return false;
@@ -46,12 +49,13 @@ public sealed class LayeredDockArtwork : IDisposable
             }
         }
 
+        refreshPixels |= _bitmap == 0 || _width != bounds.Width || _height != bounds.Height;
         if (!EnsureBitmap(bounds.Width, bounds.Height)) return false;
-        Marshal.Copy(premultipliedBgra, 0, _pixels, (int)pixelCount * 4);
+        if (refreshPixels) Marshal.Copy(premultipliedBgra, 0, _pixels, (int)pixelCount * 4);
         var destination = new Point { X = bounds.X, Y = bounds.Y };
         var source = new Point();
         var size = new Point { X = bounds.Width, Y = bounds.Height };
-        var blend = new BlendFunction { SourceConstantAlpha = 255, AlphaFormat = 1 };
+        var blend = new BlendFunction { SourceConstantAlpha = opacity, AlphaFormat = 1 };
         if (!UpdateLayeredWindow(_window, 0, ref destination, ref size, _dc, ref source, 0, ref blend, 2))
             return false;
 
@@ -70,6 +74,7 @@ public sealed class LayeredDockArtwork : IDisposable
         const uint leftDown = 0x0201;
         const uint rightDown = 0x0204;
         if (message == 0x0021) return 3;
+        if (_clickThrough && message == 0x0084) return -1;
         if (message is leftDown or rightDown or User32.WmLButtonUp or User32.WmRButtonUp or mouseWheel)
         {
             var x = unchecked((short)((long)lParam & 0xFFFF));

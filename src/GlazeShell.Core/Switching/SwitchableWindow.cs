@@ -6,4 +6,7 @@ public sealed record SwitchableWindow(
     bool IsMinimized,
     string? ExecutablePath = null,
     double PreviewAspectRatio = 1.6,
-    int ProcessId = 0);
+    int ProcessId = 0)
+{
+    public int RecentActivationCount { get; init; }
+}

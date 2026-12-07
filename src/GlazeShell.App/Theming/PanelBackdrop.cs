@@ -7,13 +7,6 @@ using Windows.UI;
 
 namespace GlazeShell.App.Theming;
 
-/// <summary>
-/// Стеклянный фон панели на системном Acrylic с управляемым тонированием. В отличие от
-/// готового <see cref="DesktopAcrylicBackdrop"/>, контроллер позволяет привязать
-/// <see cref="DesktopAcrylicController.TintColor"/> и
-/// <see cref="DesktopAcrylicController.TintOpacity"/> к ползункам прозрачности: при 0 %
-/// панель плотная, при 90 % остаётся почти чистый blur рабочего стола.
-/// </summary>
 /// <remarks>
 /// Окно панели имеет региональную маску (<see cref="GlazeShell.Windows.WindowManagement.OverlayWindow"/>),
 /// и Acrylic рисуется только внутри неё — поэтому backdrop не закрашивает полэкрана под
@@ -21,6 +14,8 @@ namespace GlazeShell.App.Theming;
 /// </remarks>
 public sealed class PanelBackdrop : SystemBackdrop, IDisposable
 {
+    private nint _hwnd;
+    private bool _transparentClient;
     private Color _tint;
     private readonly double _tintOpacity;
     private readonly Action<SystemBackdropState>? _reportState;
@@ -39,7 +34,15 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
         _reportState = reportState;
     }
 
-    internal bool IsActive => _lastState == SystemBackdropState.Active;
+    internal bool HasGlass => _lastState == SystemBackdropState.Active || _transparentClient;
+
+    private Color FallbackTint => _transparentClient ? Microsoft.UI.Colors.Transparent : _tint;
+
+    private void SetTransparentClient(bool enabled)
+    {
+        if (enabled == _transparentClient) return;
+        _transparentClient = OverlayWindow.SetTransparentClient(_hwnd, enabled) && enabled;
+    }
 
     internal void UpdateTint(Color tint)
     {
@@ -47,7 +50,7 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
         _tint = tint;
         if (_controller is not { } controller) return;
         controller.TintColor = tint;
-        controller.FallbackColor = tint;
+        controller.FallbackColor = FallbackTint;
     }
 
     /// <summary>Поддерживает ли система Acrylic за окном.</summary>
@@ -70,6 +73,8 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
         _controller = null;
         _configuration = null;
         _lastState = null;
+        SetTransparentClient(false);
+        _hwnd = 0;
         if (controller is not null)
         {
             try
@@ -93,7 +98,10 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
             base.OnTargetConnected(connectedTarget, xamlRoot);
             var environment = xamlRoot.ContentIslandEnvironment;
             if (environment is not null)
-                OverlayWindow.EnableHostBackdrop(Microsoft.UI.Win32Interop.GetWindowFromWindowId(environment.AppWindowId));
+            {
+                _hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(environment.AppWindowId);
+                OverlayWindow.EnableHostBackdrop(_hwnd);
+            }
 
             _configuration = new SystemBackdropConfiguration
             {
@@ -105,12 +113,9 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
             {
                 Kind = DesktopAcrylicKind.Base,
                 TintColor = _tint,
-                TintOpacity = (float)_tintOpacity,
-
-                // Слой свечения чуть слабее тонирования: он даёт «матовость» стекла, но при
-                // высокой прозрачности не должен превращать панель в серую пелену.
-                LuminosityOpacity = (float)(_tintOpacity * 0.6),
-                FallbackColor = _tint
+                TintOpacity = 0,
+                LuminosityOpacity = (float)(_tintOpacity * 0.12),
+                FallbackColor = FallbackTint
             };
 
             _controller.StateChanged += OnMaterialStateChanged;
@@ -134,12 +139,28 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
             PublishState(controller);
     }
 
+    private static bool TransparencyAllowed()
+    {
+        try
+        {
+            return Microsoft.Win32.Registry.GetValue(
+                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "EnableTransparency", 1) is not 0;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     private void PublishState(DesktopAcrylicController controller)
     {
         var state = controller.State;
         if (_lastState == state) return;
         _lastState = state;
-        _reportState?.Invoke(state);
+        SetTransparentClient(state == SystemBackdropState.Fallback && TransparencyAllowed());
+        if (controller.FallbackColor != FallbackTint) controller.FallbackColor = FallbackTint;
+        if (_lastState == state) _reportState?.Invoke(state);
     }
 
     protected override void OnDefaultSystemBackdropConfigurationChanged(

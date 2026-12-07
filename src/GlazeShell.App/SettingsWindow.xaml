@@ -125,7 +125,33 @@
             </Grid>
 
             <Grid Grid.Row="2">
-                <ScrollViewer
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <Border
+                    Margin="0,0,0,10"
+                    Padding="18,14"
+                    Background="{StaticResource GlazeElevatedBrush}"
+                    CornerRadius="12"
+                    Visibility="{x:Bind ViewModel.ShowOverviewGesture, Mode=OneWay}">
+                    <StackPanel Spacing="8">
+                        <TextBlock
+                            FontSize="15"
+                            FontWeight="SemiBold"
+                            Foreground="{StaticResource GlazeTextPrimaryBrush}"
+                            Text="Обзор окон свайпом вверх" />
+                        <TextBlock
+                            FontSize="12.5"
+                            Foreground="{StaticResource GlazeTextSecondaryBrush}"
+                            Text="В дополнительных жестах Windows назначьте Ctrl+Alt+O действию «Проведите вверх» для трёх пальцев. Жест будет открывать обзор Win+Tab."
+                            TextWrapping="Wrap" />
+                        <Button Click="OnTouchpadSettingsClick" Content="Открыть настройки тачпада" />
+                    </StackPanel>
+                </Border>
+
+                <ScrollViewer Grid.Row="1"
                     HorizontalScrollBarVisibility="Disabled"
                     VerticalScrollBarVisibility="Auto">
                     <ItemsControl ItemsSource="{x:Bind ViewModel.Settings}">
@@ -226,6 +252,7 @@
                 </ScrollViewer>
 
                 <TextBlock
+                    Grid.Row="1"
                     Margin="0,40,0,0"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Top"

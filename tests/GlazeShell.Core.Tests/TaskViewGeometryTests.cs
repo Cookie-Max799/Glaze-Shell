@@ -9,10 +9,10 @@ public sealed class TaskViewGeometryTests
     [TestMethod]
     public void AttachedTrayFitsDesktopCardsAndAvailableWidth()
     {
-        Assert.AreEqual(276d, TaskViewGeometry.AttachedTrayWidth(1000, 240, 1, 18));
-        Assert.AreEqual(534d, TaskViewGeometry.AttachedTrayWidth(1000, 240, 2, 18));
-        Assert.AreEqual(264d, TaskViewGeometry.AttachedTrayWidth(300, 240, 4, 18));
-        Assert.AreEqual(0d, TaskViewGeometry.AttachedTrayWidth(300, 240, 0, 18));
+        Assert.AreEqual(260d, TaskViewGeometry.AttachedTrayWidth(1000, 240, 1, 18, 18));
+        Assert.AreEqual(518d, TaskViewGeometry.AttachedTrayWidth(1000, 240, 2, 18, 18));
+        Assert.AreEqual(264d, TaskViewGeometry.AttachedTrayWidth(300, 240, 4, 18, 18));
+        Assert.AreEqual(0d, TaskViewGeometry.AttachedTrayWidth(300, 240, 0, 18, 18));
     }
 
     [TestMethod]

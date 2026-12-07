@@ -305,8 +305,8 @@ internal sealed class DeviceToastWindow : Window
 
         if (!_visible)
         {
-            ApplyBrushes();
             _placement = ComputePlacement(widthDips, heightDips, monitor, iconCenterX, topOffsetDips);
+            ApplyBrushes();
 
             // Окно показывается уже на конечной позиции по X и чуть ниже по Y, но
             // прозрачным, а движение начинается с первого кадра таймера: так не бывает
@@ -350,7 +350,7 @@ internal sealed class DeviceToastWindow : Window
         _icon.Foreground = (Brush)Application.Current.Resources["GlazeGlassTextPrimaryBrush"];
         _name.Foreground = (Brush)Application.Current.Resources["GlazeGlassTextPrimaryBrush"];
         _battery.Foreground = (Brush)Application.Current.Resources["GlazeGlassTextPrimaryBrush"];
-        _themes.ApplyFromSettings(_root, _root, PanelSurface.Popup);
+        _themes.ApplyToast(this, _root, _placement, _visible);
     }
 
     private static RectInt32 ComputePlacement(int widthDips, int heightDips, MonitorInfo monitor, int iconCenterX, double topOffsetDips)

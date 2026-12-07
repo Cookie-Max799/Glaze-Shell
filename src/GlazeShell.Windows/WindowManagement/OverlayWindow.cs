@@ -33,6 +33,22 @@ public static class OverlayWindow
 
     public static uint DoubleClickTime => User32.GetDoubleClickTime();
 
+    public static bool SetTransparentClient(nint hwnd, bool enabled)
+    {
+        if (hwnd == 0 || !User32.IsWindow(hwnd)) return false;
+        var region = enabled ? Gdi32.CreateRectRgn(-2, -2, -1, -1) : 0;
+        if (enabled && region == 0) return false;
+        try
+        {
+            var options = new Dwmapi.BlurBehind { Flags = enabled ? 3u : 1u, Enabled = enabled ? 1 : 0, Region = region };
+            return Dwmapi.DwmEnableBlurBehindWindow(hwnd, ref options) >= 0;
+        }
+        finally
+        {
+            if (region != 0) _ = Gdi32.DeleteObject(region);
+        }
+    }
+
     public static void EnableHostBackdrop(nint hwnd)
     {
         if (hwnd == 0 || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))

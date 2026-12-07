@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using GlazeShell.Core.Switching;
 using GlazeShell.Windows.Applications;
 using GlazeShell.Windows.Win32;
@@ -48,18 +49,11 @@ public sealed class SwitchableApplicationProvider
     public IReadOnlyList<SwitchableWindow> Snapshot(RecentWindowOrder order)
     {
         var candidates = CollectWindows();
-        PruneProcessCache(candidates.Select(candidate => candidate.ProcessId).ToHashSet());
+        PruneProcessCache(candidates.Select(candidate => candidate.ApplicationProcessId).ToHashSet());
         var windows = candidates.Select(candidate =>
         {
-            var process = ResolveProcess(candidate.ProcessId);
-            var title = candidate.Title.Length == 0 ? process.Name : candidate.Title;
-            return new SwitchableWindow(
-                candidate.Handle,
-                string.IsNullOrWhiteSpace(title) ? "Окно" : title,
-                candidate.IsMinimized,
-                process.ExecutablePath,
-                GetPreviewAspectRatio(candidate.Handle),
-                candidate.ProcessId);
+            var process = ResolveProcess(candidate.ApplicationProcessId);
+            return candidate.ToWindow(process.Name, process.ExecutablePath, GetPreviewAspectRatio(candidate.Handle));
         }).ToArray();
 
         return order.Order(windows);
@@ -74,7 +68,7 @@ public sealed class SwitchableApplicationProvider
         try
         {
             var processes = CollectWindows()
-                .Select(candidate => candidate.ProcessId)
+                .Select(candidate => candidate.ApplicationProcessId)
                 .Where(processId => processId > 0)
                 .Distinct()
                 .ToArray();
@@ -127,7 +121,7 @@ public sealed class SwitchableApplicationProvider
         {
             if (string.Equals(candidate.GroupId, groupId, StringComparison.Ordinal))
             {
-                windows.Add(new SwitchableWindow(candidate.Handle, candidate.Title, candidate.IsMinimized));
+                windows.Add(candidate.ToWindow(string.Empty, executable: null, aspectRatio: 1.6));
             }
         }
 
@@ -207,6 +201,7 @@ public sealed class SwitchableApplicationProvider
 
             candidates.Add(new Candidate(
                 hwnd,
+                pid,
                 applicationProcessId,
                 title,
                 User32.IsIconic(hwnd),
@@ -220,13 +215,21 @@ public sealed class SwitchableApplicationProvider
 
     private static double GetPreviewAspectRatio(nint hwnd)
     {
-        if (User32.IsIconic(hwnd) || !User32.GetWindowRect(hwnd, out var bounds) ||
-            bounds.Right <= bounds.Left || bounds.Bottom <= bounds.Top)
+        Rect bounds;
+        if (User32.IsIconic(hwnd))
+        {
+            var placement = new WindowPlacement { Length = (uint)Marshal.SizeOf<WindowPlacement>() };
+            if (!User32.GetWindowPlacement(hwnd, ref placement)) return 1.6;
+            bounds = placement.NormalPosition;
+        }
+        else if (Dwmapi.DwmGetWindowFrame(hwnd, Dwmapi.DwmwaExtendedFrameBounds, out bounds, Marshal.SizeOf<Rect>()) < 0 &&
+                 !User32.GetWindowRect(hwnd, out bounds))
         {
             return 1.6;
         }
 
-        return Math.Clamp((bounds.Right - bounds.Left) / (double)(bounds.Bottom - bounds.Top), 0.6, 3.0);
+        return bounds.Right > bounds.Left && bounds.Bottom > bounds.Top
+            ? (bounds.Right - bounds.Left) / (double)(bounds.Bottom - bounds.Top) : 1.6;
     }
 
     private static bool IsSwitchable(nint hwnd, string title, bool includeOtherDesktops = false)
@@ -390,12 +393,23 @@ public sealed class SwitchableApplicationProvider
             : new string(buffer, 0, Math.Min(length, buffer.Length)).Trim();
     }
 
-    private readonly record struct Candidate(
+    // ApplicationFrameWindow can be owned by a different process than the app inside it.
+    // The app id is for metadata, the HWND owner's id is for input/activation identity.
+    internal readonly record struct Candidate(
         nint Handle,
-        int ProcessId,
+        int OwnerProcessId,
+        int ApplicationProcessId,
         string Title,
         bool IsMinimized,
-        string GroupId);
+        string GroupId)
+    {
+        public SwitchableWindow ToWindow(string fallbackTitle, string? executable, double aspectRatio)
+        {
+            var title = Title.Length == 0 ? fallbackTitle : Title;
+            return new SwitchableWindow(Handle, string.IsNullOrWhiteSpace(title) ? "Окно" : title,
+                IsMinimized, executable, aspectRatio, OwnerProcessId);
+        }
+    }
 
     private readonly record struct ProcessInfo(string Name, string? ExecutablePath);
 }

@@ -344,6 +344,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged, IDisposable
     }
 
     public string EmptyHint => _emptyHint;
+    public bool ShowOverviewGesture => _selectedPage?.Id == SettingsCatalog.SwitcherPageId &&
+        string.IsNullOrWhiteSpace(_searchText);
 
     public bool HasSettings => Settings.Count > 0;
 
@@ -463,6 +465,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(HasSettings));
         OnPropertyChanged(nameof(IsEmpty));
         OnPropertyChanged(nameof(EmptyHint));
+        OnPropertyChanged(nameof(ShowOverviewGesture));
     }
 
     private void OnPropertyChanged(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));

@@ -7,6 +7,22 @@ namespace GlazeShell.Core.Tests.Switching;
 public sealed class WindowSwitchSessionTests
 {
     [TestMethod]
+    public void WindowVisitsCountRealForegroundChangesNotDuplicateEventsOrRankingTouches()
+    {
+        var order = new RecentWindowOrder();
+        order.ObserveForeground(1, 10);
+        order.ObserveForeground(1, 10);
+        order.ObserveForeground(2, 20);
+        order.ObserveForeground(1, 10);
+        order.Touch(2);
+        var windows = order.Order([new(1, "First", false, ProcessId: 10), new(2, "Second", false, ProcessId: 20)]);
+        Assert.AreEqual(1, windows[0].RecentActivationCount);
+        Assert.AreEqual(2, windows[1].RecentActivationCount);
+        var reused = order.Order([new(1, "New", false, ProcessId: 99)]);
+        Assert.AreEqual(0, reused[0].RecentActivationCount);
+    }
+
+    [TestMethod]
     [DataRow(false, 2L)]
     [DataRow(true, 3L)]
     public void InitialSelectionMovesBetweenIndividualWindows(bool backwards, long expected)
@@ -19,6 +35,17 @@ public sealed class WindowSwitchSessionTests
         ];
 
         var session = new WindowSwitchSession(windows, foreground: 1, backwards);
+
+        Assert.AreEqual(expected, session.Selected?.Handle);
+    }
+
+    [TestMethod]
+    [DataRow(2L, 2L)]
+    [DataRow(0L, 1L)]
+    public void PersistentOverviewStartsWithTheForegroundOrFirstWindow(long foreground, long expected)
+    {
+        var session = new WindowSwitchSession([new(1, "Первое", false), new(2, "Второе", false)],
+            foreground, backwards: false, advanceFromForeground: false);
 
         Assert.AreEqual(expected, session.Selected?.Handle);
     }

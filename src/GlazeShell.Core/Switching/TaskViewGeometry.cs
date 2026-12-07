@@ -6,16 +6,17 @@ namespace GlazeShell.Core.Switching;
 public static class TaskViewGeometry
 {
     public const double TopBarHeight = 30;
-    public const double TrayOverlap = 3;
-    public const double PreviewGapFromBar = 6;
+    public const double TrayOverlap = 4;
+    public const double PreviewGapFromBar = 8;
+    public const double TrayPadding = 10;
     public const double TrayTop = TopBarHeight - TrayOverlap;
     public const double PreviewTop = TopBarHeight + PreviewGapFromBar;
 
-    public static double AttachedTrayWidth(double viewportWidth, double cardWidth, int count, double gap)
+    public static double AttachedTrayWidth(double viewportWidth, double cardWidth, int count, double gap, double inset)
     {
         if (count <= 0) return 0;
         var cards = count * cardWidth + (count - 1) * gap;
-        return Math.Min(Math.Max(0, viewportWidth - 2 * gap), cards + 2 * gap);
+        return Math.Min(Math.Max(0, viewportWidth - 2 * inset), cards + 2 * TrayPadding);
     }
 
     public static RectangleF Fit(Rectangle monitor, RectangleF canvas)

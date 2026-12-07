@@ -16,21 +16,10 @@ namespace GlazeShell.Windows.SystemStatus;
 /// </remarks>
 public static class ScreenLuminance
 {
-    /// <summary>
-    /// Шаг сетки отсчётов в пикселях. Панель шириной в экран читается по ~40 точкам —
-    /// этого достаточно для средней яркости и не стоит заметного времени.
-    /// </summary>
-    private const int SampleStep = 48;
+    public static double? Read(int x, int y, int width, int height) =>
+        Sample(x, y, width, height)?.Average.RelativeLuminance;
 
-    /// <summary>
-    /// Относительная яркость (0–1) прямоугольника экрана или <see langword="null"/>,
-    /// если прочитать пиксели не удалось.
-    /// </summary>
-    /// <param name="x">Левый край в физических пикселях.</param>
-    /// <param name="y">Верхний край в физических пикселях.</param>
-    /// <param name="width">Ширина в физических пикселях.</param>
-    /// <param name="height">Высота в физических пикселях.</param>
-    public static double? Read(int x, int y, int width, int height)
+    public static GlassBackdrop? Sample(int x, int y, int width, int height)
     {
         if (width <= 0 || height <= 0)
         {
@@ -44,11 +33,8 @@ public static class ScreenLuminance
 
         try
         {
-            // Размер копии ограничивается заранее: панель во всю ширину экрана при
-            // 4K укладывается в разумный буфер, а случайно огромный прямоугольник
-            // не приведёт к выделению сотен мегабайт.
-            var sampleWidth = Math.Min(width, 4096);
-            var sampleHeight = Math.Min(height, 4096);
+            var sampleWidth = Math.Clamp(width / 12, Math.Min(width, 4), 64);
+            var sampleHeight = Math.Clamp(height / 12, Math.Min(height, 4), 48);
 
             screen = Gdi32.GetDC(0);
 
@@ -68,7 +54,10 @@ public static class ScreenLuminance
             previous = Gdi32.SelectObject(memory, bitmap);
             if (previous == 0 || previous == -1) return null;
 
-            if (!Gdi32.BitBlt(memory, 0, 0, sampleWidth, sampleHeight, screen, x, y, Gdi32.SrcCopy))
+            const int halftone = 4;
+            _ = Gdi32.SetStretchBltMode(memory, halftone);
+            _ = Gdi32.SetBrushOrgEx(memory, 0, 0, 0);
+            if (!Gdi32.StretchBlt(memory, 0, 0, sampleWidth, sampleHeight, screen, x, y, width, height, Gdi32.SrcCopy))
             {
                 return null;
             }
@@ -89,12 +78,12 @@ public static class ScreenLuminance
             previous = 0;
             var pixels = new byte[sampleWidth * sampleHeight * 4];
 
-            if (Gdi32.GetDIBits(memory, bitmap, 0, (uint)sampleHeight, pixels, ref header, Gdi32.DibRgbColors) == 0)
+            if (Gdi32.GetDIBits(memory, bitmap, 0, (uint)sampleHeight, pixels, ref header, Gdi32.DibRgbColors) != sampleHeight)
             {
                 return null;
             }
 
-            return Average(pixels, sampleWidth, sampleHeight);
+            return GlassBackdrop.FromBgra(pixels);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -122,28 +111,5 @@ public static class ScreenLuminance
                 _ = Gdi32.ReleaseDC(0, screen);
             }
         }
-    }
-
-    /// <summary>
-    /// Средняя яркость по сетке отсчётов: обход каждого пикселя копии стоил бы заметного
-    /// времени на панели во всю ширину экрана, а для выбора светлых или тёмных подписей
-    /// достаточно равномерной выборки.
-    /// </summary>
-    private static double Average(byte[] pixels, int width, int height)
-    {
-        var total = 0.0;
-        var count = 0;
-
-        for (var row = 0; row < height; row += SampleStep)
-        {
-            for (var column = 0; column < width; column += SampleStep)
-            {
-                var offset = ((row * width) + column) * 4;
-                total += new GlazeColor(pixels[offset + 2], pixels[offset + 1], pixels[offset]).RelativeLuminance;
-                count++;
-            }
-        }
-
-        return count == 0 ? 0 : total / count;
     }
 }

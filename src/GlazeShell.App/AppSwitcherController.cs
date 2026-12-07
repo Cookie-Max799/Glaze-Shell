@@ -54,6 +54,7 @@ public sealed class AppSwitcherController : IDisposable
 
     public event Action<bool>? OverviewVisibilityChanged;
     internal event Action<bool>? TaskViewModeChanged;
+    internal event Action<nint>? TaskViewKeyboardWindowChanged;
     private bool _overviewChromeVisible;
     internal event Action? PanelSwitchStarted;
     internal event Action<bool>? PanelSwitchEnded;
@@ -201,7 +202,13 @@ public sealed class AppSwitcherController : IDisposable
             BeginSwitch(backwards: false, persistent: true);
     });
 
-    private void OnMoveRequested(int delta) => RunOnUi(() => MoveSelection(delta));
+    private void OnMoveRequested(int delta) => RunOnUi(() => MoveDirection(delta, vertical: false));
+
+    internal void NavigateTaskView(int direction) => RunOnUi(() =>
+    {
+        if (_persistentOverview && _panelRevealed && !_editingDesktop && _desktopSwitch is null)
+            OnTabRequested(direction);
+    });
 
     private void OnTabRequested(int direction) => RunOnUi(() =>
     {
@@ -229,8 +236,20 @@ public sealed class AppSwitcherController : IDisposable
         _window?.SetSelection(_session.SelectedIndex);
     }
 
-    private void OnMoveRowRequested(int delta) =>
-        RunOnUi(() => MoveSelection(delta * (_panelRevealed ? _window!.Columns : 1)));
+    private void OnMoveRowRequested(int delta) => RunOnUi(() => MoveDirection(delta, vertical: true));
+
+    private void MoveDirection(int delta, bool vertical)
+    {
+        if (_session is not { } session || session == _committingSession) return;
+        if (!_panelRevealed || _window is not { } window)
+        {
+            MoveSelection(delta);
+            return;
+        }
+
+        var next = window.GetDirectionalSelection(session.SelectedIndex, delta, vertical);
+        if (session.Select(next)) window.SetSelection(next);
+    }
 
     private void OnCancelRequested() => RunOnUi(() => EndSession(null, resetHook: false));
 
@@ -301,7 +320,7 @@ public sealed class AppSwitcherController : IDisposable
 
         _activationVersion++;
         _panelActivationPending = false;
-        _session = new WindowSwitchSession(windows, (long)foreground, backwards);
+        _session = new WindowSwitchSession(windows, (long)foreground, backwards, advanceFromForeground: !persistent);
         PanelSwitchStarted?.Invoke();
 
         _hidden.Clear();
@@ -355,7 +374,11 @@ public sealed class AppSwitcherController : IDisposable
             {
                 SetOverviewChromeVisible(true);
                 if (_persistentOverview)
-                    KeepPanelsAbove?.Invoke(WinRT.Interop.WindowNative.GetWindowHandle(_window!));
+                {
+                    var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window!);
+                    TaskViewKeyboardWindowChanged?.Invoke(hwnd);
+                    KeepPanelsAbove?.Invoke(hwnd);
+                }
             }
         }
         catch
@@ -600,6 +623,7 @@ public sealed class AppSwitcherController : IDisposable
         _guardTimer.Stop();
         _session = null;
         _persistentOverview = false;
+        if (wasTaskView) TaskViewKeyboardWindowChanged?.Invoke(0);
         _committingSession = null;
         _deferredKeyboardCommit = null;
         _desktopSwitch?.Cancel();
@@ -730,7 +754,7 @@ public sealed class AppSwitcherController : IDisposable
         if (changed.Window is { } window &&
             long.TryParse(window.Id, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var handle))
         {
-            RunOnUi(() => _recent.Touch(handle));
+            RunOnUi(() => _recent.ObserveForeground(handle, window.ProcessId));
         }
     }
 
@@ -768,6 +792,7 @@ public sealed class AppSwitcherController : IDisposable
     internal Func<MonitorInfo, bool>? HasCompactDesktopStrip { get; set; }
     internal Func<IReadOnlyList<PixelRect>>? GetOverviewBarBounds { get; set; }
     internal Func<string, global::Windows.UI.Color?>? GetAttachedBarFill { get; set; }
+    internal Func<string, OverviewPanelPalette?>? GetAttachedBarPalette { get; set; }
     internal Func<double, double, Guid?>? FindTopBarDesktop { get; set; }
     internal Action<Guid?>? HighlightTopBarDesktop { get; set; }
     internal Action? DesktopListChanged { get; set; }
@@ -864,9 +889,26 @@ public sealed class AppSwitcherController : IDisposable
         window.ItemActivated += OnWindowItemActivated;
         window.PersistentDismissRequested += Cancel;
         window.PersistentSelectRequested += () => Commit(restoreMinimized: true);
-        window.PersistentTabRequested = OnTabRequested;
+        window.PersistentTabRequested = NavigateTaskView;
         window.GetAttachedBarFill = GetAttachedBarFill;
-        window.PersistentMoveRequested += (delta, row) => MoveSelection(delta * (row ? window.Columns : 1));
+        window.GetAttachedBarPalette = GetAttachedBarPalette;
+        window.PersistentMoveRequested += MoveDirection;
+        window.Activated += (_, args) =>
+        {
+            if (args.WindowActivationState != Microsoft.UI.Xaml.WindowActivationState.Deactivated ||
+                !_persistentOverview || _session is not { } deactivatedSession) return;
+
+            _ = _dispatcher.TryEnqueue(() => Invoke(() =>
+            {
+                if (_session == deactivatedSession && _persistentOverview && _panelRevealed &&
+                    !_editingDesktop && _committingSession is null && _desktopSwitch is null &&
+                    OverlayWindow.TryGetForegroundWindow(out var foreground, out uint _) &&
+                    foreground != WinRT.Interop.WindowNative.GetWindowHandle(window))
+                {
+                    Cancel();
+                }
+            }));
+        };
         window.PreviewInteractionCompleted += FinishDeferredKeyboardCommit;
         window.KeepPanelsAbove = hwnd =>
         {
@@ -912,7 +954,13 @@ public sealed class AppSwitcherController : IDisposable
             _hidden.Remove(item);
             session.Select(index);
             session.RemoveSelected();
-            if (session.Items.Count == 0) EndSession(null);
+            // Alt+Tab may already be waiting for mouse-up. A successful drop
+            // must not activate (or restore) the now-selected next window.
+            if (!_persistentOverview || session.Items.Count == 0)
+            {
+                _deferredKeyboardCommit = null;
+                EndSession(null);
+            }
             else window.RefreshAfterDesktopEdit(session.Items, session.SelectedIndex);
             DesktopListChanged?.Invoke();
             return true;
@@ -937,6 +985,7 @@ public sealed class AppSwitcherController : IDisposable
         }
 
         _editingDesktop = true;
+        if (_persistentOverview) TaskViewKeyboardWindowChanged?.Invoke(0);
         _guardTimer.Stop();
         _interceptor.SetEnabled(false);
         try
@@ -965,7 +1014,10 @@ public sealed class AppSwitcherController : IDisposable
                         _session = refreshed;
                         window.RefreshAfterDesktopEdit(refreshed.Items, refreshed.SelectedIndex);
                         DesktopListChanged?.Invoke();
-                        if (!_persistentOverview) _guardTimer.Start();
+                        if (_persistentOverview)
+                            TaskViewKeyboardWindowChanged?.Invoke(WinRT.Interop.WindowNative.GetWindowHandle(window));
+                        else
+                            _guardTimer.Start();
                     }
                     catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
                     {

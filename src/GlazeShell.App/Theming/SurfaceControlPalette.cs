@@ -40,6 +40,10 @@ internal static class SurfaceControlPalette
         {
             primary = GlazePalette.EnsureContrast(primary, neutral, hover, pressed);
             muted = GlazePalette.EnsureContrast(muted, neutral, hover, pressed);
+            secondary = GlazePalette.EnsureContrast(secondary, neutral, hover, pressed);
+            accent = GlazePalette.EnsureContrast(accent, neutral, hover, pressed);
+            focus = accent;
+            border = GlazePalette.WithAlpha(primary, 0x90);
         }
 
         if (element is not Control || element is ContentDialog or MenuFlyoutPresenter or FlyoutPresenter)

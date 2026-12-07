@@ -15,6 +15,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Windows.Graphics;
 using Windows.System;
 
@@ -35,8 +36,9 @@ public sealed partial class StartMenuWindow : Window
     private const int BottomInsetDips = 136;
     private const int DragThresholdPixels = 4;
 
-    private const double SlideInMilliseconds = 200;
-    private const double SlideOutMilliseconds = 145;
+    private const double SlideInMilliseconds = 245;
+    private const double SlideOutMilliseconds = 175;
+    private const int WindowSlideDips = 24;
     private const double ResetMilliseconds = 385;
     private const int ContentRiseDips = 10;
     private const int ContentFallDips = 6;
@@ -53,6 +55,7 @@ public sealed partial class StartMenuWindow : Window
     private readonly UiFrameLoop _resetMotion;
     private readonly UiFrameLoop _dragResizeMotion;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _outsideWatch;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _materialSettle;
     private readonly Stopwatch _watch = new();
 
     private nint _hwnd;
@@ -67,11 +70,18 @@ public sealed partial class StartMenuWindow : Window
     private bool _animating;
     private bool _pointerDown;
     private double _contentOpacityFrom;
-    private double? _behindLuminance;
+    private double _offsetFrom;
+    private double _windowOffset;
+    private int _appliedOffsetPixels;
+    private double _menuScale = 1;
+    private bool _readyRegionQueued;
+    private GlazeShell.Core.Theming.GlassBackdrop? _backdropSample;
     private (bool HighContrast, bool Enabled, int Transparency, ElementTheme Theme, string? BaseColor)? _backdropKey;
     private global::Windows.UI.Color _panelTint;
     private byte _panelOpacity;
     private readonly SolidColorBrush _panelFill = new();
+    private Storyboard? _materialFade;
+    private global::Windows.UI.Color _materialTarget;
     private System.Numerics.Vector3 _translationFrom;
     private double _scaleFrom;
     private PanelBackdrop? _backdrop;
@@ -119,6 +129,7 @@ public sealed partial class StartMenuWindow : Window
         // и раскладки: до этого ActualWidth ещё нулевой.
         Panel.Background = _panelFill;
         Root.Loaded += (_, _) => RefreshAppearance();
+        Root.SizeChanged += (_, _) => QueueArrangedRegion();
 
         _settingsChanged = events.Subscribe<SettingsChanged>(_ =>
         {
@@ -135,6 +146,10 @@ public sealed partial class StartMenuWindow : Window
         _outsideWatch = DispatcherQueue.CreateTimer();
         _outsideWatch.Interval = TimeSpan.FromMilliseconds(50);
         _outsideWatch.Tick += (_, _) => CheckOutsideClick();
+        _materialSettle = DispatcherQueue.CreateTimer();
+        _materialSettle.Interval = TimeSpan.FromMilliseconds(70);
+        _materialSettle.IsRepeating = false;
+        _materialSettle.Tick += (_, _) => UpdatePanelFill();
 
         Activated += OnActivated;
         Closed += (_, _) =>
@@ -147,6 +162,8 @@ public sealed partial class StartMenuWindow : Window
             _dragResizeMotion.Stop();
             _pendingDragResize = null;
             _outsideWatch.Stop();
+            _materialSettle.Stop();
+            _materialFade?.Stop();
             _settingsChanged.Dispose();
             _backdrop?.Dispose();
             _backdrop = null;
@@ -196,7 +213,7 @@ public sealed partial class StartMenuWindow : Window
         if (_hwnd == 0)
         {
             _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            OverlayWindow.MakeTopMostToolWindow(_hwnd, useRedirectionBitmap: true);
+            OverlayWindow.MakeTopMostToolWindow(_hwnd);
         }
         var placement = _settings.GetSettings().StartMenuPosition;
         var monitor = placement is null ? null : _monitors.GetMonitors().FirstOrDefault(candidate =>
@@ -212,40 +229,43 @@ public sealed partial class StartMenuWindow : Window
             return;
         }
 
-        var scale = monitor.ScaleFactor;
         var reversing = AppWindow.IsVisible && _closing;
-        var previousBounds = _shownBounds;
-        _shownBounds = ResolveBounds(monitor, placement);
+        var bounds = ResolveBounds(monitor, placement);
+        _menuScale = monitor.ScaleFactor;
         _slidingIn = true;
         _closing = false;
         _animation.Stop();
 
-        var repositioned = !reversing || _shownBounds != previousBounds;
-        var regionApplied = TryApplyMenuRegion(_shownBounds, scale, redraw: !repositioned);
-        if (repositioned)
-        {
-            AppWindow.MoveAndResize(_shownBounds);
-        }
-        if (!regionApplied) _ = TryApplyMenuRegion(_shownBounds, scale, redraw: true);
         if (!reversing)
         {
-            _behindLuminance = GlazeShell.Windows.SystemStatus.ScreenLuminance.Read(
-                _shownBounds.X, _shownBounds.Y, _shownBounds.Width, _shownBounds.Height);
+            _shownBounds = bounds;
+            _backdropSample = GlazeShell.Windows.SystemStatus.ScreenLuminance.Sample(
+                bounds.X, bounds.Y, bounds.Width, bounds.Height);
             RefreshAppearance();
+            _windowOffset = _themes.ReduceMotion ? 0 : WindowSlideDips;
+            _appliedOffsetPixels = (int)Math.Round(_windowOffset * _menuScale);
+            var position = WithVisibilityOffset(bounds);
+            var regionApplied = TryApplyMenuRegion(bounds, _menuScale, redraw: false);
+            if (AppWindow.Position.X != position.X || AppWindow.Position.Y != position.Y ||
+                AppWindow.Size.Width != position.Width || AppWindow.Size.Height != position.Height)
+            {
+                AppWindow.MoveAndResize(position);
+            }
+            if (!regionApplied) _ = TryApplyMenuRegion(bounds, _menuScale, redraw: true);
         }
+        else
+        {
+            ApplyLiveBounds(bounds, _menuScale);
+            if (_themes.ReduceMotion) SetWindowOffset(0);
+        }
+
         _pointerDown = OverlayWindow.IsLeftButtonDown();
         _animating = true;
 
         if (!reversing)
         {
-            if (SearchBox.Text.Length == 0)
-            {
-                ApplyFilter(string.Empty);
-            }
-            else
-            {
-                SearchBox.Text = string.Empty;
-            }
+            if (SearchBox.Text.Length != 0) SearchBox.Text = string.Empty;
+            else if (AppsGrid.ItemsSource is null) ApplyFilter(string.Empty);
         }
 
         if (!reversing || _themes.ReduceMotion)
@@ -284,6 +304,7 @@ public sealed partial class StartMenuWindow : Window
 
         _watch.Restart();
         _animation.Start();
+        QueueArrangedRegion();
     }
 
     private static RectInt32 ResolveBounds(MonitorInfo monitor, StartMenuPosition? placement)
@@ -319,6 +340,7 @@ public sealed partial class StartMenuWindow : Window
         PanelContent.Opacity = 1;
         PanelContent.Translation = System.Numerics.Vector3.Zero;
         SetContentScale(1);
+        AdoptVisiblePosition();
         _resetFrom = _shownBounds;
         _resetTarget = ResolveBounds(monitor, null);
         _resetTargetScale = monitor.ScaleFactor;
@@ -360,23 +382,68 @@ public sealed partial class StartMenuWindow : Window
     private void ApplyLiveBounds(RectInt32 bounds, double scale)
     {
         var resized = bounds.Width != _shownBounds.Width || bounds.Height != _shownBounds.Height;
+        var moved = bounds.X != _shownBounds.X || bounds.Y != _shownBounds.Y;
+        var scaleChanged = _menuScale != scale;
+        _menuScale = scale;
+        _shownBounds = bounds;
         if (resized)
         {
-            var regionApplied = TryApplyMenuRegion(bounds, scale, redraw: false);
-            AppWindow.MoveAndResize(bounds);
-            if (!regionApplied) _ = TryApplyMenuRegion(bounds, scale, redraw: true);
+            var painted = ArrangedBounds(bounds);
+            _ = TryApplyMenuRegion(painted, scale, redraw: false);
+            AppWindow.MoveAndResize(WithVisibilityOffset(bounds));
+            QueueArrangedRegion();
         }
-        else
+        else if (moved)
         {
-            if (bounds.X != _shownBounds.X || bounds.Y != _shownBounds.Y)
-            {
-                AppWindow.Move(new PointInt32(bounds.X, bounds.Y));
-            }
-            _ = TryApplyMenuRegion(bounds, scale, redraw: true);
+            var position = WithVisibilityOffset(bounds);
+            AppWindow.Move(new PointInt32(position.X, position.Y));
         }
-
-        _shownBounds = bounds;
+        if (!resized && scaleChanged) QueueArrangedRegion();
     }
+
+    private RectInt32 WithVisibilityOffset(RectInt32 bounds)
+    {
+        bounds.Y += _appliedOffsetPixels;
+        return bounds;
+    }
+
+    private void SetWindowOffset(double offset)
+    {
+        _windowOffset = offset;
+        var pixels = (int)Math.Round(offset * _menuScale);
+        if (pixels == _appliedOffsetPixels) return;
+
+        _appliedOffsetPixels = pixels;
+        var position = WithVisibilityOffset(_shownBounds);
+        AppWindow.Move(new PointInt32(position.X, position.Y));
+    }
+
+    private void AdoptVisiblePosition()
+    {
+        _shownBounds = WithVisibilityOffset(_shownBounds);
+        _appliedOffsetPixels = 0;
+        _windowOffset = 0;
+    }
+
+    private RectInt32 ArrangedBounds(RectInt32 bounds)
+    {
+        var scale = Root.XamlRoot?.RasterizationScale ?? _menuScale;
+        if (Root.ActualWidth > 0) bounds.Width = Math.Min(bounds.Width, Math.Max(1, (int)Math.Round(Root.ActualWidth * scale)));
+        if (Root.ActualHeight > 0) bounds.Height = Math.Min(bounds.Height, Math.Max(1, (int)Math.Round(Root.ActualHeight * scale)));
+        return bounds;
+    }
+
+    private void QueueArrangedRegion()
+    {
+        if (_closed || _hwnd == 0 || !AppWindow.IsVisible || _readyRegionQueued) return;
+        _readyRegionQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _readyRegionQueued = false;
+            if (!_closed && AppWindow.IsVisible)
+                _ = TryApplyMenuRegion(ArrangedBounds(_shownBounds), _menuScale, redraw: false);
+        });
+    }
+
 
     private void StopResetMotion()
     {
@@ -405,6 +472,7 @@ public sealed partial class StartMenuWindow : Window
         PanelContent.Translation = System.Numerics.Vector3.Zero;
         SetContentScale(1);
         StopResetMotion();
+        AdoptVisiblePosition();
         _dragMonitors = _monitors.GetMonitors();
         _dragPointerId = args.Pointer.PointerId;
         _dragStartCursor = new PointInt32(x, y);
@@ -437,7 +505,7 @@ public sealed partial class StartMenuWindow : Window
         _dragMoved = true;
         _dragMonitor = monitor;
         var area = monitor.WorkingArea ?? monitor.Bounds;
-        var bounds = _resizeDrag ? _dragStartBounds : ResolveBounds(monitor, _settings.GetSettings().StartMenuPosition);
+        var bounds = _dragStartBounds;
         if (_resizeDrag)
         {
             var maxWidth = Math.Min(area.X + area.Width - bounds.X, (int)Math.Round(MaximumWidthDips * monitor.ScaleFactor));
@@ -597,6 +665,7 @@ public sealed partial class StartMenuWindow : Window
     private void CaptureAnimationStart()
     {
         _contentOpacityFrom = PanelContent.Opacity;
+        _offsetFrom = _windowOffset;
         _translationFrom = PanelContent.Translation;
         _scaleFrom = ContentScale.ScaleX;
     }
@@ -630,6 +699,7 @@ public sealed partial class StartMenuWindow : Window
             ? EaseOutCubic(Math.Clamp(progress / 0.82, 0, 1))
             : Math.Clamp(progress / 0.9, 0, 1);
         var targetOpacity = _slidingIn ? 1 : 0;
+        SetWindowOffset(Lerp(_offsetFrom, _slidingIn ? 0 : WindowSlideDips, motion));
         PanelContent.Opacity = Lerp(_contentOpacityFrom, targetOpacity, fade);
         var targetTranslation = new System.Numerics.Vector3(0, _slidingIn ? 0 : ContentFallDips, 0);
         PanelContent.Translation = System.Numerics.Vector3.Lerp(_translationFrom, targetTranslation, (float)motion);
@@ -709,7 +779,11 @@ public sealed partial class StartMenuWindow : Window
                 .OfType<StartMenuItemViewModel>();
         }
 
-        AppsGrid.ItemsSource = matches.ToArray();
+        var visible = matches.ToArray();
+        if (AppsGrid.ItemsSource is not StartMenuItemViewModel[] current || !visible.SequenceEqual(current))
+        {
+            AppsGrid.ItemsSource = visible;
+        }
         ResultsLabel.Text = searching ? $"Найдено: {AppsGrid.Items.Count}" : pinned ? "Из Dock" : "Все приложения";
         EmptyText.Text = _catalogFailed ? "Не удалось загрузить приложения"
             : !_catalogReady ? "Загрузка приложений…"
@@ -868,7 +942,7 @@ public sealed partial class StartMenuWindow : Window
             DefaultButton = ContentDialogButton.Close,
         };
 
-        dialog.Opened += (_, _) => ThemeApplicator.ApplyTransientTheme(Root);
+        ThemeApplicator.PrepareGlazeDialog(dialog, Root);
         _powerDialog = dialog;
         try
         {
@@ -954,13 +1028,13 @@ public sealed partial class StartMenuWindow : Window
     {
         if (_closed) return;
 
-        _themes.ApplyFromSettings(Root, Root, PanelSurface.StartMenu, _behindLuminance);
+        _themes.ApplyFromSettings(Root, Root, PanelSurface.StartMenu, _backdropSample);
         var colors = GlazePalette.Create(Root.RequestedTheme == ElementTheme.Light, _themes.BaseColorId, _themes.AccentId, 0);
         var material = ThemeApplicator.GetReadingMaterial(Root);
         _panelTint = _themes.HighContrast
-            ? ((SolidColorBrush)Application.Current.Resources["GlazeStartMenuGlassBrush"]).Color : material?.Tint ?? colors.Glass;
+            ? ((SolidColorBrush)Application.Current.Resources["GlazeStartMenuGlassBrush"]).Color : material?.Colors.Glass ?? colors.Glass;
         _panelOpacity = material?.Opacity ?? byte.MaxValue;
-        UpdateStartPalette();
+        UpdateStartPalette(material?.Colors ?? colors);
 
         var key = (_themes.HighContrast, _themes.TransparencyEnabled, _themes.StartMenuTransparency, Root.RequestedTheme, _themes.BaseColorId);
         if (_backdropKey != key)
@@ -973,6 +1047,7 @@ public sealed partial class StartMenuWindow : Window
             _backdrop = _themes.CreatePanelBackdrop(PanelSurface.StartMenu, _panelTint, OnMaterialChanged) as PanelBackdrop;
             SystemBackdrop = _backdrop;
         }
+        _backdrop?.UpdateTint(_panelTint);
         UpdatePanelFill();
     }
 
@@ -1031,10 +1106,8 @@ public sealed partial class StartMenuWindow : Window
         }
     }
 
-    private void UpdateStartPalette()
+    private void UpdateStartPalette(GlazeShell.App.Theming.GlazeTheme colors)
     {
-        var light = GlazePalette.OnAccent(_panelTint) == Microsoft.UI.Colors.Black;
-        var colors = GlazePalette.Create(light, _themes.BaseColorId, _themes.AccentId, 0);
         var shared = Application.Current.Resources;
         var contrast = _themes.HighContrast;
         var controlFill = contrast ? ((SolidColorBrush)shared["GlazePanelCardBrush"]).Color
@@ -1047,17 +1120,18 @@ public sealed partial class StartMenuWindow : Window
             : GlazePalette.EnsureContrast(colors.TextPrimary, controlFill, hover, pressed);
         var controlSecondary = contrast ? ((SolidColorBrush)shared["GlazePanelCardTextSecondaryBrush"]).Color
             : GlazePalette.EnsureContrast(colors.TextSecondary, controlFill, hover, pressed);
-        var edge = contrast ? foreground : GlazePalette.WithAlpha(controlSecondary, 0x70);
+        var edge = contrast ? foreground : GlazePalette.WithAlpha(controlInk, 0x92);
         var focus = contrast ? foreground : GlazePalette.EnsureContrast(colors.AccentForeground, controlFill, hover, pressed);
 
         StartBrush("StartInk").Color = foreground;
         StartBrush("StartSecondaryInk").Color = secondary;
         StartBrush("StartControlInk").Color = controlInk;
         StartBrush("StartControlSecondaryInk").Color = controlSecondary;
-        StartBrush("StartControlFill").Color = controlFill;
+        var alpha = (byte)(165 + 90 * _panelOpacity / 255);
+        StartBrush("StartControlFill").Color = GlazePalette.WithAlpha(controlFill, alpha);
         StartBrush("StartControlBorder").Color = edge;
         StartBrush("StartFocusInk").Color = focus;
-        StartBrush("StartControlHover").Color = hover;
+        StartBrush("StartControlHover").Color = GlazePalette.WithAlpha(hover, (byte)Math.Max((int)alpha, 218));
         StartBrush("StartControlPressed").Color = pressed;
 
         SearchBox.Foreground = StartBrush("StartControlInk");
@@ -1072,13 +1146,50 @@ public sealed partial class StartMenuWindow : Window
 
     private void OnMaterialChanged() => _ = DispatcherQueue.TryEnqueue(() =>
     {
-        if (!_closed) UpdatePanelFill();
+        if (_closed) return;
+        _materialSettle.Stop();
+        if (!_themes.ReduceMotion && IsShown) _materialSettle.Start();
+        else UpdatePanelFill();
     });
 
-    private void UpdatePanelFill() =>
-        _panelFill.Color = _backdrop?.IsActive == true
-            ? GlazePalette.WithAlpha(_panelTint, _panelOpacity)
-            : _panelTint;
+    private void UpdatePanelFill()
+    {
+        var target = _backdrop?.HasGlass == true
+            ? GlazePalette.WithAlpha(_panelTint, _panelOpacity) : _panelTint;
+        if (_materialFade is not null && _materialTarget == target && !_themes.ReduceMotion) return;
+
+        var current = _panelFill.Color;
+        _materialFade?.Stop();
+        _materialFade = null;
+        _materialTarget = target;
+        if (!IsShown || _themes.HighContrast || _themes.ReduceMotion || current == target)
+        {
+            _panelFill.Color = target;
+            return;
+        }
+
+        var fade = new Storyboard();
+        var tint = new ColorAnimation
+        {
+            From = current,
+            To = target,
+            Duration = TimeSpan.FromMilliseconds(140),
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+        };
+        Storyboard.SetTarget(tint, _panelFill);
+        Storyboard.SetTargetProperty(tint, nameof(SolidColorBrush.Color));
+        fade.Children.Add(tint);
+        _materialFade = fade;
+        fade.Completed += (_, _) =>
+        {
+            if (_materialFade != fade) return;
+            _materialFade = null;
+            _panelFill.Color = target;
+            fade.Stop();
+        };
+        fade.Begin();
+    }
+
 
     /// <summary>Пользователь выбрал приложение.</summary>
     public event EventHandler<StartMenuItemViewModel>? ItemActivated;
