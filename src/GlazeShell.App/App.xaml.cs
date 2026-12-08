@@ -513,6 +513,8 @@ public partial class App : Application
                 {
                     _dock.StartRequested -= OnDockStartRequested;
                     _dock.StartRequested += OnDockStartRequested;
+                    _dock.WindowPreviewInvoked -= OnDockWindowPreviewInvoked;
+                    _dock.WindowPreviewInvoked += OnDockWindowPreviewInvoked;
                     _dock.SetTaskViewHidden(_taskViewVisible);
                     _dock.SetOverviewVisible(_windowOverviewVisible && !_taskViewVisible);
                     _dock.BoundsChanged += () => _desktopLayer?.UpdateDockBounds(_dock?.OverviewBounds);
@@ -523,6 +525,7 @@ public partial class App : Application
                 if (_dock is not null)
                 {
                     _dock.StartRequested -= OnDockStartRequested;
+                    _dock.WindowPreviewInvoked -= OnDockWindowPreviewInvoked;
                 }
 
                 _dock?.Close();
@@ -582,6 +585,7 @@ public partial class App : Application
                 store);
 
             controller.DockBounds = () => _taskViewVisible ? null : _dock?.OverviewBounds;
+            controller.IsPointerOverDockPreview = () => _dock?.IsCursorOverWindowPreviews() == true;
             controller.KeepPanelsAbove = KeepPanelsAbove;
             controller.PlayWindowTransition = PlayWindowTransitionAsync;
             controller.HasCompactDesktopStrip = monitor => _topBar?.IsOnMonitor(monitor.Id) == true;
@@ -1531,6 +1535,8 @@ public partial class App : Application
         _topBar?.Reveal();
         _dock?.Reveal();
     }
+
+    private void OnDockWindowPreviewInvoked() => _appSwitcher?.ReleaseOverviewForPanels();
 
     private void OnDockStartRequested(object? sender, EventArgs e)
     {

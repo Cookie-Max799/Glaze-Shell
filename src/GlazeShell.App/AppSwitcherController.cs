@@ -214,6 +214,7 @@ public sealed class AppSwitcherController : IDisposable
     {
         if (_panelRevealed && _window is { } window && _session is { } session && session != _committingSession)
         {
+            if (_persistentOverview && window.NavigateDesktopTab(session.SelectedIndex, direction)) return;
             var next = window.GetTabSelection(session.SelectedIndex, direction);
             if (session.Select(next))
             {
@@ -248,7 +249,7 @@ public sealed class AppSwitcherController : IDisposable
         }
 
         var next = window.GetDirectionalSelection(session.SelectedIndex, delta, vertical);
-        if (session.Select(next)) window.SetSelection(next);
+        if (session.Select(next) || window.HasDesktopSelection) window.SetSelection(next);
     }
 
     private void OnCancelRequested() => RunOnUi(() => EndSession(null, resetHook: false));
@@ -368,7 +369,8 @@ public sealed class AppSwitcherController : IDisposable
         _panelRevealed = true;
         try
         {
-            _panelRevealed = _window!.ShowOverview(session.Items, session.SelectedIndex, monitor,
+            _window!.ShowHints = _settings.GetSettings().OverviewHints;
+            _panelRevealed = _window.ShowOverview(session.Items, session.SelectedIndex, monitor,
                 !_persistentOverview && HasCompactDesktopStrip?.Invoke(monitor) == true, persistent: _persistentOverview);
             if (_panelRevealed)
             {
@@ -793,6 +795,7 @@ public sealed class AppSwitcherController : IDisposable
     internal Func<IReadOnlyList<PixelRect>>? GetOverviewBarBounds { get; set; }
     internal Func<string, global::Windows.UI.Color?>? GetAttachedBarFill { get; set; }
     internal Func<string, OverviewPanelPalette?>? GetAttachedBarPalette { get; set; }
+    internal Func<bool>? IsPointerOverDockPreview { get; set; }
     internal Func<double, double, Guid?>? FindTopBarDesktop { get; set; }
     internal Action<Guid?>? HighlightTopBarDesktop { get; set; }
     internal Action? DesktopListChanged { get; set; }
@@ -818,7 +821,7 @@ public sealed class AppSwitcherController : IDisposable
             var switched = false;
             if (VirtualDesktopStrip.TrySwitch(id))
             {
-                for (var attempt = 0; attempt < 6; attempt++)
+                for (var attempt = 0; attempt < 24; attempt++)
                 {
                     if (VirtualDesktopStrip.Read().Any(desktop => desktop.Id == id && desktop.IsCurrent))
                     {
@@ -892,6 +895,7 @@ public sealed class AppSwitcherController : IDisposable
         window.PersistentTabRequested = NavigateTaskView;
         window.GetAttachedBarFill = GetAttachedBarFill;
         window.GetAttachedBarPalette = GetAttachedBarPalette;
+        window.IsPointerOverDockPreview = IsPointerOverDockPreview;
         window.PersistentMoveRequested += MoveDirection;
         window.Activated += (_, args) =>
         {
@@ -956,7 +960,7 @@ public sealed class AppSwitcherController : IDisposable
             session.RemoveSelected();
             // Alt+Tab may already be waiting for mouse-up. A successful drop
             // must not activate (or restore) the now-selected next window.
-            if (!_persistentOverview || session.Items.Count == 0)
+            if (!_persistentOverview)
             {
                 _deferredKeyboardCommit = null;
                 EndSession(null);

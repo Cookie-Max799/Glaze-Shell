@@ -1,0 +1,166 @@
+using GlazeShell.Windows.Shell;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics.Imaging;
+
+namespace GlazeShell.App;
+
+internal static class DesktopFileDrag
+{
+    internal static bool IsActive { get; set; }
+}
+
+public sealed partial class DesktopLayerWindow
+{
+    private bool _nativeFileDrag;
+    private SoftwareBitmap? _fileDragArtwork;
+
+    private void InitializeFileDrag()
+    {
+        Root.AllowDrop = true;
+        Root.DragStarting += OnFileDragStarting;
+        Root.AddHandler(UIElement.DragOverEvent, new DragEventHandler(OnFileDragOver), true);
+        Root.AddHandler(UIElement.DropEvent, new DragEventHandler(OnFileDrop), true);
+        Root.DragLeave += (_, _) => { if (_nativeFileDrag) DragGuide.Visibility = Visibility.Collapsed; };
+    }
+
+    private bool TryStartFileDrag(PointerPoint pointer)
+    {
+        if (_nativeFileDrag || DesktopFileDrag.IsActive || _pressedIcon?.IsDesktopFile != true)
+            return false;
+
+        _nativeFileDrag = true;
+        DesktopFileDrag.IsActive = true;
+        DragGuide.Visibility = Visibility.Collapsed;
+        _lastClickedKey = null;
+        _ = StartFileDragAsync(pointer);
+        return true;
+    }
+
+    private async Task StartFileDragAsync(PointerPoint pointer)
+    {
+        try
+        {
+            _ = await Root.StartDragAsync(pointer);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            System.Diagnostics.Trace.WriteLine($"GlazeShell.DesktopLayer: could not start a file drag. {exception}");
+        }
+        finally
+        {
+            _fileDragArtwork?.Dispose();
+            _fileDragArtwork = null;
+            _nativeFileDrag = false;
+            DesktopFileDrag.IsActive = false;
+            if (!_closed)
+            {
+                ResetGridInteraction();
+                Root.ReleasePointerCaptures();
+                PlaceAtDesktopLevel();
+            }
+        }
+    }
+
+    private async void OnFileDragStarting(UIElement sender, DragStartingEventArgs e)
+    {
+        if (!_nativeFileDrag)
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        // Drag UI must be set while the native DragStarting event is still on the
+        // stack; artwork failure must never cancel an otherwise valid file transfer.
+        SetFileDragArtwork(e);
+        var deferral = e.GetDeferral();
+        try
+        {
+            var paths = _dragSelection.Where(icon => icon.IsDesktopFile).Select(icon => icon.Id).ToArray();
+            var items = await ReadStorageItemsAsync(paths);
+            if (items.Length == 0 || _closed)
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            // Receiving apps can read/copy the files. A drop into an app must
+            // never implicitly delete them from the desktop folder.
+            e.AllowedOperations = DataPackageOperation.Copy;
+            e.Data.RequestedOperation = DataPackageOperation.Copy;
+            e.Data.SetStorageItems(items, readOnly: true);
+
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            e.Cancel = true;
+            System.Diagnostics.Trace.WriteLine($"GlazeShell.DesktopLayer: could not prepare dragged files. {exception}");
+        }
+        finally
+        {
+            deferral.Complete();
+        }
+    }
+
+    private void SetFileDragArtwork(DragStartingEventArgs e)
+    {
+        if (_dragSelection.Count(icon => icon.IsDesktopFile) == 1 &&
+            _pressedIcon?.Icon is WriteableBitmap { PixelWidth: > 0 and <= 128, PixelHeight: > 0 and <= 128 } icon &&
+            TrySetFileDragArtwork(e, () => SoftwareBitmap.CreateCopyFromBuffer(icon.PixelBuffer,
+                BitmapPixelFormat.Bgra8, icon.PixelWidth, icon.PixelHeight, BitmapAlphaMode.Premultiplied)))
+        {
+            return;
+        }
+
+        // Works with vector, unavailable and multi-file icons, and never needs to
+        // render the entire desktop Root to a bitmap.
+        _ = TrySetFileDragArtwork(e, DesktopDragArtwork.CreateFallback);
+    }
+
+    private bool TrySetFileDragArtwork(DragStartingEventArgs e, Func<SoftwareBitmap> create)
+    {
+        SoftwareBitmap? artwork = null;
+        try
+        {
+            artwork = create();
+            e.DragUI.SetContentFromSoftwareBitmap(artwork);
+            _fileDragArtwork?.Dispose();
+            _fileDragArtwork = artwork;
+            artwork = null; // Keep it alive until the drag operation completes.
+            return true;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            System.Diagnostics.Trace.WriteLine($"GlazeShell.DesktopLayer: could not set file drag artwork. {exception}");
+            return false;
+        }
+        finally
+        {
+            artwork?.Dispose();
+        }
+    }
+
+    private void OnFileDragOver(object sender, DragEventArgs e)
+    {
+        if (!_nativeFileDrag || IconsHost.ItemsPanelRoot is not DesktopTilePanel panel) return;
+        _ = UpdateGridDrag(panel, e.GetPosition(panel));
+        e.AcceptedOperation = _dropPositions is null ? DataPackageOperation.None : DataPackageOperation.Copy;
+        e.Handled = true;
+    }
+
+    private void OnFileDrop(object sender, DragEventArgs e)
+    {
+        if (!_nativeFileDrag || IconsHost.ItemsPanelRoot is not DesktopTilePanel panel || panel.Geometry is not { } geometry)
+            return;
+
+        _ = UpdateGridDrag(panel, e.GetPosition(panel));
+        if (_dropPositions is not null)
+        {
+            CommitGridPositions(geometry);
+            e.AcceptedOperation = DataPackageOperation.Copy;
+        }
+        e.Handled = true;
+    }
+}

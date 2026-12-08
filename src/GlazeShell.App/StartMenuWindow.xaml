@@ -14,7 +14,7 @@
             <SolidColorBrush x:Key="StartControlInk" Color="#F8F4FF" />
             <SolidColorBrush x:Key="StartControlSecondaryInk" Color="#C6C0EC" />
             <SolidColorBrush x:Key="StartControlFill" Color="#221C48" />
-            <SolidColorBrush x:Key="StartControlBorder" Color="#66B4A4FF" />
+            <SolidColorBrush x:Key="StartControlBorder" Color="Transparent" />
             <SolidColorBrush x:Key="StartFocusInk" Color="#C9BEFF" />
             <SolidColorBrush x:Key="StartControlHover" Color="#322851" />
             <SolidColorBrush x:Key="StartControlPressed" Color="#44376B" />
@@ -83,11 +83,8 @@
             Background="{StaticResource GlazeStartMenuGlassBrush}"
             BorderBrush="{StaticResource StartControlBorder}"
             BorderThickness="1"
-            CornerRadius="8">
-            <Grid x:Name="PanelContent" Padding="16,16,16,14" RenderTransformOrigin="0.5,1">
-                <Grid.RenderTransform>
-                    <ScaleTransform x:Name="ContentScale" />
-                </Grid.RenderTransform>
+            CornerRadius="16">
+            <Grid Padding="16,16,16,14">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
@@ -191,52 +188,55 @@
                 <Grid Grid.Row="3">
                     <GridView
                             x:Name="AppsGrid"
-                            Padding="0,0,4,8"
-                            ScrollViewer.VerticalScrollBarVisibility="Auto"
+                            Padding="0"
+                            ScrollViewer.VerticalScrollBarVisibility="Hidden"
+                            SizeChanged="OnAppsGridSizeChanged"
                             SelectionMode="None"
                             IsItemClickEnabled="True"
                             ItemClick="OnAppItemClick"
                             RightTapped="OnAppItemRightTapped">
                             <GridView.ItemsPanel>
                                 <ItemsPanelTemplate>
-                                    <ItemsWrapGrid Orientation="Horizontal" />
+                                    <ItemsWrapGrid Orientation="Horizontal" ItemHeight="90" Loaded="OnAppsPanelLoaded" />
                                 </ItemsPanelTemplate>
                             </GridView.ItemsPanel>
+                            <GridView.ItemContainerStyle>
+                                <Style TargetType="GridViewItem">
+                                    <Setter Property="Margin" Value="0" />
+                                    <Setter Property="Padding" Value="0" />
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                                </Style>
+                            </GridView.ItemContainerStyle>
                             <GridView.ItemTemplate>
                                 <DataTemplate>
-                                    <StackPanel
-                                        Width="85"
+                                    <Grid
                                         AutomationProperties.Name="{Binding Name}"
                                         ToolTipService.ToolTip="{Binding Name}"
-                                        Padding="6,8,6,8"
-                                        Spacing="8">
-                                        <Border
-                                            Width="46"
-                                            Height="46"
-                                            CornerRadius="14"
-                                            Background="{StaticResource StartControlFill}"
-                                            BorderBrush="{StaticResource StartControlBorder}"
-                                            BorderThickness="1">
-                                            <Grid>
-                                                <FontIcon FontSize="19" Glyph="&#xE71D;"
-                                                    Foreground="{StaticResource StartControlSecondaryInk}"
-                                                    Visibility="{Binding PlaceholderVisibility}" />
-                                                <Image
-                                                    Width="32"
-                                                    Height="32"
-                                                    Source="{Binding Icon}"
-                                                    Stretch="Uniform" />
-                                            </Grid>
-                                        </Border>
-                                        <TextBlock
+                                        Padding="4,10,4,6"
+                                        RowSpacing="6">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="36" />
+                                            <RowDefinition Height="*" />
+                                        </Grid.RowDefinitions>
+                                        <FontIcon FontSize="22" Glyph="&#xE71D;"
+                                            Foreground="{StaticResource StartSecondaryInk}"
+                                            Visibility="{Binding PlaceholderVisibility}" />
+                                        <Image
+                                            Width="32"
+                                            Height="32"
+                                            Source="{Binding Icon}"
+                                            Stretch="Uniform" />
+                                        <TextBlock Grid.Row="1"
                                             FontSize="11"
                                             Foreground="{StaticResource StartInk}"
+                                            LineHeight="15"
                                             MaxLines="2"
                                             Text="{Binding Name}"
                                             TextAlignment="Center"
-                                            TextWrapping="WrapWholeWords"
+                                            TextWrapping="Wrap"
                                             TextTrimming="CharacterEllipsis" />
-                                    </StackPanel>
+                                    </Grid>
                                 </DataTemplate>
                             </GridView.ItemTemplate>
                         </GridView>
@@ -327,12 +327,12 @@
                 </Border>
             </Grid>
         </Border>
-        <Border x:Name="ResizeGrip" Width="22" Height="22"
+        <Border x:Name="ResizeGrip" Width="22" Height="22" Opacity="0.55"
             HorizontalAlignment="Right" VerticalAlignment="Bottom"
             Background="Transparent" ToolTipService.ToolTip="Потяните угол, чтобы изменить ширину или высоту"
             PointerPressed="OnDragPressed" PointerMoved="OnDragMoved" PointerReleased="OnDragReleased"
             PointerCanceled="OnDragCaptureLost" PointerCaptureLost="OnDragCaptureLost">
-            <TextBlock Text="◢" FontSize="11" Margin="0,0,4,2" IsHitTestVisible="False"
+            <TextBlock Text="◢" FontSize="9" Margin="0,0,5,4" IsHitTestVisible="False"
                 HorizontalAlignment="Right" VerticalAlignment="Bottom"
                 Foreground="{StaticResource StartSecondaryInk}" />
         </Border>

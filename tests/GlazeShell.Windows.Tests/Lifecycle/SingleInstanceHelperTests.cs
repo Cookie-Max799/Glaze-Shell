@@ -1,6 +1,7 @@
 using System.Globalization;
 using GlazeShell.Windows.Lifecycle;
 using GlazeShell.Windows.Tests.WindowManagement;
+using GlazeShell.Windows.Win32;
 
 namespace GlazeShell.Windows.Tests.Lifecycle;
 
@@ -91,9 +92,21 @@ public sealed class SingleInstanceHelperTests
     }
 
     [TestMethod]
-    public void ActivateExistingInstanceDoesNotThrowWhenOwnWindowExists()
+    public void ActivateExistingInstanceRestoresMinimizedWindowWithoutTray()
     {
         using var window = new Win32TestWindow("GlazeShell single instance activation");
-        SingleInstanceHelper.ActivateExistingInstance();
+        SingleInstanceHelper.MarkMainWindow(window.Handle);
+        try
+        {
+            Assert.IsTrue(User32.ShowWindowAsync(window.Handle, User32.SwMinimize));
+            Assert.IsTrue(SpinWait.SpinUntil(() => User32.IsIconic(window.Handle), TimeSpan.FromSeconds(2)));
+            SingleInstanceHelper.ActivateExistingInstance();
+            Assert.IsTrue(SpinWait.SpinUntil(() =>
+                !User32.IsIconic(window.Handle) && User32.IsWindowVisible(window.Handle), TimeSpan.FromSeconds(2)));
+        }
+        finally
+        {
+            SingleInstanceHelper.UnmarkMainWindow(window.Handle);
+        }
     }
 }

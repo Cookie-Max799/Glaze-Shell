@@ -475,6 +475,14 @@ public sealed partial class DesktopLayerWindow : Window
         }
 
         IconsHost.SelectedItem = null;
+        // A collapsed/not-yet-realized grid has no captured pointer sequence.
+        // On this path the native desktop window has not activated itself.
+        if (e.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse &&
+            !KeyIsDown(global::Windows.System.VirtualKey.Control) &&
+            !KeyIsDown(global::Windows.System.VirtualKey.Shift) &&
+            !OverlayWindow.IsPointerOverAnotherWindow(_hwnd) &&
+            OverlayWindow.TryGetForegroundWindow(out var window, out var processId))
+            MinimizeForBlankClick((window, processId));
     }
 
     private void OnDesktopRightTapped(object sender, RightTappedRoutedEventArgs e)
@@ -501,7 +509,11 @@ public sealed partial class DesktopLayerWindow : Window
             return;
         }
 
-        if (!IconsHost.SelectedItems.Contains(icon)) IconsHost.SelectedItem = icon;
+        if (!IconsHost.SelectedItems.Contains(icon))
+        {
+            IconsHost.SelectedItems.Clear();
+            IconsHost.SelectedItems.Add(icon);
+        }
         ShowItemMenu(icon, e);
     }
 
@@ -534,10 +546,14 @@ public sealed partial class DesktopLayerWindow : Window
             new FlyoutShowOptions { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft });
     }
 
-    private static void AddMenuItem(MenuFlyout menu, string label, string glyph, Action action)
+    private void AddMenuItem(MenuFlyout menu, string label, string glyph, Action action)
     {
         var item = new MenuFlyoutItem { Text = label, Icon = new FontIcon { Glyph = glyph } };
-        item.Click += (_, _) => action();
+        item.Click += (_, _) => DispatchDesktopMenuCommand(() =>
+        {
+            action();
+            return Task.CompletedTask;
+        });
         menu.Items.Add(item);
     }
 
@@ -551,6 +567,7 @@ public sealed partial class DesktopLayerWindow : Window
         PlaceAtDesktopLevel();
 
         _contextFlyout = menu;
+        menu.Opened += (_, _) => ThemeApplicator.ApplyTransientTheme(Root);
         menu.Closed += (_, _) =>
         {
             if (!ReferenceEquals(_contextFlyout, menu))
@@ -577,7 +594,7 @@ public sealed partial class DesktopLayerWindow : Window
     }
 
     /// <summary>
-    /// Light dismiss меню слоя: клик мимо окна деактивирует его, и меню закрывается.
+    /// Сброс перетаскивания при потере фокуса. Меню закрывает сам WinUI (light dismiss).
     /// </summary>
     private void OnActivated(object sender, WindowActivatedEventArgs args)
     {
@@ -586,7 +603,8 @@ public sealed partial class DesktopLayerWindow : Window
             return;
         }
 
-        CancelGridInteraction();
-        _contextFlyout?.Hide();
+        // A WinUI popup can temporarily take activation from its owner.
+        // Do not mistake activation of our own menu for an outside click.
+        if (!_nativeFileDrag && _contextFlyout is null && _desktopDialog is null) CancelGridInteraction();
     }
 }

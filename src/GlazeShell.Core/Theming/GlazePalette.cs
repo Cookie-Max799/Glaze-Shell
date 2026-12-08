@@ -92,6 +92,17 @@ public static class GlazePalette
         int glassTransparency = DefaultTransparency)
     {
         var theme = TintWithBase(light ? Light : Dark, baseColorId);
+        if (light)
+        {
+            var pearl = theme.Surface.R == theme.Surface.G && theme.Surface.G == theme.Surface.B
+                ? new GlazeColor(184, 184, 184) : new GlazeColor(194, 204, 222);
+            theme = theme with
+            {
+                Glass = GlazeColor.Mix(theme.Glass, pearl, 0.19),
+                Surface = GlazeColor.Mix(theme.Surface, pearl, 0.20),
+                Elevated = GlazeColor.Mix(theme.Elevated, pearl, 0.18)
+            };
+        }
         theme = EnsureReadable(theme);
 
         var accent = ResolveAccent(accentId, theme);
@@ -167,7 +178,7 @@ public static class GlazePalette
     /// Порог, выше которого стеклянная поверхность считается светлой и требует тёмных
     /// подписей. Ниже порога подписи светлые.
     /// </summary>
-    public const double GlassLightThreshold = 0.2;
+    public const double GlassLightThreshold = 0.179;
 
     /// <summary>
     /// Светлая ли стеклянная панель после смешения с обоями. Прозрачность настоящая,
@@ -229,7 +240,7 @@ public static class GlazePalette
         if (!double.IsFinite(backgroundLuminance)) return theme;
 
         var backdrop = Math.Clamp(backgroundLuminance, 0, 1);
-        const double crossover = 0.179;
+        const double crossover = GlassLightThreshold;
         var transmission = Math.Clamp(transparency, 0, MaxTransparency) / 100.0;
         var glass = tintFollowsBackground && (backdrop >= crossover) != theme.IsLight
             ? Create(!theme.IsLight, baseColorId, accentId, 0) : theme;

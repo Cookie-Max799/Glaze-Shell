@@ -407,7 +407,8 @@ public sealed class DockViewModel : IDisposable
     /// Обрабатывает нажатие плитки: «Пуск» открывает меню приложений, запущенное
     /// приложение переключает на своё окно, а незапущенное — запускается.
     /// </summary>
-    internal async Task ActivateItemAsync(DockItemViewModel item, Action? prepareFocusRetry = null)
+    internal async Task ActivateItemAsync(DockItemViewModel item, Action? prepareFocusRetry = null,
+        bool toggleForeground = true)
     {
         ArgumentNullException.ThrowIfNull(item);
 
@@ -438,7 +439,7 @@ public sealed class DockViewModel : IDisposable
         var launched = false;
         try
         {
-            launched = await ActivateApplicationAsync(item, applicationId, prepareFocusRetry);
+            launched = await ActivateApplicationAsync(item, applicationId, prepareFocusRetry, toggleForeground);
         }
         finally
         {
@@ -446,7 +447,8 @@ public sealed class DockViewModel : IDisposable
         }
     }
 
-    private async Task<bool> ActivateApplicationAsync(DockItemViewModel item, string applicationId, Action? prepareFocusRetry)
+    private async Task<bool> ActivateApplicationAsync(DockItemViewModel item, string applicationId,
+        Action? prepareFocusRetry, bool toggleForeground)
     {
         var isExplorer = IsExplorerItem(item);
         _primaryWindowByAppId.TryGetValue(applicationId, out var cachedWindowId);
@@ -454,7 +456,7 @@ public sealed class DockViewModel : IDisposable
         {
             if (selected.State != WindowState.Minimized && IsForegroundWindow(selected.Id))
             {
-                _windows.MinimizeWindow(selected.Id);
+                if (toggleForeground) _windows.MinimizeWindow(selected.Id);
                 return false;
             }
 
@@ -547,6 +549,14 @@ public sealed class DockViewModel : IDisposable
     /// dock: собственные окна, системные окна и окна без заголовка не считаются.
     /// Используется для команды открытия и контекстного меню, но не для отрисовки.
     /// </summary>
+    internal bool FocusPreviewWindow(WindowInfo preview) =>
+        _windows.GetWindow(preview.Id) is { } current &&
+        current.ProcessId == preview.ProcessId && _windows.FocusWindow(current.Id);
+
+    internal bool ClosePreviewWindow(WindowInfo preview) =>
+        _windows.GetWindow(preview.Id) is { } current &&
+        current.ProcessId == preview.ProcessId && CloseWindows([current]) == 1;
+
     public IReadOnlyList<WindowInfo> GetWindows(DockItemViewModel item)
     {
         ArgumentNullException.ThrowIfNull(item);

@@ -59,6 +59,8 @@ public sealed class DesktopThumbnail : IDisposable
         return UpdateClippedBounds(bounds, bounds, opacity);
     }
 
+    public double AspectRatio => _sourceSize.Width / (double)_sourceSize.Height;
+
     public bool RefreshSourceSize()
     {
         if (_handle == 0 || DwmQueryThumbnailSourceSize(_handle, out var size) < 0 ||

@@ -205,6 +205,22 @@ public static class SettingsCatalog
 
         // Dock.
         new(
+            "startMenuEdge",
+            DockPageId,
+            "Край экрана для меню «Пуск»",
+            "Меню открывается рядом с выбранным краем, выезжает из него и уходит обратно.",
+            ["пуск", "край", "анимация", "start", "dock"],
+            SettingKind.Choice,
+            settings => settings.StartMenuEdge.ToString(),
+            SetStartMenuEdge,
+            [
+                new(nameof(StartMenuEdge.Right), "Справа"),
+                new(nameof(StartMenuEdge.Left), "Слева"),
+                new(nameof(StartMenuEdge.Top), "Сверху"),
+                new(nameof(StartMenuEdge.Bottom), "Снизу"),
+            ]),
+
+        new(
             "dockEnabled",
             DockPageId,
             "Показывать dock",
@@ -362,12 +378,17 @@ public static class SettingsCatalog
             IsEnabledBy: "altTabSwitcherEnabled"),
 
         new(
-            "overviewDesktopDrag", SwitcherPageId, "Перенос окон в Alt+Tab",
+            "overviewHints", SwitcherPageId, "Подсказки в обзоре окон",
+            "Показывать подсказки в правом нижнем углу Alt+Tab и Win+Tab.",
+            ["подсказки", "окна"], SettingKind.Toggle,
+            settings => settings.OverviewHints,
+            (settings, value) => UserSettingsEditor.With(settings, overviewHints: AsBool(value)), []),
+        new(
+            "overviewDesktopDrag", SwitcherPageId, "Перенос окон в Alt+Tab и Win+Tab",
             "Перетащите миниатюру к краю экрана или на карточку другого рабочего стола.",
             ["рабочие столы", "перетаскивание"], SettingKind.Toggle,
             settings => settings.OverviewDesktopDrag,
-            (settings, value) => UserSettingsEditor.With(settings, overviewDesktopDrag: AsBool(value)), [],
-            IsEnabledBy: "altTabSwitcherEnabled"),
+            (settings, value) => UserSettingsEditor.With(settings, overviewDesktopDrag: AsBool(value)), []),
         new(
             "edgeDesktopDrag", SwitcherPageId, "Перенос окон через край",
             "При перетаскивании обычного окна задержите указатель у края и отпустите его для переноса на соседний рабочий стол.",
@@ -528,6 +549,14 @@ public static class SettingsCatalog
     }
 
     private static bool AsBool(object value) => value is true;
+
+    private static UserSettings SetStartMenuEdge(UserSettings settings, object value)
+    {
+        var edge = Enum.TryParse<StartMenuEdge>(value as string, out var parsed) && Enum.IsDefined(parsed)
+            ? parsed : StartMenuEdge.Right;
+        return UserSettingsEditor.With(settings, startMenuEdge: edge,
+            startMenuPosition: settings.StartMenuPosition?.AtEdge(edge));
+    }
 
     private static double AsDouble(object value) => value switch
     {

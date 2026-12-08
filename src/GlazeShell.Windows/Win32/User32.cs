@@ -414,6 +414,12 @@ internal static class User32
     internal static extern bool GetCursorPos(out Point point);
 
     [DllImport("user32.dll", ExactSpelling = true)]
+    internal static extern nint WindowFromPoint(Point point);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    internal static extern nint GetAncestor(nint window, uint flags);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
     internal static extern uint GetDoubleClickTime();
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", ExactSpelling = true, SetLastError = true)]

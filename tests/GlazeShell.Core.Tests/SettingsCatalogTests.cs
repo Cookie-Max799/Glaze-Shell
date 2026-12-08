@@ -11,6 +11,37 @@ namespace GlazeShell.Core.Tests;
 public sealed class SettingsCatalogTests
 {
     [TestMethod]
+    [DataRow(StartMenuEdge.Left, 0.0, 0.75)]
+    [DataRow(StartMenuEdge.Right, 1.0, 0.75)]
+    [DataRow(StartMenuEdge.Top, 0.25, 0.0)]
+    [DataRow(StartMenuEdge.Bottom, 0.25, 1.0)]
+    public void StartMenuEdgeMovesSavedPlacement(StartMenuEdge edge, double horizontal, double vertical)
+    {
+        var definition = SettingsCatalog.All.Single(item => item.Id == "startMenuEdge");
+        var placement = new StartMenuPosition("Display2", 0.25, 0.75, 420, 580);
+        var source = UserSettingsEditor.With(UserSettings.CreateDefault(), startMenuPosition: placement);
+
+        var updated = definition.Write(source, edge.ToString());
+
+        Assert.AreEqual(edge, updated.StartMenuEdge);
+        Assert.AreEqual(placement with { Horizontal = horizontal, Vertical = vertical }, updated.StartMenuPosition);
+    }
+
+    [TestMethod]
+    [DataRow(-1905, 200, StartMenuEdge.Left)]
+    [DataRow(-430, 200, StartMenuEdge.Right)]
+    [DataRow(-1100, 55, StartMenuEdge.Top)]
+    [DataRow(-1100, 480, StartMenuEdge.Bottom)]
+    [DataRow(-1920, 40, StartMenuEdge.Top)]
+    public void StartMenuUsesClosestEdgeOnSecondaryMonitor(int x, int y, StartMenuEdge expected)
+    {
+        var area = new MonitorBounds(-1920, 40, 1920, 1040);
+        var window = new MonitorBounds(x, y, 420, 580);
+
+        Assert.AreEqual(expected, StartMenuPosition.NearestEdge(window, area, StartMenuEdge.Top));
+    }
+
+    [TestMethod]
     public void PagesAreUniqueAndHaveTitles()
     {
         var ids = SettingsCatalog.Pages.Select(page => page.Id).ToArray();

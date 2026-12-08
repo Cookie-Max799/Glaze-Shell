@@ -3,8 +3,10 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using GlazeShell.App.Presentation;
+using GlazeShell.App.Theming;
 using GlazeShell.Windows.Shell;
 using GlazeShell.Windows.WindowManagement;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.VisualBasic.FileIO;
 using global::Windows.ApplicationModel.DataTransfer;
@@ -56,17 +58,21 @@ public sealed partial class DesktopLayerWindow
         _contextFlyout?.Hide();
         OverlayWindow.SetNonActivating(_hwnd, false);
         _ = OverlayWindow.ActivateForInput(_hwnd);
-        PlaceAtDesktopLevel();
         dialog.XamlRoot = Root.XamlRoot;
         _desktopDialog = dialog;
         try
         {
+            ThemeApplicator.PrepareGlazeDialog(dialog, Root);
             return await dialog.ShowAsync();
         }
         finally
         {
             _desktopDialog = null;
-            if (!_closed) _ = IconsHost.Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
+            if (!_closed)
+            {
+                PlaceAtDesktopLevel();
+                _ = IconsHost.Focus(FocusState.Programmatic);
+            }
         }
     }
 
@@ -83,7 +89,7 @@ public sealed partial class DesktopLayerWindow
             IsPrimaryButtonEnabled = validate(value),
         };
         input.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = validate(input.Text.Trim());
-        input.Loaded += (_, _) =>
+        dialog.Opened += (_, _) =>
         {
             input.Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
             input.SelectAll();
@@ -252,22 +258,22 @@ public sealed partial class DesktopLayerWindow
     {
         if (selection.Length == 0) return;
         var paths = GetFilePaths(selection);
-        var message = paths.Length == selection.Length ? "Файлы и папки будут перемещены в корзину."
+        var message = paths.Length == selection.Length ? "Элементы можно будет восстановить из корзины."
             : paths.Length == 0 ? "Выбранные ярлыки будут убраны с рабочего стола."
             : "Файлы и папки будут перемещены в корзину. Ярлыки приложений будут убраны из сетки.";
         if (await ShowDesktopDialogAsync(new ContentDialog
         {
-            Title = "Удалить выбранные элементы?",
-            Content = new TextBlock { Text = message, TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap },
-            PrimaryButtonText = "Удалить",
+            Title = paths.Length > 0 ? "Переместить в корзину?" : "Убрать с рабочего стола?",
+            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = paths.Length > 0 ? "В корзину" : "Убрать",
             CloseButtonText = "Отмена",
             DefaultButton = ContentDialogButton.Close,
         }) != ContentDialogResult.Primary) return;
 
-        foreach (var path in paths)
+        if (paths.Length > 0 && !await Task.Run(() => ShellRecycleBin.TryMove(_hwnd, paths)))
         {
-            if (Directory.Exists(path)) FileSystem.DeleteDirectory(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
-            else FileSystem.DeleteFile(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
+            await ViewModel.RefreshFilesAsync();
+            return; // Windows canceled the move; do not remove the Glaze shortcuts either.
         }
         foreach (var icon in selection.Where(icon => !icon.IsDesktopFile)) ViewModel.Remove(icon);
         await ViewModel.RefreshFilesAsync();

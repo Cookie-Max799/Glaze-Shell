@@ -13,6 +13,7 @@ internal static class Gdi32
 
     /// <summary>Режим <see cref="CombineRgn"/>: объединение областей.</summary>
     internal const int RgnOr = 2;
+    internal const int RgnAnd = 1;
 
     /// <summary>Размер <see cref="BitmapInfoHeader"/> (BITMAPINFOHEADER).</summary>
     internal const uint BitmapInfoHeaderSize = 40;

@@ -5,6 +5,8 @@ namespace GlazeShell.Windows.WindowManagement;
 
 public sealed class DesktopLayerRegistration : IDisposable
 {
+    private const uint MouseActivate = 0x0021;
+    private const int MouseNoActivate = 3;
     private const uint SystemColorChanged = 0x0015;
     private const uint ThemeChanged = 0x031A;
     private readonly nint _window;
@@ -23,6 +25,11 @@ public sealed class DesktopLayerRegistration : IDisposable
 
     private nint ProcessMessage(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data)
     {
+        // Return MA_NOACTIVATE, not MA_NOACTIVATEANDEAT: desktop icons, the
+        // marquee, context menus and drag still receive their pointer events.
+        // This is also needed when Windows uses active-window mouse tracking.
+        if (message == MouseActivate) return MouseNoActivate;
+
         if (message is User32.WmSettingChange or SystemColorChanged or ThemeChanged)
         {
             _appearanceChanged();

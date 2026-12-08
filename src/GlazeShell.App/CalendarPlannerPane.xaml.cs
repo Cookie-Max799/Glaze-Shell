@@ -34,6 +34,7 @@ public sealed partial class CalendarPlannerPane : UserControl
     private bool _ready;
     private bool _open;
     private bool _loaded;
+    private bool _loadPending;
     private bool _readOnly;
     private bool _deleteConfirmed;
     private bool _plannerExpanded;
@@ -83,19 +84,11 @@ public sealed partial class CalendarPlannerPane : UserControl
         if (!visible)
         {
             _reminderTimer.Stop();
+            _plannerMotion.Stop();
             return;
         }
 
-        if (!_loaded)
-        {
-            if (_store is null) Configure(null);
-            var result = _store!.Load();
-            _entries = result.Entries;
-            _readOnly = result.Error is not null;
-            AddButton.IsEnabled = !_readOnly;
-            if (result.Error is { } error) ShowStatus(error + " Данные оставлены без изменений.");
-            _loaded = true;
-        }
+        QueuePlannerLoad();
 
         _plannerMotion.Stop();
         _plannerExpanded = false;
@@ -109,6 +102,31 @@ public sealed partial class CalendarPlannerPane : UserControl
                 _ = CalendarScroll.ChangeView(null, 0, null, disableAnimation: true);
                 _ = PlannerToggle.Focus(FocusState.Programmatic);
             }
+        });
+    }
+
+    private void QueuePlannerLoad()
+    {
+        if (_loaded || _loadPending) return;
+        if (_store is null) Configure(null);
+        _loadPending = true;
+        AddButton.IsEnabled = false;
+        _ = LoadPlannerAsync(_store!);
+    }
+
+    private async Task LoadPlannerAsync(CalendarPlannerStore store)
+    {
+        var result = await Task.Run(store.Load).ConfigureAwait(false);
+        _ = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (!ReferenceEquals(_store, store)) return;
+            _loadPending = false;
+            _loaded = true;
+            _entries = result.Entries;
+            _readOnly = result.Error is not null;
+            AddButton.IsEnabled = !_readOnly;
+            if (result.Error is { } error) ShowStatus(error + " Данные оставлены без изменений.");
+            if (_open) Render();
         });
     }
 
@@ -592,7 +610,7 @@ public sealed partial class CalendarPlannerPane : UserControl
 
     private bool TrySave(PlannerEntry[] entries, string? status)
     {
-        if (_readOnly || _store is null) return false;
+        if (!_loaded || _readOnly || _store is null) return false;
         if (entries.Length > CalendarPlannerStore.EntryLimit)
         {
             ShowStatus($"В календаре не больше {CalendarPlannerStore.EntryLimit} записей. Удалите ненужные записи.");

@@ -29,8 +29,8 @@ internal sealed partial class AppSwitcherWindow
         _taskDesktopTrayFill.GradientStops.Add(new GradientStop { Offset = 1 });
 
         _taskDesktopTray.Background = _taskDesktopTrayFill;
-        _taskDesktopTray.CornerRadius = new CornerRadius(8, 8, 18, 18);
-        _taskDesktopTray.Margin = new Thickness(0, TaskViewGeometry.TrayTop, 0, 6);
+        _taskDesktopTray.CornerRadius = new CornerRadius(0, 0, 18, 18);
+        _taskDesktopTray.Margin = new Thickness(0, TaskViewGeometry.TopBarHeight, 0, 6);
         _taskDesktopTray.HorizontalAlignment = HorizontalAlignment.Center;
         _taskDesktopTray.IsHitTestVisible = false;
         _taskDesktopTray.Visibility = Visibility.Collapsed;
@@ -91,9 +91,17 @@ internal sealed partial class AppSwitcherWindow
                 Visibility = Visibility.Collapsed,
                 Child = CreateDesktopWindowIcon(window, size: 12, foreground: palette.Primary),
             };
+            var identity = PreviewWindowIdentity.Read((nint)window.WindowHandle);
+            if (identity.Exists && !identity.IsCaptureExcluded &&
+                _previewFrames.TryGetValue(identity, out var cached) && Environment.TickCount64 - cached.CapturedAt < 300_000)
+            {
+                var snapshot = new Image { Stretch = Stretch.UniformToFill };
+                SetPreviewImage(snapshot, cached.Frame);
+                placeholder.Child = snapshot;
+            }
             Canvas.SetZIndex(placeholder, scene.Windows.Count);
             surface.Children.Add(placeholder);
-            scene.Windows.Add(new TaskDesktopSource(PreviewWindowIdentity.Read((nint)window.WindowHandle), placeholder));
+            scene.Windows.Add(new TaskDesktopSource(identity, placeholder));
         }
         surface.Loaded += (_, _) => RefreshTaskViewThumbnails(resample: true);
         return surface;
@@ -151,6 +159,8 @@ internal sealed partial class AppSwitcherWindow
                 {
                     source.Measured = true;
                     source.HasBounds = false;
+                    if ((!source.Identity.Exists || source.Identity.IsCaptureExcluded) && source.Placeholder.Child is Image)
+                        source.Placeholder.Child = null;
                     if (source.Identity.Exists &&
                         (OverlayWindow.TryGetWindowBounds(source.Identity.Handle, out var bounds) ||
                          OverlayWindow.TryGetRestoreBounds(source.Identity.Handle, out bounds)))
@@ -159,7 +169,7 @@ internal sealed partial class AppSwitcherWindow
                         source.Window = bounds;
                     }
                     source.CanShowLive = source.HasBounds && !source.Identity.IsCaptureExcluded &&
-                        DesktopThumbnail.CanUseLiveSource(source.Identity.Handle);
+                        (DesktopThumbnail.CanUseLiveSource(source.Identity.Handle) || DesktopThumbnail.IsMinimizedSource(source.Identity.Handle));
                 }
 
                 source.Visible = default;
@@ -167,6 +177,12 @@ internal sealed partial class AppSwitcherWindow
                 {
                     var window = source.Window;
                     var projected = TaskViewGeometry.Project(monitor, new DrawingRect(window.X, window.Y, window.Width, window.Height), desktop);
+                    if (!projected.IntersectsWith(desktop))
+                    {
+                        var offset = (scene.Windows.IndexOf(source) % 5) * 0.05f;
+                        projected = new DrawingRectF(desktop.X + desktop.Width * (0.08f + offset),
+                            desktop.Y + desktop.Height * (0.08f + offset), desktop.Width * 0.68f, desktop.Height * 0.68f);
+                    }
                     var visible = DrawingRectF.Intersect(projected, desktop);
                     if (visible.Width >= 2 && visible.Height >= 2)
                     {
@@ -244,7 +260,7 @@ internal sealed partial class AppSwitcherWindow
             {
                 var full = source.Full;
                 if (!source.Identity.Exists || source.Identity.IsCaptureExcluded ||
-                    !DesktopThumbnail.CanUseLiveSource(source.Identity.Handle)) break;
+                    !(DesktopThumbnail.CanUseLiveSource(source.Identity.Handle) || DesktopThumbnail.IsMinimizedSource(source.Identity.Handle))) break;
                 if (DesktopThumbnail.TryCreate(_hwnd, source.Identity.Handle, full.X, full.Y,
                     full.Width, full.Height, opacity: 0, fit: false) is not { } native) break;
                 source.Thumbnails.Add(native);

@@ -68,7 +68,8 @@ public sealed class DesktopGridGeometryTests
         Assert.AreEqual(height, bottom.Y + aligned.TileHeight, 0.000001);
         Assert.IsGreaterThan(old.Y, bottom.Y);
         Assert.AreEqual(bottom.Y + aligned.StepY, overflow.Y, 0.000001);
-        Assert.AreEqual(lastVisibleCell, aligned.Cell(old));
+        var savedUnaligned = new DesktopGridPlacement("old", old.X, old.Y, UniformSpacing: true);
+        Assert.AreEqual(bottom, aligned.ImportPlacement(savedUnaligned, true, height, 48, 8));
         Assert.AreEqual(lastVisibleCell, aligned.Cell(bottom));
         Assert.AreEqual(lastVisibleCell + aligned.Columns, aligned.Cell(overflow));
 
@@ -96,15 +97,15 @@ public sealed class DesktopGridGeometryTests
     [DataRow(48, 4)]
     [DataRow(48, 8)]
     [DataRow(68, 16)]
-    public void OnlyTheBottomRowUsesSpareVerticalSpaceBesideDock(int iconSize, int spacing)
+    public void AllVerticalGapsAreUniformAndBottomRowUsesSpaceBesideDock(int iconSize, int spacing)
     {
         var geometry = new DesktopGridGeometry(651, 415, 0, iconSize, spacing, 205, 310, 240, 105);
         var withoutDock = new DesktopGridGeometry(689, 443, 0, iconSize, spacing);
 
         Assert.AreEqual(spacing, geometry.StepX - geometry.TileWidth, 0.000001);
-        Assert.AreEqual(spacing, geometry.StepY - geometry.TileHeight, 0.000001);
+        Assert.IsGreaterThanOrEqualTo(spacing - 0.000001, geometry.StepY - geometry.TileHeight);
         Assert.AreEqual(withoutDock.StepX, geometry.StepX);
-        Assert.AreEqual(withoutDock.StepY, geometry.StepY);
+        Assert.IsGreaterThanOrEqualTo(withoutDock.StepY, geometry.StepY);
         Assert.IsLessThanOrEqualTo(651, geometry.At(geometry.Columns - 1).X + geometry.TileWidth);
         for (var row = 0; row < geometry.Rows; row++)
         for (var column = 0; column < geometry.Columns; column++)
@@ -112,10 +113,11 @@ public sealed class DesktopGridGeometryTests
             var cell = row * geometry.Columns + column;
             var point = geometry.At(cell);
             Assert.AreEqual(column * geometry.StepX, point.X, 0.000001);
-            var expectedY = row == geometry.Rows - 1 ? 415 - geometry.TileHeight : row * geometry.StepY;
+            var expectedY = row * geometry.StepY;
             Assert.AreEqual(expectedY, point.Y, 0.000001);
             Assert.AreEqual(cell, geometry.Cell(point));
         }
+        Assert.AreEqual(415, geometry.At((geometry.Rows - 1) * geometry.Columns).Y + geometry.TileHeight, 0.000001);
     }
 
     [TestMethod]
@@ -131,7 +133,23 @@ public sealed class DesktopGridGeometryTests
         Assert.AreEqual(grid.At(2 * grid.Columns + 8), grid.ImportPlacement(oldBottom, true, 407, 48, 4));
         Assert.AreEqual(withoutDock.At(2 * withoutDock.Columns + 8), withoutDock.ImportPlacement(oldWithoutDock, true, 407, 48, 4));
         Assert.AreEqual(new DesktopGridPoint(800, 305), grid.ImportPlacement(oldBottom, false, 407, 48, 4));
-        Assert.AreEqual(new DesktopGridPoint(800, 305), grid.ImportPlacement(oldBottom with { UniformSpacing = true }, true, 407, 48, 4));
+        var originalCell = grid.Columns + 4;
+        var savedCell = grid.SavePlacement("explicit", grid.At(originalCell), snap: true);
+        Assert.AreEqual(grid.At(originalCell), grid.ImportPlacement(savedCell, true, 407, 48, 4));
+        Assert.AreEqual(withoutDock.At(withoutDock.Columns + 4), withoutDock.ImportPlacement(savedCell, true, 407, 48, 4));
+    }
+
+    [TestMethod]
+    public void OccupiedCellReservesClosestPhysicalGapInsteadOfJumpingARow()
+    {
+        var geometry = new DesktopGridGeometry(650, 400, 4, 48, 8);
+        var cell = geometry.Columns + 2;
+        var wanted = geometry.At(cell);
+        var used = new HashSet<int> { cell };
+
+        var available = geometry.Reserve(wanted, used);
+        Assert.AreEqual(wanted.Y, available.Y);
+        Assert.AreEqual(geometry.StepX, Math.Abs(available.X - wanted.X), 0.000001);
     }
 
     [TestMethod]

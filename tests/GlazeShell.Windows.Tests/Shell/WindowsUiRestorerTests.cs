@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using GlazeShell.Windows.Shell;
 using GlazeShell.Windows.Switching;
 using GlazeShell.Windows.Win32;
@@ -23,7 +24,8 @@ public sealed class WindowsUiRestorerTests
 
             var style = User32.GetWindowLongPtr(window, User32.GwlExStyle);
             var frame = User32.GetWindowLongPtr(window, User32.GwlStyle);
-            Assert.AreEqual(User32.WsExToolWindow, style & User32.WsExToolWindow);
+            Assert.AreEqual(User32.WsExToolWindow | User32.WsExNoActivate,
+                style & (User32.WsExToolWindow | User32.WsExNoActivate));
             Assert.AreEqual(0L, style & (User32.WsExAppWindow | User32.WsExClientEdge));
             Assert.AreEqual(0L, frame & (User32.WsCaption | User32.WsThickFrame));
             Assert.IsTrue(OverlayWindow.IsDesktopLayer(window));
@@ -34,6 +36,50 @@ public sealed class WindowsUiRestorerTests
             _ = User32.DestroyWindow(window);
         }
     }
+
+    [TestMethod]
+    public void DesktopLayerDoesNotActivateOrDiscardMouseClicks()
+    {
+        var window = User32.CreateWindowExW(0, "Static", "Test desktop click", 0,
+            0, 0, 100, 100, 0, 0, 0, 0);
+        Assert.AreNotEqual(nint.Zero, window);
+        try
+        {
+            using var registration = new DesktopLayerRegistration(window, () => { });
+            const uint wmMouseActivate = 0x0021;
+            const int clientLeftClick = (0x0201 << 16) | 1;
+            Assert.AreEqual((nint)3, SendMessage(window, wmMouseActivate, window, clientLeftClick));
+        }
+        finally
+        {
+            _ = User32.DestroyWindow(window);
+        }
+    }
+
+    [TestMethod]
+    public void BlankDesktopClickOnlyTargetsMinimizableApplicationWindows()
+    {
+        const uint overlappedWithMinimize = 0x00CA0000;
+        var window = User32.CreateWindowExW(0, "Static", "Test normal window", overlappedWithMinimize,
+            0, 0, 100, 100, 0, 0, 0, 0);
+        Assert.AreNotEqual(nint.Zero, window);
+        try
+        {
+            _ = User32.ShowWindow(window, User32.SwShowNoActivate);
+            _ = User32.GetWindowThreadProcessId(window, out var process);
+            Assert.IsTrue(DesktopActions.CanMinimizeApplicationWindow(window, process));
+            Assert.IsFalse(DesktopActions.TryMinimizeForegroundApplication(window, 0));
+            using var registration = new DesktopLayerRegistration(window, () => { });
+            Assert.IsFalse(DesktopActions.CanMinimizeApplicationWindow(window, process));
+        }
+        finally
+        {
+            _ = User32.DestroyWindow(window);
+        }
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW", ExactSpelling = true)]
+    private static extern nint SendMessage(nint hwnd, uint message, nint wParam, nint lParam);
 
     [TestMethod]
     public void OverlayStaysOutOfSwitchersWhileItsSearchCanTakeFocus()

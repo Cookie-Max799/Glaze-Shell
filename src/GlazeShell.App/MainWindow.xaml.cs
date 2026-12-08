@@ -102,6 +102,7 @@ public sealed partial class MainWindow : Window
     private Storyboard? _openingMotion;
     private bool _allowClose;
     private bool _closingWithAnimation;
+    private bool _reopenRequestedDuringClose;
 
     public bool TrayAvailable { get; set; }
 
@@ -141,29 +142,20 @@ public sealed partial class MainWindow : Window
 
         if (_appWindow is not null)
         {
-            var animate = !_appWindow.IsVisible && !_themes.ReduceMotion && !_closingWithAnimation;
-            _appWindow.IsShownInSwitchers = true;
+            _reopenRequestedDuringClose |= _closingWithAnimation;
+            var wasHidden = !_appWindow.IsVisible;
+            var animate = wasHidden && !_themes.ReduceMotion && !_closingWithAnimation;
+            if (wasHidden)
+            {
+                _appWindow.IsShownInSwitchers = true;
+                _appWindow.Show(false);
+            }
             if (_appWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
             {
                 presenter.Restore();
             }
-            _appWindow.Show();
-
-            // Show только делает окно видимым: свёрнутое остаётся свёрнутым, а фокус
-            // может остаться у чужого окна. Activate восстанавливает окно и переводит
-            // его на передний план — без него пользователь слышал звук отказа активации,
-            // но так и не видел окно.
             Activate();
 
-            try
-            {
-                var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-                SingleInstanceHelper.BringToForeground(hwnd);
-            }
-            catch
-            {
-                // Best-effort: если активация не удалась, окно всё равно показано.
-            }
             if (animate)
             {
                 try
@@ -434,6 +426,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        _reopenRequestedDuringClose = false;
         _closingWithAnimation = true;
         try
         {
@@ -442,11 +435,16 @@ public sealed partial class MainWindow : Window
                 await AnimateCloseAsync();
             }
 
+            if (_reopenRequestedDuringClose)
+            {
+                return;
+            }
+
             if (!TrayAvailable)
             {
                 CloseForExit();
             }
-            else if (!useMotion)
+            else
             {
                 HideToTray();
             }
@@ -515,7 +513,6 @@ public sealed partial class MainWindow : Window
         storyboard.Completed += (_, _) => completed.TrySetResult();
         storyboard.Begin();
         await Task.WhenAny(completed.Task, Task.Delay(275));
-        if (TrayAvailable) HideToTray();
 
         ResetWindowMotion(storyboard);
         Root.IsHitTestVisible = true;

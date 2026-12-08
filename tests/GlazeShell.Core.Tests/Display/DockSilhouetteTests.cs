@@ -7,6 +7,19 @@ namespace GlazeShell.Core.Tests.Display;
 public sealed class DockSilhouetteTests
 {
     [TestMethod]
+    public void MagnifiedTileFitsReservedLayerAtCommonMonitorScales()
+    {
+        const int baseTile = 34;
+        foreach (var scale in new[] { 0.65, 1, 1.25, 1.5, 2, 3 })
+        {
+            var top = (DockSilhouette.TilePaddingTopDips - DockSilhouette.TileHoverLiftDips -
+                (DockSilhouette.TileHoverScale - 1) * baseTile) * scale;
+            var reserve = (int)Math.Ceiling(DockSilhouette.ArtworkTopReserveDips(baseTile) * scale);
+            Assert.IsGreaterThanOrEqualTo(2, top + reserve);
+        }
+    }
+
+    [TestMethod]
     public void MagnifiedTileExtendsAboveGlassWithoutFillingTransparentHeadroom()
     {
         const int baseTile = 34;
@@ -15,7 +28,8 @@ public sealed class DockSilhouetteTests
         var viewport = new Rectangle(8, 0, 384, 64);
         var top = (int)Math.Floor(DockSilhouette.TilePaddingTopDips -
             (DockSilhouette.TileHoverScale - 1) * baseTile - DockSilhouette.TileHoverLiftDips);
-        var raised = new Rectangle(176, top, 48, 48);
+        var iconSize = (int)Math.Ceiling(baseTile * DockSilhouette.TileHoverScale);
+        var raised = new Rectangle(176, top, iconSize, iconSize);
         var overflow = DockSilhouette.VisibleOverflow(raised, glass, viewport, radius);
 
         Assert.IsLessThan(glass.Top, overflow.Top);

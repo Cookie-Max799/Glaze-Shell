@@ -39,8 +39,10 @@ public sealed partial class DockWindow
 
     private DrawingRect DockGlassRect => new(0, DockGlassTop, _dockWidth, _dockHeight - DockGlassTop);
 
-    private int ArtworkSideReserve => Math.Max(1, (int)Math.Ceiling(TileSize * 0.6 * _layoutScale * _deviceScale));
-    private int ArtworkTopReserve => Math.Max(1, (int)Math.Ceiling(10 * _layoutScale * _deviceScale));
+    private int ArtworkSideReserve => Math.Max(1, (int)Math.Ceiling(TileSize * _layoutScale * _deviceScale));
+    private int ArtworkTopReserve => Math.Max(1, (int)Math.Ceiling(DockSilhouette.ArtworkTopReserveDips(TileSize) * _layoutScale * _deviceScale));
+
+    private int PreviewDockTop => _appliedPlacement.Y - Math.Max(0, ArtworkTopReserve - (int)Math.Ceiling(4 * _layoutScale * _deviceScale));
 
     private int DockGlassRadius
     {
@@ -133,6 +135,7 @@ public sealed partial class DockWindow
         {
             _dockArtwork = new LayeredDockArtwork(_hwnd);
             _dockArtwork.PointerMessage += OnDockArtworkPointer;
+            _dockArtwork.FileDragHoverChanged += OnArtworkFileDragHover;
         }
         _presentedArtworkBounds = new PixelRect(_appliedPlacement.X - side, _appliedPlacement.Y - topReserve, width, height);
         _artworkShown = _dockArtwork.Present(_presentedArtworkBounds, _dockArtworkCanvas);
@@ -221,8 +224,8 @@ public sealed partial class DockWindow
         try
         {
             var bitmap = new RenderTargetBitmap();
-            var width = Math.Max(32, (int)Math.Ceiling(element.ActualWidth * _deviceScale * 1.5));
-            var height = Math.Max(32, (int)Math.Ceiling(element.ActualHeight * _deviceScale * 1.5));
+            var width = Math.Max(32, (int)Math.Ceiling(element.ActualWidth * _deviceScale * DockSilhouette.TileHoverScale * 1.2));
+            var height = Math.Max(32, (int)Math.Ceiling(element.ActualHeight * _deviceScale * DockSilhouette.TileHoverScale * 1.2));
             await bitmap.RenderAsync(element, width, height);
             if (_closed || !element.IsLoaded || bitmap.PixelWidth <= 0 || bitmap.PixelHeight <= 0) return;
             var buffer = (await bitmap.GetPixelsAsync()).ToArray();
@@ -309,12 +312,24 @@ public sealed partial class DockWindow
 
     private void PressDockTile(DockPointerButton button, Border? tile, int screenX, int screenY)
     {
+        if (FileDragActive)
+        {
+            _dockClicks.Cancel();
+            return;
+        }
+
         var target = tile is { DataContext: DockItemViewModel item } ? new DockPressTarget(tile, item) : null;
         _dockClicks.Press(button, target, screenX, screenY, Environment.TickCount64);
     }
 
     private void ReleaseDockTile(DockPointerButton button, int screenX, int screenY)
     {
+        if (FileDragActive)
+        {
+            _dockClicks.Cancel();
+            return;
+        }
+
         var tolerance = Math.Max(5, (int)Math.Round(6 * _deviceScale));
         if (_dockClicks.Release(button, screenX, screenY, tolerance, Environment.TickCount64) is not { } target) return;
 

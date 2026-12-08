@@ -119,7 +119,8 @@ public sealed record UserSettings
         bool altTabRestoreMinimized = false,
         int dockSizePercent = DefaultDockSizePercent,
         int dockMaxWidthPercent = DefaultDockMaxWidthPercent,
-        StartMenuPosition? startMenuPosition = null, bool overviewDesktopDrag = true, bool edgeDesktopDrag = true)
+        StartMenuPosition? startMenuPosition = null, bool overviewDesktopDrag = true, bool edgeDesktopDrag = true,
+        bool overviewHints = false, StartMenuEdge startMenuEdge = StartMenuEdge.Right)
     {
         Language = ModelValidation.Required(language, nameof(language));
         ActiveThemeId = ModelValidation.Optional(activeThemeId, nameof(activeThemeId));
@@ -145,8 +146,10 @@ public sealed record UserSettings
         DockTransparency = NormalizeTransparency(dockTransparency);
         StartMenuTransparency = NormalizeTransparency(startMenuTransparency);
         StartMenuPosition = startMenuPosition;
+        StartMenuEdge = Enum.IsDefined(startMenuEdge) ? startMenuEdge : StartMenuEdge.Right;
         OverviewDesktopDrag = overviewDesktopDrag;
         EdgeDesktopDrag = edgeDesktopDrag;
+        OverviewHints = overviewHints;
         HidePanelsInGlazeShell = hidePanelsInGlazeShell;
         TopBarHidesWithQuickSettings = topBarHidesWithQuickSettings;
         TopBarVolumePercent = topBarVolumePercent;
@@ -292,8 +295,10 @@ public sealed record UserSettings
     public int StartMenuTransparency { get; }
 
     public StartMenuPosition? StartMenuPosition { get; }
+    public StartMenuEdge StartMenuEdge { get; }
     public bool OverviewDesktopDrag { get; }
     public bool EdgeDesktopDrag { get; }
+    public bool OverviewHints { get; }
 
     /// <summary>
     /// Скрывать верхнюю и нижнюю панели, пока активно окно Glaze Shell. Когда фокус уходит

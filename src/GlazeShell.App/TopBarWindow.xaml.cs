@@ -411,7 +411,6 @@ public sealed partial class TopBarWindow : Window
     private Button? _lastOverviewDesktopButton;
     private long _lastOverviewDesktopClick;
     private bool _overviewPointerDown;
-    private long _desktopPanelClosingAt;
     private bool _boundsUpdatePending;
     private bool _glassRefreshPending;
     private readonly Dictionary<FrameworkElement, (double Width, double ContentHeight)> _popupMeasurements = [];
@@ -439,7 +438,6 @@ public sealed partial class TopBarWindow : Window
 
             _overviewVisible = false;
             _overviewDesktopPressed = null;
-            _desktopPanelClosingAt = 0;
             CollapseOverviewElement(OverviewDesktops);
             CollapseOverviewElement(OverviewDesktopPanel);
             CollapseOverviewElement(SearchHit);
@@ -535,18 +533,14 @@ public sealed partial class TopBarWindow : Window
         if (visible)
         {
             _windowSwitch.Allow();
-            _desktopPanelClosingAt = 0;
             ShowOverviewHeader();
         }
         else
         {
-            _desktopPanelClosingAt = _themes.ReduceMotion ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
-            if (_desktopPanelClosingAt != 0) _revealMotion.Start();
             TopBarPopupMotion.Hide(OverviewDesktops, _themes.ReduceMotion, () =>
             {
                 if (!_overviewVisible && !_closed)
                 {
-                    _desktopPanelClosingAt = 0;
                     OverviewDesktops.Visibility = Visibility.Collapsed;
                     QueueOverlayBoundsUpdate();
                     if (!_windowSwitch.Closing)
@@ -628,6 +622,7 @@ public sealed partial class TopBarWindow : Window
         OverviewDesktopButtons.Children.Clear();
         OverviewDesktopButtons.ColumnDefinitions.Clear();
         OverviewDesktopButtons.RowDefinitions.Clear();
+        _popupMeasurements.Remove(OverviewDesktopPanel);
         OverviewDesktopActions.Children.Clear();
         var visibleColumns = Math.Clamp((int)((Math.Min(980, _screenWidth / _scale - 24) - 16) / 166), 1, 5);
         var columns = Math.Max(Math.Min(visibleColumns, desktops.Count), (desktops.Count + 1) / 2);
@@ -742,6 +737,10 @@ public sealed partial class TopBarWindow : Window
         }
 
         var add = MakeOverviewDesktopButton(DesktopWindowLabel("+  Добавить стол"));
+        add.MinWidth = 136;
+        add.Height = 32;
+        add.VerticalContentAlignment = VerticalAlignment.Center;
+        add.HorizontalContentAlignment = HorizontalAlignment.Center;
         if (desktops.FirstOrDefault(desktop => desktop.IsCurrent && desktop.CanEdit)?.Id is { } anchor)
         {
             add.Tag = (Action)(() =>
@@ -1140,13 +1139,11 @@ public sealed partial class TopBarWindow : Window
         var bounds = new PixelRect(_screenLeft, _screenTop, _screenWidth, (int)Math.Round(BarHeight * _scale));
         var foreground = _foregroundHwnd;
         var desktopAtHandoff = (nint)0;
-        if (_windowSwitch.Closing && OverlayWindow.TryGetForegroundWindow(out foreground, out var processId) &&
-            (Application.Current as App)?.IsDesktopWindow(foreground, processId) == true)
-            desktopAtHandoff = foreground;
+        if (_windowSwitch.Closing && _desktopForeground) desktopAtHandoff = foreground;
         _autoHide = (_ownForeground && _hideInOwnProcess) ||
             (_foreignForeground && (_foregroundHwnd == 0 || ShellForeground.IsTaskSwitchUi(_foregroundHwnd))) ||
             PanelOcclusion.IntersectsWindow(bounds, _movingWindow, _movingBounds) ||
-            (_windowSwitch.Closing && PanelOcclusion.IntersectsWindow(foreground, bounds));
+            (_foreignForeground && PanelOcclusion.IntersectsWindow(foreground, bounds));
         var cursorAtEdge = CursorAtTopEdge();
         if (_suppressed && _suppressedEdge.Observe(cursorAtEdge)) _suppressed = false;
         var overHotZone = IsCursorOverHotZone(cursorAtEdge);
@@ -1270,7 +1267,6 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
-        _foregroundHwnd = hwnd;
         if (Application.Current is App app && (app.IsStartMenuWindow(hwnd) ||
             (_desktopForeground && processId == _ownProcessId && app.IsPanelWindow(hwnd)) ||
             (processId != _ownProcessId && app.IsReplacedSystemMenu(processId))))
@@ -1280,6 +1276,7 @@ public sealed partial class TopBarWindow : Window
 
         ViewModel.RefreshForeground();
 
+        _foregroundHwnd = hwnd;
         _desktopForeground = (Application.Current as App)?.IsDesktopWindow(hwnd, processId) == true;
         var own = !_desktopForeground && processId == _ownProcessId;
         var foreign = !_desktopForeground && !own && !ShellForeground.IsDesktopOrShellUi(hwnd, processId);
@@ -1543,8 +1540,7 @@ public sealed partial class TopBarWindow : Window
                 _revealFrom + (_revealTarget - _revealFrom) * UiFrameLoop.Ease(progress);
             ApplyPlacement();
         }
-        if (_desktopPanelClosingAt != 0) UpdateWindowRegion();
-        if (_reveal == _revealTarget && _desktopPanelClosingAt == 0) _revealMotion.Stop();
+        if (_reveal == _revealTarget) _revealMotion.Stop();
     }
 
     private void HoldRevealed() => _collapseAt = DateTimeOffset.UtcNow + CollapseDelay;
@@ -1607,7 +1603,7 @@ public sealed partial class TopBarWindow : Window
 
         if (OverviewDesktopPanel.Visibility == Visibility.Visible)
         {
-            AddRegion(OverviewDesktopPanel, panelRadius);
+            AddRegion(OverviewDesktopPanel, (int)Math.Ceiling(OverviewDesktopPanel.CornerRadius.BottomLeft * scale));
         }
 
         var bar = new PixelRect(-regionBleed, 0, clientWidth + regionBleed * 2, barHeight + regionBleed);
@@ -1638,12 +1634,6 @@ public sealed partial class TopBarWindow : Window
             var top = (int)Math.Round((element == OverviewDesktopPanel ? OverviewDesktopPanel.Margin.Top : elementBounds.Y - translation) * scale);
             var width = (int)Math.Round(elementBounds.Width * scale);
             var height = (int)Math.Round(element.ActualHeight * scale);
-            if (element == OverviewDesktopPanel && _desktopPanelClosingAt != 0)
-            {
-                var progress = UiFrameLoop.Progress(_desktopPanelClosingAt, TopBarPopupMotion.HideMilliseconds);
-                height = (int)Math.Round(height * (1 - UiFrameLoop.Ease(progress)));
-                if (height <= 0) return;
-            }
 
             // Панель результатов примыкает к полосе верхней стороной: там скругление
             // срезается, чтобы стекло шло непрерывно от плашки в окно. У «Центра
@@ -2175,14 +2165,13 @@ public sealed partial class TopBarWindow : Window
                         inline.Visibility = Visibility.Collapsed;
                         if (inline == OverviewDesktopPanel)
                         {
-                            _desktopPanelClosingAt = 0;
                             SetSharedDesktopSurface(_taskViewBarVisible);
                         }
                         QueueOverlayBoundsUpdate();
                     }
 
                     if (inline == MoveLayoutPanel) MoveLayoutPanel.Conceal(false, CloseInline);
-                    else TopBarPopupMotion.Hide(inline, false, CloseInline, slide: inline != QuickSettingsPanel && inline != ResultsPanel);
+                    else TopBarPopupMotion.Hide(inline, false, CloseInline, slide: inline != QuickSettingsPanel && inline != ResultsPanel && inline != OverviewDesktopPanel);
                 }
                 continue;
             }
@@ -2215,7 +2204,7 @@ public sealed partial class TopBarWindow : Window
                 inline.Visibility = Visibility.Visible;
                 inline.IsHitTestVisible = true;
                 if (inline == MoveLayoutPanel) MoveLayoutPanel.Reveal(_themes.ReduceMotion);
-                else TopBarPopupMotion.Show(inline, _themes.ReduceMotion, slide: inline != QuickSettingsPanel && inline != ResultsPanel);
+                else TopBarPopupMotion.Show(inline, _themes.ReduceMotion, slide: inline != QuickSettingsPanel && inline != ResultsPanel && inline != OverviewDesktopPanel);
             }
         }
         if (_overviewVisible && _popupOrder.Count > 0 && !ReferenceEquals(_popupOrder[0], OverviewDesktopPanel))
@@ -2340,7 +2329,7 @@ public sealed partial class TopBarWindow : Window
         }
 
         _nextPopupTopDips = top;
-        return inlineBottom;
+        return OverviewDesktopPanel.Visibility == Visibility.Visible ? inlineBottom + 2 : inlineBottom;
     }
 
     private SearchPopupPlacement ResolveSearchPopupPlacement()

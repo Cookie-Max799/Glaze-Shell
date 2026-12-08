@@ -68,13 +68,17 @@ internal sealed partial class AppSwitcherWindow : Window
     private readonly SolidColorBrush _overviewPrimary = new();
     private readonly SolidColorBrush _overviewSecondary = new();
     private readonly SolidColorBrush _overviewOutline = new();
-    private readonly SolidColorBrush _overviewPreview = new();
     private readonly SolidColorBrush _overviewBase = new();
     private readonly SolidColorBrush _overviewShade = new();
     private global::Windows.UI.Color _overviewSelectedFill;
     private readonly SolidColorBrush _overviewSelectedInk = new();
     private readonly SolidColorBrush _overviewAccent = new();
     private readonly SolidColorBrush _overviewOnAccent = new();
+    internal bool ShowHints { get; set; }
+    private readonly List<(Guid Id, Border Frame, Brush? Original)> _desktopChoices = [];
+    private int _desktopChoice = -1;
+    private int? _tabReturnIndex;
+    internal bool HasDesktopSelection => _desktopChoice >= 0;
     private readonly TextBlock _status = new() { HorizontalAlignment = HorizontalAlignment.Center, FontSize = 12 };
     private readonly Dictionary<(string Monitor, long Window, int ProcessId), Rect> _customBounds = [];
     private readonly Dictionary<string, BitmapImage> _desktopWallpapers = new(StringComparer.OrdinalIgnoreCase);
@@ -191,13 +195,14 @@ internal sealed partial class AppSwitcherWindow : Window
         };
         Grid.SetRow(statusBadge, 1);
         _overviewChrome.Children.Add(statusBadge);
+        statusBadge.Visibility = Visibility.Collapsed;
         _status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
-            statusBadge.Visibility = string.IsNullOrEmpty(_status.Text) ? Visibility.Collapsed : Visibility.Visible);
+            statusBadge.Visibility = string.IsNullOrEmpty(_status.Text) || (!ShowHints && !_status.Text.StartsWith("Не удалось", StringComparison.Ordinal)) ? Visibility.Collapsed : Visibility.Visible);
         _status.Margin = new Thickness(0);
         themes.ApplyFromSettings(root, root);
         SystemBackdrop = themes.CreatePanelBackdrop(PanelSurface.TopBar);
         root.PreviewKeyDown += OnPersistentOverviewTab;
-        root.KeyDown += OnPersistentOverviewKeyDown;
+        root.PreviewKeyDown += OnPersistentOverviewKeyDown;
         Content = root;
         Title = "Glaze Shell — Обзор окон";
         AppWindow.IsShownInSwitchers = false;
@@ -263,6 +268,7 @@ internal sealed partial class AppSwitcherWindow : Window
     public bool ShowOverview(IReadOnlyList<SwitchableWindow> windows, int selectedIndex, MonitorInfo monitor, bool compactDesktopStrip, bool persistent = false)
     {
         if (_presenting) HideOverview();
+        _desktopChoice = -1;
         _persistentOverview = persistent;
         var bounds = monitor.Bounds;
         _scale = monitor.ScaleFactor;
@@ -322,6 +328,7 @@ internal sealed partial class AppSwitcherWindow : Window
     internal Action<int>? PersistentTabRequested { get; set; }
     internal Func<string, global::Windows.UI.Color?>? GetAttachedBarFill { get; set; }
     internal Func<string, OverviewPanelPalette?>? GetAttachedBarPalette { get; set; }
+    internal Func<bool>? IsPointerOverDockPreview { get; set; }
     private OverviewPanelPalette? _attachedPanelPalette;
 
     private void OnPersistentOverviewTab(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
@@ -334,7 +341,6 @@ internal sealed partial class AppSwitcherWindow : Window
             IsOverviewKeyDown(global::Windows.System.VirtualKey.RightWindows)) return;
 
         args.Handled = true;
-        if (_windows.Count == 0) return;
         PersistentTabRequested?.Invoke(IsOverviewKeyDown(global::Windows.System.VirtualKey.Shift) ? -1 : 1);
     }
 
@@ -342,17 +348,87 @@ internal sealed partial class AppSwitcherWindow : Window
         (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(key) &
             global::Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
 
+    private void SelectDesktopChoice(int index)
+    {
+        if (HasDesktopSelection)
+        {
+            var previous = _desktopChoices[_desktopChoice];
+            previous.Frame.BorderBrush = previous.Original;
+            previous.Frame.BorderThickness = new Thickness(1);
+        }
+        _desktopChoice = index;
+        if (HasDesktopSelection)
+        {
+            var frame = _desktopChoices[index].Frame;
+            frame.BorderBrush = _overviewPrimary;
+            frame.BorderThickness = new Thickness(3);
+            _ = DispatcherQueue.TryEnqueue(OnTaskDesktopScrolled);
+            frame.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        }
+        UpdateSelection(snap: true);
+    }
+
+    internal bool NavigateDesktopTab(int selectedIndex, int direction)
+    {
+        if (_desktopChoices.Count == 0) return false;
+        if (HasDesktopSelection)
+        {
+            var next = _desktopChoice + direction;
+            if (_windows.Count == 0) next = (next + _desktopChoices.Count) % _desktopChoices.Count;
+            if (next < 0 || next >= _desktopChoices.Count)
+            {
+                SelectDesktopChoice(-1);
+                var page = direction > 0 ? 0 : (_windows.Count - 1) / _perPage;
+                if (_page != page) ShowPage(page);
+                var tiles = GetTilesInReadingOrder();
+                if (tiles.Count > 0) _tabReturnIndex = (direction > 0 ? tiles[0] : tiles[^1]).Index;
+                return false;
+            }
+            SelectDesktopChoice(next);
+            return true;
+        }
+
+        var order = GetTilesInReadingOrder();
+        if (order.Count > 0 && (direction > 0
+            ? (_page + 1) * _perPage < _windows.Count || order[^1].Index != selectedIndex
+            : _page > 0 || order[0].Index != selectedIndex)) return false;
+        SelectDesktopChoice(direction > 0 ? 0 : _desktopChoices.Count - 1);
+        return true;
+    }
+
     private void OnPersistentOverviewKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
     {
         if (!_persistentOverview || !_presenting || _commitHandoff || _editingDesktop)
             return;
 
+        var control = IsOverviewKeyDown(global::Windows.System.VirtualKey.Control);
+        if (args.Key is global::Windows.System.VirtualKey.Left or global::Windows.System.VirtualKey.Right &&
+            (control || HasDesktopSelection))
+        {
+            args.Handled = true;
+            var direction = args.Key == global::Windows.System.VirtualKey.Left ? -1 : 1;
+            if (!control) NavigateDesktopTab(_selectedIndex, direction);
+            else if (VirtualDesktopStrip.AdjacentDesktop(VirtualDesktopStrip.Read(), direction) is { } target)
+            {
+                if (!IsOverviewKeyDown(global::Windows.System.VirtualKey.Shift)) DesktopSwitchRequested?.Invoke(target);
+                else if (_selectedIndex >= 0 && CanMovePreviewToDesktop?.Invoke() == true &&
+                    MovePreviewToDesktop?.Invoke(_selectedIndex, new OverviewDesktopDrop(target)) != true)
+                    _status.Text = "Не удалось подтвердить перенос окна.";
+            }
+            return;
+        }
         switch (args.Key)
         {
+            case global::Windows.System.VirtualKey.R when !control && !IsOverviewKeyDown(global::Windows.System.VirtualKey.Menu):
+                ResetLayout(_selectedIndex);
+                break;
+            case global::Windows.System.VirtualKey.Enter when HasDesktopSelection:
+                DesktopSwitchRequested?.Invoke(_desktopChoices[_desktopChoice].Id);
+                break;
             case global::Windows.System.VirtualKey.Escape:
                 PersistentDismissRequested?.Invoke();
                 break;
-            case global::Windows.System.VirtualKey.Enter when ReferenceEquals(args.OriginalSource, Content):
+            case global::Windows.System.VirtualKey.Enter:
                 PersistentSelectRequested?.Invoke();
                 break;
             case global::Windows.System.VirtualKey.Left:
@@ -436,6 +512,11 @@ internal sealed partial class AppSwitcherWindow : Window
 
     public int GetTabSelection(int selectedIndex, int direction)
     {
+        if (_tabReturnIndex is { } returnIndex)
+        {
+            _tabReturnIndex = null;
+            return returnIndex;
+        }
         if (_windows.Count <= 1 || _tiles.Count == 0)
         {
             return selectedIndex;
@@ -500,6 +581,7 @@ internal sealed partial class AppSwitcherWindow : Window
 
     public void SetSelection(int selectedIndex)
     {
+        if (HasDesktopSelection) SelectDesktopChoice(-1);
         _selectedIndex = selectedIndex;
         _selectionAnimating = true;
         _selectionAt = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -582,7 +664,7 @@ internal sealed partial class AppSwitcherWindow : Window
         _selectionAnimating = false;
         foreach (var tile in _tiles)
         {
-            var selected = tile.Index == _selectedIndex;
+            var selected = !HasDesktopSelection && tile.Index == _selectedIndex;
             if (tile.IsSelected != selected || snap)
             {
                 tile.IsSelected = selected;
@@ -757,7 +839,6 @@ internal sealed partial class AppSwitcherWindow : Window
         var selection = OverviewContrast.SelectedCaption(fill, highContrast ? ToCore(palette.Primary) : accent);
         _overviewSelectedFill = ToPlatform(selection.Fill);
         _overviewSelectedInk.Color = ToPlatform(selection.Foreground);
-        _overviewPreview.Color = highContrast ? palette.Fill : ToPlatform(GlazeColor.Mix(fill, secondary, 0.09));
         _overviewOutline.Color = highContrast ? palette.Primary : ToPlatform(OverviewContrast.Separator(fill, secondary));
         _overviewAccent.Color = ReadableOutline(palette.Accent, palette.Fill);
         _overviewOnAccent.Color = GlazePalette.OnAccent(_overviewAccent.Color);
@@ -771,6 +852,8 @@ internal sealed partial class AppSwitcherWindow : Window
         if (_persistentOverview)
             _taskDesktopTray.Width = TaskViewGeometry.AttachedTrayWidth(_width, TaskDesktopPreviewWidth, desktops.Count, Gap, Gap);
         if (_hoveredDrop is { EdgeDirection: 0 }) ResetDropHighlight();
+        _desktopChoice = -1;
+        _desktopChoices.Clear();
         _desktopActions.Clear();
         _desktopDropTargets.Clear();
         _currentDesktopDropCard = null;
@@ -1004,6 +1087,7 @@ internal sealed partial class AppSwitcherWindow : Window
                 var frame = new Border
                 {
                     Width = cardWidth,
+                    VerticalAlignment = VerticalAlignment.Top,
                     CornerRadius = new CornerRadius(11),
                     BorderThickness = new Thickness(1),
                     BorderBrush = desktop.IsCurrent ? accent : colors.Outline,
@@ -1017,6 +1101,8 @@ internal sealed partial class AppSwitcherWindow : Window
                             frame.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
                     };
                 }
+                if (!desktop.IsCurrent && desktop.Id is { } choiceId)
+                    _desktopChoices.Add((choiceId, frame, frame.BorderBrush));
                 _desktops.Children.Add(frame);
             }
             else
@@ -1223,6 +1309,8 @@ internal sealed partial class AppSwitcherWindow : Window
     {
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
         ToolTipService.SetToolTip(button, label);
+        button.IsTabStop = false;
+        button.AllowFocusOnInteraction = false;
         button.Click += (_, _) => InvokeDesktopAction(button, action);
         _desktopActions.Add((button, action));
     }
@@ -1585,9 +1673,9 @@ internal sealed partial class AppSwitcherWindow : Window
         var content = new Grid();
         var previewFrame = new Border
         {
-            Margin = new Thickness(5, 5, 5, TitleHeight + 3),
+            Margin = new Thickness(3, 3, 3, TitleHeight + 3),
             CornerRadius = new CornerRadius(8),
-            Background = _overviewPreview,
+            Background = _overviewFill,
             IsHitTestVisible = false,
         };
         content.Children.Add(previewFrame);
@@ -1639,6 +1727,9 @@ internal sealed partial class AppSwitcherWindow : Window
         var down = OverlayWindow.IsLeftButtonDown();
         var wasDown = _leftDown;
         _leftDown = down;
+        // The Dock owns new clicks on its popover while Alt+Tab is open.
+        // Never steal a release from an already-started overview drag.
+        if (down && !wasDown && IsPointerOverDockPreview?.Invoke() == true) return;
         if (!OverlayWindow.TryGetCursorPosition(_hwnd, out var x, out var y))
         {
             if (!down)
@@ -1660,9 +1751,11 @@ internal sealed partial class AppSwitcherWindow : Window
         if (down != wasDown)
         {
             var (button, action) = FindDesktopAction(clientX, clientY);
+            if (down && HasDesktopSelection) SelectDesktopChoice(-1);
             if (down)
             {
                 _desktopActionPressed = button;
+                if (button is not null) return;
             }
             else if (_desktopActionPressed is { } pressedButton)
             {
@@ -2147,6 +2240,11 @@ internal sealed partial class AppSwitcherWindow : Window
 
     private static void ApplyTileBounds(PreviewTile tile, Rect bounds)
     {
+        var aspect = tile.Thumbnail?.AspectRatio ?? (tile.Frame is { Height: > 0 } frame
+            ? frame.Width / (double)frame.Height : tile.PreviewAspect);
+        var preview = OverviewCardLayout.FitPreview(new OverviewCardRect(bounds.X, bounds.Y,
+            Math.Max(1, bounds.Width - 6), Math.Max(1, bounds.Height - TitleHeight - 6)), aspect);
+        bounds = new Rect(preview.X, preview.Y, preview.Width + 6, preview.Height + TitleHeight + 6);
         tile.Bounds = bounds;
         tile.Border.Width = bounds.Width;
         tile.Border.Height = bounds.Height;
@@ -2289,9 +2387,10 @@ internal sealed partial class AppSwitcherWindow : Window
             tile.Fallback.Visibility = Visibility.Collapsed;
         }
 
+        FitSource(tile, thumbnail.AspectRatio);
         var bounds = tile.Bounds;
-        var full = thumbnail.GetFittedBounds(new PixelRect(Pixels(bounds.X + 6),
-            Pixels(CardTop + bounds.Y + 6), Pixels(bounds.Width - 12), Pixels(bounds.Height - TitleHeight - 8)));
+        var full = PixelFromTaskRect(bounds.X + 3, CardTop + bounds.Y + 3,
+            bounds.Width - 6, bounds.Height - TitleHeight - 6);
         tile.FullThumbnailBounds = full;
         SetPreviewFrame(tile, new OverviewCardRect(full.X / _scale - bounds.X,
             full.Y / _scale - CardTop - bounds.Y, full.Width / _scale, full.Height / _scale));
@@ -2371,7 +2470,7 @@ internal sealed partial class AppSwitcherWindow : Window
             return;
         }
 
-        var color = ToCueColor(_overviewPreview.Color);
+        var color = ToCueColor(_overviewFill.Color);
         var repaint = tile.CornerBounds != full || tile.CornerColor != color ||
             !tile.CornerFragments.SequenceEqual(fragments);
         if (!repaint && tile.CornerOpacity == opacity) return;
@@ -2432,8 +2531,8 @@ internal sealed partial class AppSwitcherWindow : Window
 
     private DesktopThumbnail? CreateThumbnail(PreviewTile tile) => DesktopThumbnail.TryCreate(
         _hwnd, (nint)tile.Handle,
-        Pixels(tile.Bounds.X + 6), Pixels(CardTop + tile.Bounds.Y + 6),
-        Pixels(tile.Bounds.Width - 12), Pixels(tile.Bounds.Height - TitleHeight - 8), opacity: 0);
+        Pixels(tile.Bounds.X + 3), Pixels(CardTop + tile.Bounds.Y + 3),
+        Pixels(tile.Bounds.Width - 6), Pixels(tile.Bounds.Height - TitleHeight - 6), opacity: 0);
 
     private static void ClearTileThumbnails(PreviewTile tile)
     {
@@ -2465,12 +2564,19 @@ internal sealed partial class AppSwitcherWindow : Window
         tile.AppliedPreviewFrame = preview;
     }
 
+    private static void FitSource(PreviewTile tile, double aspect)
+    {
+        var bounds = tile.Bounds;
+        if (Math.Abs(bounds.Width - 6 - (bounds.Height - TitleHeight - 6) * aspect) > 1)
+            ApplyTileBounds(tile, bounds);
+    }
+
     private void ShowThumbnailFallback(PreviewTile tile)
     {
         ClearTileThumbnails(tile);
         var aspect = tile.Frame is { Height: > 0 } frame ? frame.Width / (double)frame.Height : tile.PreviewAspect;
-        SetPreviewFrame(tile, OverviewCardLayout.FitPreview(new OverviewCardRect(6, 6,
-            Math.Max(1, tile.Bounds.Width - 12), Math.Max(1, tile.Bounds.Height - TitleHeight - 8)), aspect));
+        if (tile.Frame is not null) FitSource(tile, aspect);
+        SetPreviewFrame(tile, new OverviewCardRect(3, 3, tile.Bounds.Width - 6, tile.Bounds.Height - TitleHeight - 6));
         if (tile.Frame is not null)
         {
             if (tile.Fallback is not null) tile.Fallback.Visibility = Visibility.Collapsed;

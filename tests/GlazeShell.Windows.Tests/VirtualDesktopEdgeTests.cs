@@ -56,6 +56,23 @@ public sealed class VirtualDesktopEdgeTests
     }
 
     [TestMethod]
+    public void MovesOnlyTheDisposableWindowBetweenExistingDesktops()
+    {
+        var slots = VirtualDesktopStrip.Read();
+        if (slots.FirstOrDefault(desktop => desktop.IsCurrent)?.Id is not { } current ||
+            slots.FirstOrDefault(desktop => !desktop.IsCurrent && desktop.CanEdit)?.Id is not { } other)
+        {
+            Assert.Inconclusive("An interactive session with two virtual desktops is required.");
+            return;
+        }
+
+        using var owner = new Win32TestWindow("Window transfer integration");
+        Assert.IsTrue(VirtualDesktopStrip.MatchesWindowProcess(owner.Handle, Environment.ProcessId));
+        Assert.IsTrue(VirtualDesktopStrip.TryTransferWindow(owner.Handle, other));
+        Assert.IsTrue(VirtualDesktopStrip.TryTransferWindow(owner.Handle, current));
+    }
+
+    [TestMethod]
     public void TransferRejectsInvalidOrMismatchedWindowIdentity()
     {
         using var owner = new Win32TestWindow("Window transfer identity");

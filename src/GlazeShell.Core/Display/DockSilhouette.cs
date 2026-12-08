@@ -7,8 +7,11 @@ public static class DockSilhouette
 {
     public const double GlassInsetDips = 13;
     public const int TilePaddingTopDips = 25;
-    public const double TileHoverLiftDips = 8.5;
-    public const double TileHoverScale = 1.4;
+    public const double TileHoverLiftDips = 10;
+    public const double TileHoverScale = 1.65;
+
+    public static double ArtworkTopReserveDips(double tileDips) =>
+        Math.Max(10, Math.Ceiling(TileHoverLiftDips + (TileHoverScale - 1) * tileDips - TilePaddingTopDips + 4));
 
     public static bool HoldsHover(Rectangle dock, int extraX, int extraTop, int x, int y) =>
         x >= dock.Left - extraX && x < dock.Right + extraX &&

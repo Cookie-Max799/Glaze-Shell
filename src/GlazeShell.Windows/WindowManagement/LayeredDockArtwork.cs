@@ -9,6 +9,7 @@ public sealed class LayeredDockArtwork : IDisposable
     private readonly bool _clickThrough;
     private readonly SubclassProcedure _procedure;
     private nint _window;
+    private NativeFileDragHover? _fileDragHover;
     private nint _dc;
     private nint _bitmap;
     private nint _original;
@@ -27,6 +28,7 @@ public sealed class LayeredDockArtwork : IDisposable
 
     internal nint Handle => _window;
     public event Action<int, int, uint, int>? PointerMessage;
+    public event Action<bool>? FileDragHoverChanged;
 
     public bool Present(PixelRect bounds, byte[] premultipliedBgra, byte opacity = 255, bool refreshPixels = true)
     {
@@ -46,6 +48,14 @@ public sealed class LayeredDockArtwork : IDisposable
                 _ = User32.DestroyWindow(_window);
                 _window = 0;
                 return false;
+            }
+            if (FileDragHoverChanged is not null)
+            {
+                try { _fileDragHover = new NativeFileDragHover(_window, active => FileDragHoverChanged?.Invoke(active)); }
+                catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+                {
+                    System.Diagnostics.Trace.WriteLine($"GlazeShell.Dock: native drag hover registration failed. {exception}");
+                }
             }
         }
 
@@ -91,6 +101,7 @@ public sealed class LayeredDockArtwork : IDisposable
     public void Hide()
     {
         if (_visible) OverlayWindow.HideWithoutActivation(_window);
+        _fileDragHover?.Clear();
         _visible = false;
     }
 
@@ -135,6 +146,8 @@ public sealed class LayeredDockArtwork : IDisposable
     public void Dispose()
     {
         Hide();
+        _fileDragHover?.Dispose();
+        _fileDragHover = null;
         if (_window != 0)
         {
             _ = RemoveWindowSubclass(_window, _procedure, 1);

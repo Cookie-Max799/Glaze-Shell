@@ -5,7 +5,7 @@ namespace GlazeShell.Windows.Switching;
 /// <summary>Paints the matte outside the antialiased arc over a rectangular live preview.</summary>
 public static class RoundedThumbnailMask
 {
-    private const int Samples = 4;
+    private const int Samples = 8;
 
     public static void Paint(PixelRect bounds, IReadOnlyList<PixelRect> visible, int radius,
         uint rgb, byte[] premultipliedBgra)

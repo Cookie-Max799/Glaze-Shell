@@ -33,6 +33,7 @@ public sealed class TrayIcon : IDisposable
     /// видимое окно, если главное свёрнуто в трей, и просит работающий экземпляр показать его.
     /// </summary>
     internal const string ActivationMessageName = "GlazeShell.ShowMainWindow";
+    private const string ActivationReceiverProperty = "GlazeShell.ActivationReceiver";
     private const string RecoveryMessageName = "GlazeShell.RestoreWindowsUi";
     private const string RecoveryReceiverProperty = "GlazeShell.UiRecoveryReceiver";
 
@@ -81,6 +82,23 @@ public sealed class TrayIcon : IDisposable
     /// <summary>Просьба завершить приложение (пункт меню «Выход»).</summary>
     public event EventHandler? ExitRequested;
     public event EventHandler? UiRecoveryRequested;
+
+    internal static bool TryRequestOpen(uint processId)
+    {
+        if (processId == 0) return false;
+        var message = User32.RegisterWindowMessage(ActivationMessageName);
+        if (message == 0) return false;
+        var sent = false;
+        User32.EnumWindows((hwnd, parameter) =>
+        {
+            if (User32.GetPropW(hwnd, ActivationReceiverProperty) == 0) return true;
+            _ = User32.GetWindowThreadProcessId(hwnd, out var ownerProcessId);
+            if (ownerProcessId != processId) return true;
+            sent = User32.PostMessage(hwnd, message, 0, 0);
+            return !sent;
+        }, 0);
+        return sent;
+    }
 
     public static bool TryRequestUiRecovery()
     {
@@ -188,6 +206,7 @@ public sealed class TrayIcon : IDisposable
             {
                 _icon = LoadApplicationIcon();
                 added = Volatile.Read(ref _disposed) == 0 && AddIcon();
+                if (added && _activationMessage != 0) _ = User32.SetPropW(_window, ActivationReceiverProperty, 1);
                 if (added && _recoveryMessage != 0) _ = User32.SetPropW(_window, RecoveryReceiverProperty, 1);
             }
 
@@ -215,6 +234,7 @@ public sealed class TrayIcon : IDisposable
             _registered = false;
             if (_window != 0)
             {
+                _ = User32.RemovePropW(_window, ActivationReceiverProperty);
                 _ = User32.RemovePropW(_window, RecoveryReceiverProperty);
                 RemoveIcon();
                 _ = User32.DestroyWindow(_window);

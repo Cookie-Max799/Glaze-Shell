@@ -109,7 +109,8 @@ public sealed class JsonUserDataStoreTests
     public void ResetStartMenuPositionPersistsWithoutChangingOtherSettings()
     {
         using var data = new TempUserData();
-        var source = TempUserData.CreateSettings();
+        var source = GlazeShell.Core.Settings.UserSettingsEditor.With(
+            TempUserData.CreateSettings(), startMenuEdge: StartMenuEdge.Top);
         var positioned = GlazeShell.Core.Settings.UserSettingsEditor.With(source,
             startMenuPosition: new StartMenuPosition(@"\\.\DISPLAY2", 0.25, 0.75, WidthDips: 420, HeightDips: 360));
         var store = data.CreateStore();

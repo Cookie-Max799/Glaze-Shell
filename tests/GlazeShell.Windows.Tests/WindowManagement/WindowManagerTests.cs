@@ -101,15 +101,17 @@ public sealed class WindowManagerTests
     }
 
     [TestMethod]
-    public async Task CloseWindowDestroysIt()
+    public async Task CloseWindowDestroysOnlyTheRequestedWindow()
     {
         using var manager = new WindowManager(CreateEvents());
         using var window = new Win32TestWindow("GlazeShell close window");
+        using var other = new Win32TestWindow("GlazeShell sibling window");
 
         Assert.IsTrue(manager.CloseWindow(window.Id));
         await WaitUntilAsync(() => !User32.IsWindow(window.Handle));
 
         Assert.IsFalse(User32.IsWindow(window.Handle));
+        Assert.IsTrue(User32.IsWindow(other.Handle));
     }
 
     [TestMethod]

@@ -80,8 +80,10 @@ public sealed class SettingsDocument
     public int? StartMenuTransparency { get; set; }
 
     public StartMenuPosition? StartMenuPosition { get; set; }
+    public StartMenuEdge StartMenuEdge { get; set; }
     public bool? OverviewDesktopDrag { get; set; }
     public bool? EdgeDesktopDrag { get; set; }
+    public bool? OverviewHints { get; set; }
 
     /// <summary>
     /// Скрывать панели, пока активно окно Glaze Shell. Отсутствие значения в старом
@@ -180,8 +182,10 @@ public sealed class SettingsDocument
             DockMaxWidthPercent = settings.DockMaxWidthPercent,
             StartMenuTransparency = settings.StartMenuTransparency,
             StartMenuPosition = settings.StartMenuPosition,
+            StartMenuEdge = settings.StartMenuEdge,
             OverviewDesktopDrag = settings.OverviewDesktopDrag,
             EdgeDesktopDrag = settings.EdgeDesktopDrag,
+            OverviewHints = settings.OverviewHints,
             HidePanelsInGlazeShell = settings.HidePanelsInGlazeShell,
             TopBarHidesWithQuickSettings = settings.TopBarHidesWithQuickSettings,
             TopBarVolumePercent = settings.TopBarVolumePercent,
@@ -324,7 +328,8 @@ public static class SettingsDocumentMapper
             document.AltTabRestoreMinimized ?? false,
             document.DockSizePercent ?? UserSettings.DefaultDockSizePercent,
             document.DockMaxWidthPercent ?? UserSettings.DefaultDockMaxWidthPercent,
-            document.StartMenuPosition, document.OverviewDesktopDrag ?? true, document.EdgeDesktopDrag ?? true);
+            document.StartMenuPosition, document.OverviewDesktopDrag ?? true, document.EdgeDesktopDrag ?? true,
+            document.OverviewHints ?? false, document.StartMenuEdge);
         diagnostics = Array.Empty<string>();
         return true;
     }

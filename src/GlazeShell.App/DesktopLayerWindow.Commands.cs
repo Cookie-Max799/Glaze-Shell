@@ -66,7 +66,7 @@ public sealed partial class DesktopLayerWindow
 
     private Flyout CreateItemMenu(DesktopIconViewModel icon)
     {
-        var primary = new StackPanel { Orientation = Orientation.Horizontal };
+        var primary = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
         var secondary = new StackPanel { Spacing = 2 };
         var selection = GetSelection();
         var paths = GetFilePaths(selection);
@@ -159,8 +159,12 @@ public sealed partial class DesktopLayerWindow
         ButtonBase button;
         if (iconOnly)
         {
-            button = new AppBarButton { Icon = new FontIcon { Glyph = glyph }, Label = label,
-                LabelPosition = CommandBarLabelPosition.Collapsed };
+            button = new Button
+            {
+                Content = new FontIcon { Glyph = glyph, FontSize = 15 },
+                Width = 42, Height = 34, CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(0),
+            };
             ToolTipService.SetToolTip(button, label);
         }
         else
@@ -179,12 +183,30 @@ public sealed partial class DesktopLayerWindow
         }
         button.IsEnabled = enabled;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
-        button.Click += async (_, _) =>
-        {
-            _contextFlyout?.Hide();
-            await RunDesktopCommandAsync(execute);
-        };
+        button.Click += (_, _) => DispatchDesktopMenuCommand(execute);
         commands.Add(button);
+    }
+
+    private void DispatchDesktopMenuCommand(Func<Task> execute)
+    {
+        if (_closed) return;
+        var menu = _contextFlyout;
+        if (menu?.IsOpen != true)
+        {
+            _ = RunDesktopCommandAsync(execute);
+            return;
+        }
+
+        // Await the actual flyout close, not just Hide's request. WinUI otherwise
+        // puts a new ContentDialog or external command under the outgoing popup.
+        menu.Closed += OnClosed;
+        menu.Hide();
+
+        void OnClosed(object? sender, object args)
+        {
+            menu.Closed -= OnClosed;
+            if (!_closed) _ = RunDesktopCommandAsync(execute);
+        }
     }
 
     private async Task RefreshDesktopAsync()
@@ -226,7 +248,7 @@ public sealed partial class DesktopLayerWindow
     {
         var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph }, IsEnabled = enabled };
         if (shortcut is not null) item.KeyboardAcceleratorTextOverride = shortcut;
-        item.Click += async (_, _) => await RunDesktopCommandAsync(action);
+        item.Click += (_, _) => DispatchDesktopMenuCommand(action);
         items.Add(item);
     }
 

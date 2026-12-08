@@ -97,6 +97,22 @@ public sealed class ApplicationActivationServiceTests
         Assert.IsTrue(DesktopThumbnail.CanUseLiveSource(window.Handle));
     }
 
+    [TestMethod]
+    public void HostedApplicationUsesNativeWindowOwnerForActivationIdentity()
+    {
+        var candidate = new SwitchableApplicationProvider.Candidate(
+            (nint)234, OwnerProcessId: 456, ApplicationProcessId: 789,
+            Title: string.Empty, IsMinimized: true, GroupId: "uwp:789");
+
+        var window = candidate.ToWindow("Hosted app", "HostedApp.exe", 1.6);
+
+        Assert.AreEqual(234L, window.Handle);
+        Assert.AreEqual(456, window.ProcessId);
+        Assert.AreEqual("Hosted app", window.Title);
+        Assert.AreEqual("HostedApp.exe", window.ExecutablePath);
+        Assert.IsTrue(window.IsMinimized);
+    }
+
     private static bool IsAbove(nint expected, nint window)
     {
         for (var depth = 0; depth < 256 && window != 0; depth++)

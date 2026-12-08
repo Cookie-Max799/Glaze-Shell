@@ -227,6 +227,7 @@ public sealed partial class DockWindow : Window
         DockScroll.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnDockWheel), true);
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnDockMouseButton), true);
         Root.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnDockMouseButton), true);
+        InitializeFileDragHover();
         _settingsChanged = events.Subscribe<SettingsChanged>(OnSettingsChanged);
         _displayChanged = events.Subscribe<DisplayChanged>(OnDisplayChanged);
 
@@ -240,6 +241,7 @@ public sealed partial class DockWindow : Window
         {
             _closed = true;
             _cursorWatch.Stop();
+            DisposeWindowPreviews();
             _cursorWatch.Tick -= OnCursorWatchTick;
             _hoverMotion.Stop();
             DisposeDockArtwork();
@@ -317,6 +319,7 @@ public sealed partial class DockWindow : Window
 
     internal void BeginPanelSwitch()
     {
+        DismissWindowPreviews(immediate: true);
         _windowSwitch.Begin();
         StopRevealWatch();
     }
@@ -326,6 +329,7 @@ public sealed partial class DockWindow : Window
         _windowSwitch.End(dismiss, CursorAtBottomEdge());
         if (dismiss)
         {
+            DismissWindowPreviews(immediate: true);
             _nativeHiddenForHandoff = true;
             OverlayWindow.HideWithoutActivation(_hwnd);
             HideDockArtwork();
@@ -359,6 +363,7 @@ public sealed partial class DockWindow : Window
         _taskViewHidden = hidden;
         if (hidden)
         {
+            DismissWindowPreviews(immediate: true);
             _nativeHiddenForHandoff = true;
             _reveal = _revealTarget = 0;
             _revealUntil = _cursorExitUntil = DateTimeOffset.MinValue;
@@ -906,7 +911,6 @@ public sealed partial class DockWindow : Window
             return;
         }
 
-        _foregroundHwnd = hwnd;
         if (Application.Current is App app && (app.IsStartMenuWindow(hwnd) ||
             (_desktopForeground && processId == _ownProcessId && app.IsPanelWindow(hwnd)) ||
             (processId != _ownProcessId && app.IsReplacedSystemMenu(processId))))
@@ -914,6 +918,7 @@ public sealed partial class DockWindow : Window
             return;
         }
 
+        _foregroundHwnd = hwnd;
         _desktopForeground = (Application.Current as App)?.IsDesktopWindow(hwnd, processId) == true;
         var own = !_desktopForeground && processId == _ownProcessId;
         var foreign = !_desktopForeground && !own && !ShellForeground.IsDesktopOrShellUi(hwnd, processId);
@@ -962,17 +967,21 @@ public sealed partial class DockWindow : Window
         var bounds = new PixelRect(_dockLeft, _dockTop, _dockWidth, _dockHeight);
         var foreground = _foregroundHwnd;
         var desktopAtHandoff = (nint)0;
-        if (_windowSwitch.Closing && OverlayWindow.TryGetForegroundWindow(out foreground, out var processId) &&
-            (Application.Current as App)?.IsDesktopWindow(foreground, processId) == true)
-            desktopAtHandoff = foreground;
+        if (_windowSwitch.Closing && _desktopForeground) desktopAtHandoff = foreground;
         var autoHide = (_ownForeground && _hideInOwnProcess) ||
             (_foreignForeground && (_foregroundHwnd == 0 || ShellForeground.IsTaskSwitchUi(_foregroundHwnd))) ||
             PanelOcclusion.IntersectsWindow(bounds, _movingWindow, _movingBounds) ||
-            (_windowSwitch.Closing && PanelOcclusion.IntersectsWindow(foreground, bounds));
+            (_foreignForeground && PanelOcclusion.IntersectsWindow(foreground, bounds));
 
         if (_windowSwitch.ShouldStayHidden(cursorAtEdge, autoHide ? 0 : desktopAtHandoff))
         {
             SetRevealTarget(0);
+            return;
+        }
+
+        if (_fileSelectorItem is not null)
+        {
+            SetRevealTarget(1);
             return;
         }
 
@@ -1008,7 +1017,7 @@ public sealed partial class DockWindow : Window
         // Пока курсор внутри видимого контура панели или у самой кромки экрана,
         // она держится открытой. Проверка идёт по реальному положению окна,
         // поэтому «невидимый» прямоугольник за краем экрана её не удерживает.
-        if (IsCursorOverPanel() || cursorAtEdge == true)
+        if (IsCursorOverPanel() || IsCursorOverWindowPreviews() || cursorAtEdge == true)
         {
             _cursorExitUntil = now + CursorExitDelay;
         }
@@ -1177,8 +1186,10 @@ public sealed partial class DockWindow : Window
         var inside = OverlayWindow.TryGetCursorScreenPosition(out var screenX, out var screenY) &&
             DockContainsScreenPoint(screenX, screenY);
 
+        ObserveFileDragHover(screenX, screenY, inside);
+        var previewHovered = ObserveWindowPreviews(screenX, screenY, inside);
         SampleDockContrast(inside);
-        var interval = inside ? ActiveCursorInterval : IdleCursorInterval;
+        var interval = inside || previewHovered ? ActiveCursorInterval : IdleCursorInterval;
         if (_cursorWatch.Interval != interval)
         {
             _cursorWatch.Interval = interval;
@@ -1409,6 +1420,7 @@ public sealed partial class DockWindow : Window
 
     private async Task ActivateTileAsync(Border tile, DockItemViewModel item)
     {
+        DismissWindowPreviews(immediate: true);
         try
         {
             PlayPress(tile);
@@ -1569,6 +1581,7 @@ public sealed partial class DockWindow : Window
 
     private void ShowTileContext(Border tile, DockItemViewModel item, Point position)
     {
+        DismissWindowPreviews(immediate: true);
         ResetTiles();
 
         OverlayWindow.SetNonActivating(_hwnd, false);

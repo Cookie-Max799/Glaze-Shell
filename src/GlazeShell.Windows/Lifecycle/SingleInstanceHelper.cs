@@ -80,18 +80,23 @@ public static class SingleInstanceHelper
     public static void ActivateExistingInstance()
     {
         var hwnd = FindMainWindow();
-        if (hwnd != 0)
+        if (hwnd == 0)
         {
-            _ = User32.GetWindowThreadProcessId(hwnd, out var processId);
-            if (processId != 0)
-            {
-                _ = User32.AllowSetForegroundWindow(processId);
-            }
-
-            BringToForeground(hwnd);
+            RequestShowMainWindow();
+            return;
         }
 
-        RequestShowMainWindow();
+        _ = User32.GetWindowThreadProcessId(hwnd, out var processId);
+        if (processId == 0)
+        {
+            return;
+        }
+
+        _ = User32.AllowSetForegroundWindow(processId);
+        if (!TrayIcon.TryRequestOpen(processId))
+        {
+            BringToForeground(hwnd);
+        }
     }
 
     internal static nint FindMainWindow()
@@ -134,77 +139,9 @@ public static class SingleInstanceHelper
             return;
         }
 
-        if (User32.IsIconic(hwnd))
-        {
-            _ = User32.ShowWindowAsync(hwnd, User32.SwRestore);
-        }
-
-        // Окно могло быть скрыто в трей (AppWindow.Hide): показываем его явно, иначе
-        // последующая активация работает с невидимым окном, и пользователь видит только
-        // звук ошибки.
-        _ = User32.ShowWindowAsync(hwnd, User32.SwShow);
-
-        // Поднимаем окно в верх обычного слоя: даже если активация не удалась,
-        // главное окно окажется поверх остальных и его можно будет выбрать.
-        _ = User32.SetWindowPos(
-            hwnd,
-            User32.HwndTop,
-            0,
-            0,
-            0,
-            0,
-            User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate | User32.SwpShowWindow);
-
-        var foreground = User32.GetForegroundWindow();
-        var currentThread = Kernel32.GetCurrentThreadId();
-        var foregroundThread = foreground == 0
-            ? 0
-            : User32.GetWindowThreadProcessId(foreground, out _);
-
-        var attached = foregroundThread != 0 &&
-                       foregroundThread != currentThread &&
-                       !User32.IsHungAppWindow(foreground) &&
-                       User32.AttachThreadInput(currentThread, foregroundThread, true);
-
-        try
-        {
-            _ = User32.SetForegroundWindow(hwnd);
-        }
-        finally
-        {
-            if (attached)
-            {
-                _ = User32.AttachThreadInput(currentThread, foregroundThread, false);
-            }
-        }
-
-        if (User32.GetForegroundWindow() == hwnd)
-        {
-            return;
-        }
-
-        // Foreground lock всё ещё не пустил окно: временно поднимаем его в topmost,
-        // затем возвращаем в обычный слой и просим оболочку переключиться на него.
-        // SwitchToThisWindow не показывает системный звук отказа, в отличие от повторного
-        // SetForegroundWindow.
-        _ = User32.SetWindowPos(
-            hwnd,
-            User32.HwndTopmost,
-            0,
-            0,
-            0,
-            0,
-            User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate | User32.SwpShowWindow);
-        _ = User32.SetWindowPos(
-            hwnd,
-            User32.HwndNotTopmost,
-            0,
-            0,
-            0,
-            0,
-            User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate | User32.SwpShowWindow);
-
-        User32.SwitchToThisWindow(hwnd, true);
+        var showCommand = User32.IsIconic(hwnd) ? User32.SwRestore : User32.SwShow;
+        _ = User32.ShowWindowAsync(hwnd, showCommand);
+        _ = User32.SetForegroundWindow(hwnd);
     }
 
     /// <summary>

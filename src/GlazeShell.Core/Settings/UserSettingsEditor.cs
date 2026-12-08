@@ -65,7 +65,8 @@ public static class UserSettingsEditor
         int? dockSizePercent = null,
         int? dockMaxWidthPercent = null,
         StartMenuPosition? startMenuPosition = null,
-        bool clearStartMenuPosition = false, bool? overviewDesktopDrag = null, bool? edgeDesktopDrag = null)
+        bool clearStartMenuPosition = false, bool? overviewDesktopDrag = null, bool? edgeDesktopDrag = null,
+        bool? overviewHints = null, StartMenuEdge? startMenuEdge = null)
     {
         ArgumentNullException.ThrowIfNull(source);
 
@@ -109,7 +110,9 @@ public static class UserSettingsEditor
             dockSizePercent: dockSizePercent ?? source.DockSizePercent,
             dockMaxWidthPercent: dockMaxWidthPercent ?? source.DockMaxWidthPercent,
             startMenuPosition: clearStartMenuPosition ? null : startMenuPosition ?? source.StartMenuPosition,
+            startMenuEdge: startMenuEdge ?? source.StartMenuEdge,
             overviewDesktopDrag: overviewDesktopDrag ?? source.OverviewDesktopDrag,
-            edgeDesktopDrag: edgeDesktopDrag ?? source.EdgeDesktopDrag);
+            edgeDesktopDrag: edgeDesktopDrag ?? source.EdgeDesktopDrag,
+            overviewHints: overviewHints ?? source.OverviewHints);
     }
 }

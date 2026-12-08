@@ -212,7 +212,7 @@ public static class OverlayWindow
     internal static long DesktopLayerExtendedStyle(long style) =>
         (style & ~(User32.WsExAppWindow | User32.WsExWindowEdge | User32.WsExDlgModalFrame
             | User32.WsExTopmost | User32.WsExClientEdge | User32.WsExStaticEdge))
-            | User32.WsExToolWindow;
+            | User32.WsExToolWindow | User32.WsExNoActivate;
 
     internal static long DesktopLayerFrameStyle(long style) => style & ~(User32.WsCaption | User32.WsThickFrame);
 
@@ -480,6 +480,20 @@ public static class OverlayWindow
         x = cursor.X;
         y = cursor.Y;
         return true;
+    }
+
+    /// <summary>
+    /// Checks the actual window under the mouse, independently of mouse capture.
+    /// A child HWND of the same window is still part of the local desktop.
+    /// </summary>
+    public static bool IsPointerOverAnotherWindow(nint hwnd)
+    {
+        if (hwnd == 0 || !User32.GetCursorPos(out var cursor)) return false;
+        var target = User32.WindowFromPoint(cursor);
+        if (target == 0 || target == hwnd) return false;
+        var root = User32.GetAncestor(target, 2 /* GA_ROOT */);
+        return root != 0 && root != hwnd && !IsDesktopLayer(root) &&
+            User32.GetWindowClassName(root) is not ("" or "Progman" or "WorkerW");
     }
 
     /// <summary>
@@ -777,6 +791,9 @@ public static class OverlayWindow
         ApplyRoundedRegions(hwnd, regions, exactRectangles: false);
 
     public static bool ApplyRoundedRegion(nint hwnd, PixelRegion region, bool redraw)
+        => ApplyRoundedRegion(hwnd, region, redraw, clip: null);
+
+    public static bool ApplyRoundedRegion(nint hwnd, PixelRegion region, bool redraw, PixelRect? clip)
     {
         var rect = region.Bounds;
         if (hwnd == 0 || rect.Width <= 0 || rect.Height <= 0) return false;
@@ -785,6 +802,25 @@ public static class OverlayWindow
         var shape = Gdi32.CreateRoundRectRgn(rect.X, rect.Y, rect.X + rect.Width + 1,
             rect.Y + rect.Height + 1, diameter, diameter);
         if (shape == 0) return false;
+
+        if (clip is { } visible)
+        {
+            var clippingRegion = Gdi32.CreateRectRgn(visible.X, visible.Y,
+                visible.X + visible.Width, visible.Y + visible.Height);
+            if (clippingRegion == 0)
+            {
+                _ = Gdi32.DeleteObject(shape);
+                return false;
+            }
+
+            var result = Gdi32.CombineRgn(shape, shape, clippingRegion, Gdi32.RgnAnd);
+            _ = Gdi32.DeleteObject(clippingRegion);
+            if (result == 0)
+            {
+                _ = Gdi32.DeleteObject(shape);
+                return false;
+            }
+        }
 
         if (User32.SetWindowRgn(hwnd, shape, redraw) != 0) return true;
 

@@ -2,6 +2,7 @@ using System.Collections.Specialized;
 using GlazeShell.App.Presentation;
 using GlazeShell.Core.Display;
 using GlazeShell.Data.Persistence;
+using GlazeShell.Windows.Shell;
 using GlazeShell.Windows.WindowManagement;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -33,11 +34,14 @@ public sealed partial class DesktopLayerWindow
     private string? _lastClickedKey;
     private uint _lastClickTime;
     private Point _lastClickPoint;
+    private (nint Handle, uint ProcessId) _blankClickForeground;
+    private uint? _lastBlankClickTime;
     private bool _sortQueued;
     private ScrollViewer? _gridScroll;
 
     private void InitializeGridInteraction()
     {
+        InitializeFileDrag();
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnGridPointerPressed), true);
         Root.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnGridPointerMoved), true);
         Root.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnGridPointerReleased), true);
@@ -45,7 +49,7 @@ public sealed partial class DesktopLayerWindow
         Root.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(OnGridPointerCanceled), true);
         Root.PointerCaptureLost += (_, e) =>
         {
-            if (ReferenceEquals(e.OriginalSource, Root) && _pointerStart is not null && e.Pointer.PointerId == _pointerId)
+            if (!_nativeFileDrag && ReferenceEquals(e.OriginalSource, Root) && _pointerStart is not null && e.Pointer.PointerId == _pointerId)
                 CancelGridInteraction();
         };
         IconsHost.SizeChanged += (_, _) => ConfigureGrid();
@@ -148,6 +152,9 @@ public sealed partial class DesktopLayerWindow
         e.Handled = true;
         var icon = (sender as FrameworkElement)?.DataContext as DesktopIconViewModel ?? hit;
         _pressedIcon = icon;
+        _blankClickForeground = default;
+        if (icon is null && OverlayWindow.TryGetForegroundWindow(out var foreground, out var processId))
+            _blankClickForeground = (foreground, processId);
         _suppressDesktopTap = true;
         _pointerStart = start;
         _pointerId = e.Pointer.PointerId;
@@ -182,14 +189,24 @@ public sealed partial class DesktopLayerWindow
 
     private void OnGridPointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (_pointerStart is null || e.Pointer.PointerId != _pointerId ||
+        if (_nativeFileDrag || _pointerStart is null || e.Pointer.PointerId != _pointerId ||
             IconsHost.ItemsPanelRoot is not DesktopTilePanel panel ||
             !e.GetCurrentPoint(Root).Properties.IsLeftButtonPressed)
         {
             return;
         }
 
-        if (UpdateGridDrag(panel, e.GetCurrentPoint(panel).Position)) e.Handled = true;
+        var point = e.GetCurrentPoint(panel).Position;
+        if (!UpdateGridDrag(panel, point)) return;
+
+        // A drop on the desktop only changes layout; it must not depend on
+        // WinUI starting a system file drag or resolving StorageItems.
+        if (_dragging && _pressedIcon?.IsDesktopFile == true &&
+            OverlayWindow.IsPointerOverAnotherWindow(_hwnd))
+        {
+            _ = TryStartFileDrag(e.GetCurrentPoint(Root));
+        }
+        e.Handled = true;
     }
 
     private bool UpdateGridDrag(DesktopTilePanel panel, Point point)
@@ -238,7 +255,11 @@ public sealed partial class DesktopLayerWindow
         {
             var offset = geometry.FindFreeOffset(new DesktopGridPoint(dx, dy), selectedPositions, stationary);
             if (offset is not { } free)
+            {
+                _dropPositions = null;
+                DragGuide.Visibility = Visibility.Collapsed;
                 return true;
+            }
             dx = free.X;
             dy = free.Y;
         }
@@ -277,12 +298,13 @@ public sealed partial class DesktopLayerWindow
 
     private void OnGridPointerReleased(object sender, PointerRoutedEventArgs e)
     {
-        if (_pointerStart is null || e.Pointer.PointerId != _pointerId)
+        if (_nativeFileDrag || _pointerStart is null || e.Pointer.PointerId != _pointerId)
         {
             return;
         }
         e.Handled = true;
         DesktopIconViewModel? launch = null;
+        var clickedIcon = _pressedIcon is not null;
         try
         {
             if (IconsHost.ItemsPanelRoot is DesktopTilePanel panel)
@@ -290,18 +312,8 @@ public sealed partial class DesktopLayerWindow
             if (_dragging)
             {
                 _lastClickedKey = null;
-                if (_dropPositions is { } placements)
-                {
-                    var moving = _dragSelection.Select(DesktopTilePanel.Key).ToHashSet(StringComparer.Ordinal);
-                    var changed = placements.Where(p => !_grid.Snap || _grid.AutoArrange || moving.Contains(p.Key))
-                        .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
-                    ChangeGrid(_grid with
-                    {
-                        AutoArrange = false,
-                        Placements = _grid.Placements.Where(p => !changed.ContainsKey(p.Key))
-                            .Concat(changed.Select(p => new DesktopGridPlacement(p.Key, p.Value.X, p.Value.Y, UniformSpacing: true))).ToArray(),
-                    });
-                }
+                if (IconsHost.ItemsPanelRoot is DesktopTilePanel { Geometry: { } geometry })
+                    CommitGridPositions(geometry);
                 if (_pressedIcon is { } icon && IconsHost.ContainerFromItem(icon) is FrameworkElement tile)
                     _ = tile.Focus(FocusState.Pointer);
             }
@@ -315,8 +327,22 @@ public sealed partial class DesktopLayerWindow
             ResetGridInteraction();
             Root.ReleasePointerCapture(e.Pointer);
         }
-        PlaceAtDesktopLevel();
+        if (clickedIcon) PlaceAtDesktopLevel();
         if (launch is not null) _ = ActivateIconAsync(launch);
+    }
+
+    private void CommitGridPositions(DesktopGridGeometry geometry)
+    {
+        if (_dropPositions is not { } placements) return;
+        var moving = _dragSelection.Select(DesktopTilePanel.Key).ToHashSet(StringComparer.Ordinal);
+        var changed = placements.Where(p => !_grid.Snap || _grid.AutoArrange || moving.Contains(p.Key))
+            .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        ChangeGrid(_grid with
+        {
+            AutoArrange = false,
+            Placements = _grid.Placements.Where(p => !changed.ContainsKey(p.Key))
+                .Concat(changed.Select(p => geometry.SavePlacement(p.Key, p.Value, _grid.Snap))).ToArray(),
+        });
     }
 
     private DesktopIconViewModel? ApplyGridClick(PointerPoint pointer)
@@ -325,7 +351,9 @@ public sealed partial class DesktopLayerWindow
         {
             if (!_addToMarquee) IconsHost.SelectedItems.Clear();
             _lastClickedKey = null;
-            _ = IconsHost.Focus(FocusState.Pointer);
+            if (!_addToMarquee && pointer.PointerDeviceType == PointerDeviceType.Mouse &&
+                !OverlayWindow.IsPointerOverAnotherWindow(_hwnd))
+                MinimizeForBlankClick(_blankClickForeground);
             return null;
         }
 
@@ -352,7 +380,14 @@ public sealed partial class DesktopLayerWindow
             IconsHost.SelectedItems.Add(icon);
             _selectionAnchor = icon;
         }
-        _ = container?.Focus(FocusState.Pointer);
+        // An intentional icon selection can own keyboard shortcuts. Empty
+        // desktop clicks above do not take focus from an open application.
+        if (container is not null)
+        {
+            if (!OverlayWindow.IsActiveWindow(_hwnd))
+                _ = OverlayWindow.ActivateForInput(_hwnd, focusTarget: false);
+            _ = container.Focus(FocusState.Pointer);
+        }
 
         var key = DesktopTilePanel.Key(icon);
         var time = unchecked((uint)Environment.TickCount);
@@ -370,9 +405,20 @@ public sealed partial class DesktopLayerWindow
         return null;
     }
 
+    private void MinimizeForBlankClick((nint Handle, uint ProcessId) foreground)
+    {
+        if (foreground.Handle == 0) return;
+        var now = unchecked((uint)Environment.TickCount);
+        if (_lastBlankClickTime is { } last && unchecked(now - last) <= OverlayWindow.DoubleClickTime)
+            return; // A double-click must not minimize the next application.
+
+        if (DesktopActions.TryMinimizeForegroundApplication(foreground.Handle, foreground.ProcessId))
+            _lastBlankClickTime = now;
+    }
+
     private void OnGridPointerCanceled(object sender, PointerRoutedEventArgs e)
     {
-        if (_pointerStart is not null && e.Pointer.PointerId == _pointerId) CancelGridInteraction();
+        if (!_nativeFileDrag && _pointerStart is not null && e.Pointer.PointerId == _pointerId) CancelGridInteraction();
     }
 
     private void CancelGridInteraction()
@@ -391,6 +437,7 @@ public sealed partial class DesktopLayerWindow
         _dropPositions = null;
         _dragSelection = [];
         _pressedIcon = null;
+        _blankClickForeground = default;
         DragGuide.Visibility = Visibility.Collapsed;
     }
 

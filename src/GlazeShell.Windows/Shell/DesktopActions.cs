@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using GlazeShell.Windows.Win32;
+using GlazeShell.Windows.WindowManagement;
 
 namespace GlazeShell.Windows.Shell;
 
@@ -31,6 +32,37 @@ public static class DesktopActions
 
         return taskbar != 0 &&
                User32.PostMessage(taskbar, User32.WmCommand, ShowDesktopCommand, 0);
+    }
+
+    /// <summary>
+    /// Minimizes only the ordinary application sampled at pointer-down. This never
+    /// restores a minimized window or executes the toggle-all Shell command.
+    /// </summary>
+    public static bool TryMinimizeForegroundApplication(nint expectedWindow, uint expectedProcess)
+    {
+        if (!OverlayWindow.TryGetForegroundWindow(out var foreground, out var process) ||
+            foreground != expectedWindow || process != expectedProcess ||
+            !CanMinimizeApplicationWindow(foreground, process))
+            return false;
+
+        return User32.ShowWindowAsync(foreground, User32.SwMinimize);
+    }
+
+    internal static bool CanMinimizeApplicationWindow(nint hwnd, uint process)
+    {
+        if (hwnd == 0 || process == 0 || !User32.IsWindowVisible(hwnd) || User32.IsIconic(hwnd) ||
+            OverlayWindow.IsDesktopLayer(hwnd) || OverlayWindow.IsGlazeToolWindow(hwnd) ||
+            User32.GetWindow(hwnd, User32.GwOwner) != 0)
+            return false;
+
+        const long minimizeBox = 0x00020000L;
+        const long child = 0x40000000L;
+        const long disabled = 0x08000000L;
+        var style = User32.GetWindowLongPtr(hwnd, User32.GwlStyle);
+        var exStyle = User32.GetWindowLongPtr(hwnd, User32.GwlExStyle);
+        return (style & (minimizeBox | child | disabled)) == minimizeBox &&
+            (exStyle & (User32.WsExToolWindow | User32.WsExNoActivate)) == 0 &&
+            User32.GetWindowClassName(hwnd) is not ("" or "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd");
     }
 
     public static bool ToggleDesktop()
