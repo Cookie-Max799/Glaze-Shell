@@ -18,7 +18,7 @@ namespace GlazeShell.App;
 public sealed partial class DockWindow
 {
     private readonly HashSet<FrameworkElement> _raisedDockTiles = [];
-    private readonly ConditionalWeakTable<WriteableBitmap, DockArtwork> _dockIconPixels = new();
+    private readonly ConditionalWeakTable<WriteableBitmap, DockArtworkMipMap> _dockIconPixels = new();
     private readonly ConditionalWeakTable<FrameworkElement, CapturedDockArtwork> _fallbackArtwork = new();
     private readonly HashSet<FrameworkElement> _capturingArtwork = [];
     private readonly List<Border> _artworkTargets = [];
@@ -155,7 +155,7 @@ public sealed partial class DockWindow
         }
     }
 
-    private void RenderDockArtwork(Border tile, FrameworkElement element, DockArtwork artwork,
+    private void RenderDockArtwork(Border tile, FrameworkElement element, DockArtworkMipMap artwork,
         DrawingRect viewport, int side, int topReserve)
     {
         var area = element.TransformToVisual(Root).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
@@ -165,8 +165,9 @@ public sealed partial class DockWindow
         var bounds = new DrawingRectF((float)((area.X + (area.Width - width) / 2) * _deviceScale + side),
             (float)((area.Y + (area.Height - height) / 2) * _deviceScale + topReserve),
             (float)(width * _deviceScale), (float)(height * _deviceScale));
+        var sampled = artwork.SelectLevel(bounds.Width, bounds.Height);
         if (DockArtworkBlend.Render(_dockArtworkCanvas, _artworkWidth, bounds, viewport,
-            default, 0, artwork.Pixels, artwork.Width, artwork.Height, tile.Opacity, paintInsideGlass: true,
+            default, 0, sampled.Pixels, sampled.Width, sampled.Height, tile.Opacity, paintInsideGlass: true,
             owners: _dockArtworkOwners, owner: _artworkTargets.Count + 1))
         {
             _frameMirrors.Add(element);
@@ -198,7 +199,7 @@ public sealed partial class DockWindow
         element is Image image ? image.Source : element.DataContext;
 
     private bool TryGetCapturedArtwork(FrameworkElement element,
-        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out DockArtwork? artwork)
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out DockArtworkMipMap? artwork)
     {
         artwork = _fallbackArtwork.TryGetValue(element, out var cached) &&
             ReferenceEquals(cached.Source, ArtworkIdentity(element)) ? cached.Image : null;
@@ -236,7 +237,7 @@ public sealed partial class DockWindow
             }
             _fallbackArtwork.Remove(element);
             _fallbackArtwork.Add(element, new CapturedDockArtwork(source,
-                new DockArtwork(bitmap.PixelWidth, bitmap.PixelHeight, buffer)));
+                new DockArtworkMipMap(bitmap.PixelWidth, bitmap.PixelHeight, buffer)));
             if (_raisedDockTiles.Count > 0) RefreshDockRegion();
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
@@ -258,12 +259,12 @@ public sealed partial class DockWindow
         return false;
     }
 
-    private static DockArtwork ReadArtwork(WriteableBitmap image)
+    private static DockArtworkMipMap ReadArtwork(WriteableBitmap image)
     {
         var buffer = new byte[checked(image.PixelWidth * image.PixelHeight * 4)];
         using var stream = image.PixelBuffer.AsStream();
         stream.ReadExactly(buffer);
-        return new DockArtwork(image.PixelWidth, image.PixelHeight, buffer);
+        return new DockArtworkMipMap(image.PixelWidth, image.PixelHeight, buffer);
     }
 
     private IEnumerable<FrameworkElement> VisibleMovingTiles()
@@ -378,6 +379,5 @@ public sealed partial class DockWindow
 
     private sealed record DockPressTarget(Border Tile, DockItemViewModel Item);
 
-    private sealed record DockArtwork(int Width, int Height, byte[] Pixels);
-    private sealed record CapturedDockArtwork(object? Source, DockArtwork Image);
+    private sealed record CapturedDockArtwork(object? Source, DockArtworkMipMap Image);
 }

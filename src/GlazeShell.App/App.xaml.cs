@@ -549,7 +549,6 @@ public partial class App : Application
                 _desktopLayer.OpenGlazeSettings = OpenSettings;
                 _desktopLayer.PinToDock = TryPinToDock;
                 _desktopLayer.GetDockTileBounds = id => _dock?.GetPinnedTileBounds(id);
-                _desktopLayer.PlayLaunchTransition = _safeMode ? null : PlayWindowTransitionAsync;
             }
             else
             {
@@ -587,7 +586,7 @@ public partial class App : Application
             controller.DockBounds = () => _taskViewVisible ? null : _dock?.OverviewBounds;
             controller.IsPointerOverDockPreview = () => _dock?.IsCursorOverWindowPreviews() == true;
             controller.KeepPanelsAbove = KeepPanelsAbove;
-            controller.PlayWindowTransition = PlayWindowTransitionAsync;
+            controller.PlayWindowTransition = (handle, origin, kind) => PlayWindowTransitionAsync(handle, origin, kind);
             controller.HasCompactDesktopStrip = monitor => _topBar?.IsOnMonitor(monitor.Id) == true;
             controller.FindTopBarDesktop = (x, y) => _topBar?.FindOverviewDesktop(x, y);
             controller.HighlightTopBarDesktop = desktop => _topBar?.HighlightOverviewDropTarget(desktop);
@@ -1486,13 +1485,15 @@ public partial class App : Application
         _ = DesktopActions.ToggleDesktop();
     }
 
-    private Task PlayWindowTransitionAsync(nint handle, PixelRect? origin, WindowTransitionKind kind)
+    private Task PlayWindowTransitionAsync(nint handle, PixelRect? origin, WindowTransitionKind kind,
+        Func<bool>? canLand = null, Func<Task>? land = null, string? title = null,
+        Microsoft.UI.Xaml.Media.ImageSource? snapshot = null)
     {
         if (_safeMode) return Task.CompletedTask;
         try
         {
             _windowTransition ??= new WindowTransitionWindow();
-            return _windowTransition.PlayAsync(handle, origin, kind);
+            return _windowTransition.PlayAsync(handle, origin, kind, canLand, land, title, snapshot);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {

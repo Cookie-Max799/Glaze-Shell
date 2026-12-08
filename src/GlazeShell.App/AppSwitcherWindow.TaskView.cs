@@ -14,8 +14,12 @@ internal sealed partial class AppSwitcherWindow
 {
     private readonly List<TaskDesktopScene> _taskDesktopScenes = [];
     private readonly Border _taskDesktopTray = new();
+    private readonly Microsoft.UI.Xaml.Shapes.Path _taskDesktopTrayShape = new() { IsHitTestVisible = false };
     private readonly Border _taskDesktopHeader = new();
     private const double TaskDesktopCaptionHeight = 30;
+    private const double TaskDesktopSelectedScale = 1.06;
+    private readonly Dictionary<Border, (CompositeTransform Transform, double From, double To, long Started)> _taskDesktopZooms = [];
+    private UiFrameLoop? _taskDesktopZoomLoop;
     private readonly LinearGradientBrush _taskDesktopTrayFill = new()
     {
         StartPoint = new Point(0.5, 0),
@@ -25,12 +29,13 @@ internal sealed partial class AppSwitcherWindow
     private void AttachTaskDesktopTray(Grid root)
     {
         _taskDesktopTrayFill.GradientStops.Add(new GradientStop { Offset = 0 });
-        _taskDesktopTrayFill.GradientStops.Add(new GradientStop { Offset = 0.20 });
+        _taskDesktopTrayFill.GradientStops.Add(new GradientStop { Offset = 0.10 });
         _taskDesktopTrayFill.GradientStops.Add(new GradientStop { Offset = 1 });
 
-        _taskDesktopTray.Background = _taskDesktopTrayFill;
-        _taskDesktopTray.CornerRadius = new CornerRadius(0, 0, 18, 18);
-        _taskDesktopTray.Margin = new Thickness(0, TaskViewGeometry.TopBarHeight, 0, 6);
+        _taskDesktopTrayShape.Fill = _taskDesktopTrayFill;
+        _taskDesktopTray.Child = _taskDesktopTrayShape;
+        _taskDesktopTray.SizeChanged += (_, _) => UpdateTaskDesktopTrayOutline();
+        _taskDesktopTray.Margin = new Thickness(0, TaskViewGeometry.TrayTop, 0, 4);
         _taskDesktopTray.HorizontalAlignment = HorizontalAlignment.Center;
         _taskDesktopTray.IsHitTestVisible = false;
         _taskDesktopTray.Visibility = Visibility.Collapsed;
@@ -56,25 +61,99 @@ internal sealed partial class AppSwitcherWindow
         root.Children.Add(_taskDesktopHeader);
     }
 
+    private void UpdateTaskDesktopTrayOutline()
+    {
+        var width = _taskDesktopTray.ActualWidth;
+        var height = _taskDesktopTray.ActualHeight;
+        if (width <= 0 || height <= 0) return;
+
+        var shoulder = Math.Min(14, width / 8);
+        var radius = Math.Min(18, Math.Min((width - 2 * shoulder) / 2, height / 3));
+        var figure = new PathFigure { StartPoint = new Point(0, 0), IsClosed = true, IsFilled = true };
+        void Line(double x, double y) => figure.Segments.Add(new LineSegment { Point = new Point(x, y) });
+        void Curve(double cx, double cy, double x, double y) => figure.Segments.Add(
+            new QuadraticBezierSegment { Point1 = new Point(cx, cy), Point2 = new Point(x, y) });
+
+        Line(width, 0);
+        Curve(width - shoulder, 0, width - shoulder, shoulder);
+        Line(width - shoulder, height - radius);
+        Curve(width - shoulder, height, width - shoulder - radius, height);
+        Line(shoulder + radius, height);
+        Curve(shoulder, height, shoulder, height - radius);
+        Line(shoulder, shoulder);
+        Curve(shoulder, 0, 0, 0);
+        var outline = new PathGeometry();
+        outline.Figures.Add(figure);
+        _taskDesktopTrayShape.Data = outline;
+    }
+
     private void SetTaskDesktopTrayPalette(global::Windows.UI.Color fill, global::Windows.UI.Color? attachedFill, bool highContrast)
     {
         var stops = _taskDesktopTrayFill.GradientStops;
         var tint = highContrast ? fill : attachedFill ?? fill;
         var alpha = highContrast || !_themes.TransparencyEnabled ? byte.MaxValue :
             attachedFill?.A ?? GlazeShell.App.Theming.GlazePalette.GlassAlphaFor(_themes.TopBarTransparency);
-        stops[0].Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(tint, alpha);
-        stops[1].Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(tint, (byte)(alpha + (255 - alpha) * 0.08));
+        stops[0].Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(tint, (byte)(alpha * 0.72));
+        stops[1].Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(tint, alpha);
         stops[2].Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(tint, (byte)(alpha + (255 - alpha) * 0.16));
     }
 
     private double TaskDesktopPreviewWidth => Math.Min(Math.Clamp(_width * 0.21, 208, 280),
         Math.Max(1, _width - 2 * (Gap + TaskViewGeometry.TrayPadding)));
     private double TaskDesktopPreviewHeight => Math.Clamp(TaskDesktopPreviewWidth * _height / Math.Max(1, _width) + 18, 110, 178);
-    private double TaskDesktopStripHeight => TaskViewGeometry.PreviewTop + TaskDesktopPreviewHeight + TaskDesktopCaptionHeight + 14;
+    private double TaskDesktopStripHeight => TaskViewGeometry.PreviewTop + TaskDesktopPreviewHeight + TaskDesktopCaptionHeight + 22;
+
+    private void AnimateTaskDesktopChoice(Border frame, bool selected)
+    {
+        if (frame.RenderTransform is not CompositeTransform transform)
+        {
+            frame.RenderTransformOrigin = new Point(0.5, 0);
+            transform = new CompositeTransform();
+            frame.RenderTransform = transform;
+        }
+
+        var target = selected ? TaskDesktopSelectedScale : 1;
+        if (_themes.ReduceMotion)
+        {
+            _taskDesktopZooms.Remove(frame);
+            transform.ScaleX = transform.ScaleY = target;
+            RefreshTaskViewThumbnails(resample: false);
+            return;
+        }
+
+        _taskDesktopZooms[frame] = (transform, transform.ScaleX, target, System.Diagnostics.Stopwatch.GetTimestamp());
+        _taskDesktopZoomLoop ??= new UiFrameLoop(DispatcherQueue, RenderTaskDesktopZoom);
+        _taskDesktopZoomLoop.Start();
+    }
+
+    private void RenderTaskDesktopZoom()
+    {
+        foreach (var (frame, zoom) in _taskDesktopZooms.ToArray())
+        {
+            var progress = UiFrameLoop.Progress(zoom.Started, 175);
+            var eased = 1 - Math.Pow(1 - progress, 3);
+            zoom.Transform.ScaleX = zoom.Transform.ScaleY = zoom.From + (zoom.To - zoom.From) * eased;
+            if (progress >= 1) _taskDesktopZooms.Remove(frame);
+        }
+        RefreshTaskViewThumbnails(resample: false);
+        if (_taskDesktopZooms.Count == 0) _taskDesktopZoomLoop?.Stop();
+    }
+
+    private static void ClipTaskDesktopCard(FrameworkElement preview)
+    {
+        var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(preview);
+        var clip = visual.Compositor.CreateRoundedRectangleGeometry();
+        clip.CornerRadius = new System.Numerics.Vector2(11);
+        visual.Clip = visual.Compositor.CreateGeometricClip(clip);
+        void ResizeClip() =>
+            clip.Size = new System.Numerics.Vector2((float)preview.ActualWidth, (float)preview.ActualHeight);
+        preview.SizeChanged += (_, _) => ResizeClip();
+        ResizeClip();
+    }
 
     private Canvas BuildTaskDesktopScene(IReadOnlyList<DesktopWindowInfo> windows, DesktopCardBrushes palette)
     {
-        var surface = new Canvas { Margin = new Thickness(8, 8, 8, 28), IsHitTestVisible = false };
+        var surface = new Canvas { Margin = new Thickness(10, 10, 10, 29), IsHitTestVisible = false, UseLayoutRounding = true };
         var scene = new TaskDesktopScene(surface);
         _taskDesktopScenes.Add(scene);
         var placeholderFill = _themes.HighContrast ? palette.Fill : new SolidColorBrush(
@@ -85,8 +164,8 @@ internal sealed partial class AppSwitcherWindow
             var placeholder = new Border
             {
                 Background = placeholderFill,
-                BorderBrush = palette.Outline,
-                BorderThickness = new Thickness(1),
+                BorderBrush = _themes.HighContrast ? palette.Outline : null,
+                BorderThickness = new Thickness(_themes.HighContrast ? 1 : 0),
                 CornerRadius = new CornerRadius(3),
                 Visibility = Visibility.Collapsed,
                 Child = CreateDesktopWindowIcon(window, size: 12, foreground: palette.Primary),
@@ -114,6 +193,8 @@ internal sealed partial class AppSwitcherWindow
 
     private void ClearTaskDesktopScenes()
     {
+        _taskDesktopZoomLoop?.Stop();
+        _taskDesktopZooms.Clear();
         foreach (var scene in _taskDesktopScenes)
             foreach (var source in scene.Windows)
                 source.DisposeThumbnails();
@@ -133,7 +214,7 @@ internal sealed partial class AppSwitcherWindow
         }
 
         var root = (UIElement)Content;
-        var inset = Gap + TaskViewGeometry.TrayPadding;
+        var inset = Gap;
         var viewport = _desktopScroll.TransformToVisual(root).TransformBounds(
             new Rect(inset, TaskViewGeometry.PreviewTop, Math.Max(0, _desktopScroll.ActualWidth - 2 * inset),
                 Math.Max(0, _desktopScroll.ActualHeight - TaskViewGeometry.PreviewTop)));
@@ -146,13 +227,16 @@ internal sealed partial class AppSwitcherWindow
             if (surface.ActualWidth <= 0 || surface.ActualHeight <= 0) continue;
             var desktop = TaskViewGeometry.Fit(monitor, new DrawingRectF(0, 0,
                 (float)surface.ActualWidth, (float)surface.ActualHeight));
-            var origin = surface.TransformToVisual(root).TransformPoint(new Point(0, 0));
-            if (origin.X >= viewport.Right || origin.X + surface.ActualWidth <= viewport.Left)
+            var screenBounds = surface.TransformToVisual(root).TransformBounds(
+                new Rect(0, 0, surface.ActualWidth, surface.ActualHeight));
+            if (screenBounds.X >= viewport.Right || screenBounds.Right <= viewport.Left)
             {
                 foreach (var source in scene.Windows) source.DisposeThumbnails();
                 continue;
             }
 
+            var sx = screenBounds.Width / surface.ActualWidth;
+            var sy = screenBounds.Height / surface.ActualHeight;
             foreach (var source in scene.Windows)
             {
                 if (resample || !source.Measured)
@@ -186,12 +270,12 @@ internal sealed partial class AppSwitcherWindow
                     var visible = DrawingRectF.Intersect(projected, desktop);
                     if (visible.Width >= 2 && visible.Height >= 2)
                     {
-                        source.Full = PixelFromTaskRect(origin.X + projected.X, origin.Y + projected.Y,
-                            projected.Width, projected.Height);
-                        var left = Math.Max(origin.X + visible.Left, viewport.Left);
-                        var top = Math.Max(origin.Y + visible.Top, viewport.Top);
-                        var right = Math.Min(origin.X + visible.Right, viewport.Right);
-                        var bottom = Math.Min(origin.Y + visible.Bottom, viewport.Bottom);
+                        source.Full = PixelFromTaskRect(screenBounds.X + projected.X * sx, screenBounds.Y + projected.Y * sy,
+                            projected.Width * sx, projected.Height * sy);
+                        var left = Math.Max(screenBounds.X + visible.Left * sx, viewport.Left);
+                        var top = Math.Max(screenBounds.Y + visible.Top * sy, viewport.Top);
+                        var right = Math.Min(screenBounds.X + visible.Right * sx, viewport.Right);
+                        var bottom = Math.Min(screenBounds.Y + visible.Bottom * sy, viewport.Bottom);
                         if (right > left && bottom > top)
                             source.Visible = PixelFromTaskRect(left, top, right - left, bottom - top);
 

@@ -735,10 +735,14 @@
                     </ListView>
 
                     <TextBlock
-                        Margin="14,18"
-                        HorizontalAlignment="Center"
+                        x:Name="SearchStatusLabel"
+                        Margin="14,4"
+                        HorizontalAlignment="Stretch"
                         VerticalAlignment="Center"
                         FontSize="13"
+                        TextAlignment="Center"
+                        TextWrapping="Wrap"
+                        AutomationProperties.LiveSetting="Polite"
                         Foreground="{StaticResource GlazePanelTextSecondaryBrush}"
                         Text="{x:Bind ViewModel.SearchMessage, Mode=OneWay}"
                         Visibility="{x:Bind ViewModel.ShowSearchMessage, Mode=OneWay}" />

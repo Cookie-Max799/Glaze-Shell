@@ -50,17 +50,19 @@ public sealed partial class DesktopLayerWindow
         var fileExists = !string.IsNullOrEmpty(path) && File.Exists(path);
         var state = new WallpaperState(appearance, monitor, surface, scale,
             fileExists ? File.GetLastWriteTimeUtc(path!) : DateTime.MinValue);
-        if (_wallpaperState == state) return;
+        RefreshDesktopLabelPalette();
+        if (_wallpaperState == state)
+        {
+            RefreshDesktopLabels();
+            return;
+        }
         _wallpaperState = state;
+        _labelSample = null;
         var color = appearance.Color;
         var background = new Core.Theming.GlazeColor((byte)color, (byte)(color >> 8), (byte)(color >> 16));
         WallpaperSurface.Background = new SolidColorBrush(Color.FromArgb(255, background.R, background.G, background.B));
-        var luminance = (fileExists ? DesktopWallpaper.Luminance : null) ?? background.RelativeLuminance;
-        var darkLabels = luminance >= 0.30;
-        ((SolidColorBrush)Root.Resources["DesktopLabelForeground"]).Color = darkLabels
-            ? Color.FromArgb(255, 24, 19, 34) : Color.FromArgb(255, 255, 252, 250);
-        ((SolidColorBrush)Root.Resources["DesktopLabelShadow"]).Color = darkLabels
-            ? Color.FromArgb(217, 255, 255, 255) : Color.FromArgb(217, 26, 20, 34);
+        _labelBase = background;
+        RefreshDesktopLabels();
         WallpaperSurface.Clip = new RectangleGeometry
         {
             Rect = new global::Windows.Foundation.Rect(0, 0, monitor.Width / scale, monitor.Height / scale),
@@ -78,6 +80,7 @@ public sealed partial class DesktopLayerWindow
         };
         WallpaperImage.Source = null;
         if (!fileExists) return;
+        _ = LoadDesktopLabelSampleAsync(state, path!);
         if (appearance.Placement == WallpaperPlacement.Tile)
         {
             _ = LoadTiledWallpaperAsync(state, path!);

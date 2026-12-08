@@ -169,15 +169,17 @@ public sealed partial class NetworkPanelWindow : Window
     }
 
     /// <summary>Сдвигает панель вместе с верхней полосой при её выезде или автоскрытии.</summary>
-    public void ShiftBy(int deltaPx)
+    internal int PopupAnchorX { get; private set; }
+
+    public void ShiftBy(int deltaPx, int deltaX = 0)
     {
-        if (_closed || deltaPx == 0 || !_presented)
+        if (_closed || (deltaPx == 0 && deltaX == 0) || !_presented)
         {
             return;
         }
 
         var bounds = AppWindow.Position;
-        AppWindow.Move(new PointInt32(bounds.X, bounds.Y + deltaPx));
+        AppWindow.Move(new PointInt32(bounds.X + deltaX, bounds.Y + deltaPx));
     }
 
     private void DismissIfDeactivated()
@@ -234,6 +236,7 @@ public sealed partial class NetworkPanelWindow : Window
         var x = Math.Clamp(iconX - (width / 2), screenLeft + margin, screenLeft + screenWidth - width - margin);
         if (!_presented && _themes.TransparencyEnabled && !_themes.HighContrast)
             _backdropSample = GlazeShell.Windows.SystemStatus.ScreenLuminance.Sample(x, popupTop, width, height);
+        PopupAnchorX = x;
         AppWindow.MoveAndResize(new RectInt32(x, popupTop, width, height));
         _preparedWidth = Math.Max(1, width);
         _preparedHeight = Math.Max(1, height);

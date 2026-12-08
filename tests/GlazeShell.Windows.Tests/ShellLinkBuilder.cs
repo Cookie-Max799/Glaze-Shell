@@ -40,6 +40,8 @@ internal sealed class ShellLinkBuilder
 
     public int IconIndex { get; set; }
 
+    internal bool WriteUtf8LinkInfo { get; set; }
+
     public static ShellLinkBuilder WithLinkInfo() => new(false, true);
 
     public static ShellLinkBuilder WithLinkInfoAndTargetIdList() => new(false, true, includeTargetIdList: true);
@@ -80,7 +82,7 @@ internal sealed class ShellLinkBuilder
 
         if (_includeTarget && !_useRelativePath)
         {
-            body.AddRange(BuildLinkInfo(targetPath));
+            body.AddRange(BuildLinkInfo(targetPath, WriteUtf8LinkInfo));
         }
 
         AppendString(body, name);
@@ -115,11 +117,11 @@ internal sealed class ShellLinkBuilder
         return idList;
     }
 
-    private static byte[] BuildLinkInfo(string localBasePath)
+    private static byte[] BuildLinkInfo(string localBasePath, bool writeUtf8)
     {
         // Windows хранит LocalBasePath по ANSI-смещению в однобайтовой кодировке,
         // а CommonPathSuffix оставляет пустым (MS-SHLLINK, раздел LinkInfo).
-        var basePathBytes = ToAnsi(localBasePath);
+        var basePathBytes = writeUtf8 ? Encoding.UTF8.GetBytes(localBasePath + "\0") : ToAnsi(localBasePath);
         var suffixBytes = new byte[] { 0 };
 
         var basePathOffset = LinkInfoHeaderSize;

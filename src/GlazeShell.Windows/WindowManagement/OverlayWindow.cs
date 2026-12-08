@@ -787,6 +787,30 @@ public static class OverlayWindow
     /// Придаёт окну форму набора скруглённых прямоугольников, каждый со своим радиусом.
     /// Возвращает <c>false</c>, если маску задать не удалось: тогда окно остаётся прямоугольным.
     /// </summary>
+    public static bool ApplyRevealCutout(nint hwnd, int width, int height, PixelRect cutout)
+    {
+        var shape = Gdi32.CreateRectRgn(0, 0, width, height);
+        if (shape == 0) return false;
+        var hole = Gdi32.CreateRectRgn(cutout.X, cutout.Y, cutout.X + cutout.Width, cutout.Y + cutout.Height);
+        try
+        {
+            if (hole == 0 || Gdi32.CombineRgn(shape, shape, hole, Gdi32.RgnDiff) == 0 ||
+                User32.SetWindowRgn(hwnd, shape, true) == 0)
+                return false;
+
+            shape = 0;
+            return true;
+        }
+        finally
+        {
+            if (hole != 0) _ = Gdi32.DeleteObject(hole);
+            if (shape != 0) _ = Gdi32.DeleteObject(shape);
+        }
+    }
+
+    public static bool ResetRevealCutout(nint hwnd, int width, int height) =>
+        ApplyRoundedRegions(hwnd, [new PixelRegion(new PixelRect(0, 0, width, height), 0)], exactRectangles: true);
+
     public static bool ApplyRoundedRegions(nint hwnd, IReadOnlyList<PixelRegion> regions) =>
         ApplyRoundedRegions(hwnd, regions, exactRectangles: false);
 

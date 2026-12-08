@@ -61,7 +61,7 @@ public sealed class DesktopGridGeometryTests
         var regular = new DesktopGridGeometry(width, height, 0, 48, 8);
         var aligned = new DesktopGridGeometry(width, height, 64, 48, 8, 205, 402, 240, 70);
         var lastVisibleCell = (regular.Rows - 1) * aligned.Columns;
-        var old = regular.At(lastVisibleCell);
+        var old = new DesktopGridPoint(0, (regular.Rows - 1) * (regular.TileHeight + 8));
         var bottom = aligned.At(lastVisibleCell);
         var overflow = aligned.At(lastVisibleCell + aligned.Columns);
 
@@ -102,11 +102,12 @@ public sealed class DesktopGridGeometryTests
         var geometry = new DesktopGridGeometry(651, 415, 0, iconSize, spacing, 205, 310, 240, 105);
         var withoutDock = new DesktopGridGeometry(689, 443, 0, iconSize, spacing);
 
-        Assert.AreEqual(spacing, geometry.StepX - geometry.TileWidth, 0.000001);
+        Assert.IsGreaterThanOrEqualTo(spacing - 0.000001, geometry.StepX - geometry.TileWidth);
         Assert.IsGreaterThanOrEqualTo(spacing - 0.000001, geometry.StepY - geometry.TileHeight);
-        Assert.AreEqual(withoutDock.StepX, geometry.StepX);
-        Assert.IsGreaterThanOrEqualTo(withoutDock.StepY, geometry.StepY);
-        Assert.IsLessThanOrEqualTo(651, geometry.At(geometry.Columns - 1).X + geometry.TileWidth);
+        Assert.AreEqual(0, geometry.At(0).X, 0.000001);
+        Assert.AreEqual(651, geometry.At(geometry.Columns - 1).X + geometry.TileWidth, 0.000001);
+        Assert.AreEqual(689, withoutDock.At(withoutDock.Columns - 1).X + withoutDock.TileWidth, 0.000001);
+        Assert.AreEqual(443, withoutDock.At((withoutDock.Rows - 1) * withoutDock.Columns).Y + withoutDock.TileHeight, 0.000001);
         for (var row = 0; row < geometry.Rows; row++)
         for (var column = 0; column < geometry.Columns; column++)
         {
@@ -118,6 +119,47 @@ public sealed class DesktopGridGeometryTests
             Assert.AreEqual(cell, geometry.Cell(point));
         }
         Assert.AreEqual(415, geometry.At((geometry.Rows - 1) * geometry.Columns).Y + geometry.TileHeight, 0.000001);
+    }
+
+    [TestMethod]
+    [DataRow(36, 4)]
+    [DataRow(36, 16)]
+    [DataRow(48, 4)]
+    [DataRow(48, 8)]
+    [DataRow(48, 16)]
+    [DataRow(68, 4)]
+    [DataRow(68, 16)]
+    public void CornerCellsReachSameMarginsAndLegacyRightColumnRemainsRight(int iconSize, int spacing)
+    {
+        const double width = 1512.4;
+        const double height = 802.6;
+        var grid = new DesktopGridGeometry(width, height, 23, iconSize, spacing, 536, 737, 440, 65.6);
+        var visibleRows = (int)Math.Floor((height + spacing) / (grid.TileHeight + spacing));
+        var left = grid.At((visibleRows - 1) * grid.Columns);
+        var right = grid.At(visibleRows * grid.Columns - 1);
+        Assert.AreEqual(left.X, width - right.X - grid.TileWidth, 0.000001);
+        Assert.AreEqual(height, right.Y + grid.TileHeight, 0.000001);
+        Assert.IsFalse(grid.OverlapsExclusion(left));
+        Assert.IsFalse(grid.OverlapsExclusion(right));
+
+        var oldX = (grid.Columns - 1) * (grid.TileWidth + spacing);
+        var old = new DesktopGridPlacement("old", oldX, 0, UniformSpacing: true);
+        Assert.AreEqual(grid.At(grid.Columns - 1), grid.ImportPlacement(old, true, height, iconSize, spacing));
+        Assert.AreEqual(new DesktopGridPoint(oldX, 0), grid.ImportPlacement(old, false, height, iconSize, spacing));
+        var saved = grid.SavePlacement("corner", right, snap: true);
+        Assert.AreEqual(right, grid.ImportPlacement(saved, true, height, iconSize, spacing));
+    }
+
+    [TestMethod]
+    public void SingleRowAndColumnCenterTheirOnlyVisibleCell()
+    {
+        var grid = new DesktopGridGeometry(130, 120, 1, 48, 8);
+        var cell = grid.At(0);
+        Assert.AreEqual(1, grid.Columns);
+        Assert.AreEqual(1, grid.Rows);
+        Assert.AreEqual(cell.X, 130 - grid.TileWidth - cell.X, 0.000001);
+        Assert.AreEqual(cell.Y, 120 - grid.TileHeight - cell.Y, 0.000001);
+        Assert.AreEqual(0, grid.Cell(cell));
     }
 
     [TestMethod]

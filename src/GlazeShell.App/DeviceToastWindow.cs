@@ -282,16 +282,18 @@ internal sealed class DeviceToastWindow : Window
     /// </summary>
     internal RectInt32? PopupBounds => _visible ? _placement : null;
 
-    public void ShiftBy(int deltaPixels)
+    internal int PopupAnchorX { get; private set; }
+
+    public void ShiftBy(int deltaPixels, int deltaX = 0)
     {
-        if (_closed || !_visible || deltaPixels == 0)
+        if (_closed || !_visible || (deltaPixels == 0 && deltaX == 0))
         {
             return;
         }
 
         var position = AppWindow.Position;
-        AppWindow.Move(new PointInt32(position.X, position.Y + deltaPixels));
-        _placement = new RectInt32(_placement.X, _placement.Y + deltaPixels, _placement.Width, _placement.Height);
+        AppWindow.Move(new PointInt32(position.X + deltaX, position.Y + deltaPixels));
+        _placement = new RectInt32(_placement.X + deltaX, _placement.Y + deltaPixels, _placement.Width, _placement.Height);
     }
 
     private void Show(int widthDips, int heightDips, MonitorInfo monitor, int iconCenterX, double topOffsetDips)
@@ -306,6 +308,7 @@ internal sealed class DeviceToastWindow : Window
         if (!_visible)
         {
             _placement = ComputePlacement(widthDips, heightDips, monitor, iconCenterX, topOffsetDips);
+            PopupAnchorX = _placement.X;
             ApplyBrushes();
 
             // Окно показывается уже на конечной позиции по X и чуть ниже по Y, но
@@ -322,6 +325,9 @@ internal sealed class DeviceToastWindow : Window
         {
             // Смена размера (одна строка ↔ список) — окно переносится на новое место.
             var target = ComputePlacement(widthDips, heightDips, monitor, iconCenterX, topOffsetDips);
+            var horizontalOffset = _placement.X - PopupAnchorX;
+            PopupAnchorX = target.X;
+            target.X += horizontalOffset;
             if (target.Width != _placement.Width || target.Height != _placement.Height)
             {
                 _placement = target;

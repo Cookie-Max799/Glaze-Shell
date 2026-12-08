@@ -42,6 +42,23 @@ public sealed class ShellLinkResolverTests
     }
 
     [TestMethod]
+    public void DesktopArtworkRecoversExistingExecutableFromUtf8LegacyLinkInfo()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "三模RGB带屏")).FullName;
+        var target = Path.Combine(folder, "App.exe");
+        File.Copy(TestShortcutFactory.SelfExecutablePath, target);
+        var shortcut = Path.Combine(_root, "legacy-utf8.lnk");
+        var builder = ShellLinkBuilder.WithLinkInfo();
+        builder.WriteUtf8LinkInfo = true;
+        builder.WriteTo(shortcut, target);
+
+        Assert.IsTrue(ShellLinkResolver.TryResolve(shortcut, out var link, out var error), error);
+        Assert.IsNotNull(link);
+        Assert.AreEqual(target, ShellLinkResolver.FindDesktopIconTarget(link), ignoreCase: true);
+        Assert.IsNull(ShellLinkResolver.FindDesktopIconTarget(link with { Path = @"\\example.invalid\share\app.exe" }));
+    }
+
+    [TestMethod]
     public void ResolvesTargetWhenShortcutHasTargetIdList()
     {
         var target = TestShortcutFactory.SelfExecutablePath;

@@ -6,6 +6,7 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:p="using:GlazeShell.App.Presentation"
+    xmlns:app="using:GlazeShell.App"
     mc:Ignorable="d">
 
     <!--
@@ -126,16 +127,16 @@
                                         Stretch="Uniform"
                                         Visibility="{x:Bind HasIcon, Mode=OneWay}" />
 
-                                    <!--  Индикатор запущенного приложения.  -->
-                                    <Border
-                                        Width="12"
-                                        Height="3"
+                                    <app:DockWindowIndicators
                                         Margin="0,0,0,2"
                                         HorizontalAlignment="Center"
                                         VerticalAlignment="Bottom"
-                                        Background="{StaticResource GlazeDockIndicator}"
-                                        CornerRadius="2"
-                                        Visibility="{x:Bind HasIndicator, Mode=OneWay}" />
+                                        IsHitTestVisible="False"
+                                        AutomationProperties.AccessibilityView="Raw"
+                                        WindowCount="{x:Bind WindowCount, Mode=OneWay}"
+                                        TileWidth="{x:Bind TileDips, Mode=OneWay}"
+                                        Ink="{StaticResource GlazeDockIndicator}"
+                                        BadgeFill="{StaticResource GlazeDockTipFill}" />
 
                                     <!--
                                         Кольцо фокуса (доступность, I5). Обычная рамка не получает

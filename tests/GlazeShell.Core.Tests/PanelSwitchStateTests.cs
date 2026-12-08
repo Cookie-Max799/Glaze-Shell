@@ -6,7 +6,7 @@ namespace GlazeShell.Core.Tests;
 public sealed class PanelSwitchStateTests
 {
     [TestMethod]
-    public void SelectingAnApplicationNeverAutomaticallyReopensPanels()
+    public void AContinuouslyCoveredPanelNeverReopensWithoutAnEdgeGesture()
     {
         long now = 0;
         var state = new PanelSwitchState(() => now);
@@ -17,7 +17,7 @@ public sealed class PanelSwitchStateTests
         foreach (var sample in new[] { 120, 280, 400, 600, 1500, 4000, 8000 })
         {
             now = sample;
-            Assert.IsTrue(state.ShouldStayHidden(overHotZone: true, desktopForeground: 0));
+            Assert.IsTrue(state.ShouldStayHidden(overHotZone: true, uncoveredForeground: 0));
         }
 
         Assert.IsTrue(state.Closing);
@@ -32,11 +32,11 @@ public sealed class PanelSwitchStateTests
         state.FinishActivation(succeeded: true);
 
         now = 1500;
-        Assert.IsTrue(state.ShouldStayHidden(overHotZone: true, desktopForeground: 0));
+        Assert.IsTrue(state.ShouldStayHidden(overHotZone: true, uncoveredForeground: 0));
         now = 1550;
-        Assert.IsTrue(state.ShouldStayHidden(overHotZone: false, desktopForeground: 0));
+        Assert.IsTrue(state.ShouldStayHidden(overHotZone: false, uncoveredForeground: 0));
         now = 1600;
-        Assert.IsFalse(state.ShouldStayHidden(overHotZone: true, desktopForeground: 0));
+        Assert.IsFalse(state.ShouldStayHidden(overHotZone: true, uncoveredForeground: 0));
     }
 
     [TestMethod]
@@ -45,41 +45,41 @@ public sealed class PanelSwitchStateTests
         long now = 0;
         var state = new PanelSwitchState(() => now);
         state.End(dismiss: true, pointerAtEdge: true);
-        Assert.IsTrue(state.ShouldStayHidden(overHotZone: false, desktopForeground: 0));
+        Assert.IsTrue(state.ShouldStayHidden(overHotZone: false, uncoveredForeground: 0));
         now = 200;
-        Assert.IsTrue(state.ShouldStayHidden(overHotZone: true, desktopForeground: 0));
+        Assert.IsTrue(state.ShouldStayHidden(overHotZone: true, uncoveredForeground: 0));
         now = 280;
-        Assert.IsTrue(state.ShouldStayHidden(overHotZone: true, desktopForeground: 0));
+        Assert.IsTrue(state.ShouldStayHidden(overHotZone: true, uncoveredForeground: 0));
         now = 420;
         state.FinishActivation(succeeded: true);
-        Assert.IsTrue(state.ShouldStayHidden(overHotZone: true, desktopForeground: 0));
+        Assert.IsTrue(state.ShouldStayHidden(overHotZone: true, uncoveredForeground: 0));
         now = 540;
-        Assert.IsFalse(state.ShouldStayHidden(overHotZone: true, desktopForeground: 0));
+        Assert.IsFalse(state.ShouldStayHidden(overHotZone: true, uncoveredForeground: 0));
     }
 
     [TestMethod]
-    public void OnlyStableDesktopForegroundAutomaticallyRestoresPanels()
+    public void OnlyStableUncoveredForegroundAutomaticallyRestoresPanels()
     {
         long now = 0;
         var state = new PanelSwitchState(() => now);
         state.End(dismiss: true);
         now = 500;
-        Assert.IsTrue(state.ShouldStayHidden(overHotZone: false, desktopForeground: 2));
+        Assert.IsTrue(state.ShouldStayHidden(overHotZone: false, uncoveredForeground: 2));
         state.FinishActivation(succeeded: true);
         now = 620;
-        Assert.IsTrue(state.ShouldStayHidden(overHotZone: false, desktopForeground: 0));
+        Assert.IsTrue(state.ShouldStayHidden(overHotZone: false, uncoveredForeground: 0));
         foreach (var sample in new[] { 700, 800, 900, 949 })
         {
             now = sample;
-            Assert.IsTrue(state.ShouldStayHidden(overHotZone: false, desktopForeground: 2));
+            Assert.IsTrue(state.ShouldStayHidden(overHotZone: false, uncoveredForeground: 2));
         }
 
         now = 950;
-        Assert.IsFalse(state.ShouldStayHidden(overHotZone: false, desktopForeground: 2));
+        Assert.IsFalse(state.ShouldStayHidden(overHotZone: false, uncoveredForeground: 2));
     }
 
     [TestMethod]
-    public void CancelRestoresOrdinaryPolicyAndGapsDoNotCountAsStableDesktop()
+    public void CancelRestoresOrdinaryPolicyAndGapsDoNotCountAsStableForeground()
     {
         long now = 0;
         var state = new PanelSwitchState(() => now);
@@ -91,9 +91,36 @@ public sealed class PanelSwitchStateTests
         state.End(dismiss: true);
         state.FinishActivation(succeeded: false);
         now = 600;
-        Assert.IsTrue(state.ShouldStayHidden(overHotZone: false, desktopForeground: 2));
+        Assert.IsTrue(state.ShouldStayHidden(overHotZone: false, uncoveredForeground: 2));
         now = 910;
-        Assert.IsTrue(state.ShouldStayHidden(overHotZone: false, desktopForeground: 2));
+        Assert.IsTrue(state.ShouldStayHidden(overHotZone: false, uncoveredForeground: 2));
+    }
+
+    [TestMethod]
+    public void CenteredApplicationReleasesOnlyTheUncoveredPanelAfterCommit()
+    {
+        long now = 0;
+        var top = new PanelSwitchState(() => now);
+        var dock = new PanelSwitchState(() => now);
+        top.End(dismiss: true, pointerAtEdge: false);
+        dock.End(dismiss: true, pointerAtEdge: false);
+
+        now = 300;
+        Assert.IsTrue(top.ShouldStayHidden(false, uncoveredForeground: 51));
+        Assert.IsTrue(dock.ShouldStayHidden(false, uncoveredForeground: 0));
+        top.FinishActivation(succeeded: true);
+        dock.FinishActivation(succeeded: true);
+
+        foreach (var sample in new[] { 420, 520, 620, 669 })
+        {
+            now = sample;
+            Assert.IsTrue(top.ShouldStayHidden(false, uncoveredForeground: 51));
+            Assert.IsTrue(dock.ShouldStayHidden(false, uncoveredForeground: 0));
+        }
+
+        now = 670;
+        Assert.IsFalse(top.ShouldStayHidden(false, uncoveredForeground: 51));
+        Assert.IsTrue(dock.ShouldStayHidden(false, uncoveredForeground: 0));
     }
 
     [TestMethod]

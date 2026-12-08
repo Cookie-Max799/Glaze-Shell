@@ -1,6 +1,7 @@
 using GlazeShell.Core.Display;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 
 namespace GlazeShell.App;
@@ -12,6 +13,7 @@ public sealed class DesktopTilePanel : Panel
     private Rect _exclusion;
     private double _verticalOffset;
     internal Action<Presentation.DesktopIconViewModel>? LoadIcon { get; set; }
+    internal Action<Presentation.DesktopIconViewModel, Rect>? UpdateLabel { get; set; }
     internal DesktopGridGeometry? Geometry { get; private set; }
     internal IReadOnlyDictionary<string, DesktopGridPoint> Positions { get; private set; } =
         new Dictionary<string, DesktopGridPoint>(StringComparer.Ordinal);
@@ -77,20 +79,35 @@ public sealed class DesktopTilePanel : Panel
         return finalSize;
     }
 
-    private void LoadVisibleIcons()
+    internal void LoadVisibleIcons()
     {
         if (LoadIcon is not { } load || Geometry is not { } geometry) return;
         var firstY = _verticalOffset - geometry.StepY;
         var lastY = _verticalOffset + _viewport.Height + geometry.StepY;
         foreach (var child in Children)
         {
-            if (child is GridViewItem { Content: Presentation.DesktopIconViewModel icon } &&
+            if (child is GridViewItem { Content: Presentation.DesktopIconViewModel icon } tile &&
                 Positions.TryGetValue(Key(icon), out var position) &&
                 position.Y >= firstY && position.Y <= lastY)
             {
                 icon.IconSlotSize = _preferences.IconSize + 10;
+                if (UpdateLabel is { } update && FindLabel(tile) is { ActualWidth: > 0, ActualHeight: > 0 } label)
+                {
+                    var rect = label.TransformToVisual(this)
+                        .TransformBounds(new Rect(0, 0, label.ActualWidth, label.ActualHeight));
+                    update(icon, new Rect(rect.X, rect.Y - _verticalOffset, rect.Width, rect.Height));
+                }
                 load(icon);
             }
         }
+    }
+    private static TextBlock? FindLabel(DependencyObject root)
+    {
+        if (root is TextBlock { Name: "DesktopIconLabel" } label) return label;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            if (FindLabel(VisualTreeHelper.GetChild(root, index)) is { } child) return child;
+        }
+        return null;
     }
 }

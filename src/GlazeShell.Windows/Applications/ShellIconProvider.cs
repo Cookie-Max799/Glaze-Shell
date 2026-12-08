@@ -113,6 +113,19 @@ public static class ShellIconProvider
         if (!File.Exists(path)) return null;
         if (size > 0)
         {
+            var frame = NativeIconFrame.Read(path, index, size);
+            if (frame != 0)
+            {
+                try
+                {
+                    if (ReadIcon(frame) is { } pixels && HasVisibleAlpha(pixels)) return pixels;
+                }
+                finally
+                {
+                    _ = User32.DestroyIcon(frame);
+                }
+            }
+
             nint requested = 0;
             try
             {

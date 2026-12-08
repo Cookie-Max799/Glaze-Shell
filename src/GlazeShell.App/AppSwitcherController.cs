@@ -122,6 +122,12 @@ public sealed class AppSwitcherController : IDisposable
         else
             _logger.Write(GlazeLogLevel.Warning, "Overview", "Ctrl+Alt+O could not be registered.");
         _ = Task.Run(_provider.Warm);
+        _ = _dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => Invoke(() =>
+        {
+            if (_session is not null) return;
+            EnsureWindow();
+            _window?.WarmWallpaper();
+        }));
         return true;
     }
 
@@ -424,20 +430,64 @@ public sealed class AppSwitcherController : IDisposable
         var version = _activationVersion;
         _showTimer.Stop();
         var origin = selected is not null && _panelRevealed && !_themes.ReduceMotion
-            ? _window?.GetSelectionBounds(session.SelectedIndex) : null;
+            ? _window?.GetSelectionBounds(session.SelectedIndex, previewOnly: true) : null;
         var overview = _panelRevealed && _window is { } window
             ? WinRT.Interop.WindowNative.GetWindowHandle(window) : 0;
         var canActivate = !keyboard || !OverlayWindow.IsAltKeyDown();
-        if (selected is not null && canActivate && overview != 0 &&
-            !ApplicationActivationService.IsForeground(selected) && CanAttemptActivation(foreground, overview))
+        var handedOff = false;
+        bool IsCurrentCommit() => !_disposed && _session == session &&
+            _committingSession == session && version == _activationVersion;
+
+        void HandOff()
         {
-            BeginPanelDismissal();
-            if (keyboard) ApplicationActivationService.CloseKeyboardMenu(foreground);
-            if (_window?.AcquireCommitFocus() == true)
-                _ = ApplicationActivationService.Activate(selected, restore);
+            if (handedOff || !IsCurrentCommit()) return;
+            handedOff = true;
+            if (selected is not null && canActivate && overview != 0 &&
+                !ApplicationActivationService.IsForeground(selected) && CanAttemptActivation(foreground, overview))
+            {
+                BeginPanelDismissal();
+                if (keyboard) ApplicationActivationService.CloseKeyboardMenu(foreground);
+                if (_window?.AcquireCommitFocus() == true)
+                    _ = ApplicationActivationService.Activate(selected, restore);
+            }
+
+            EndSession(selected, resetHook);
         }
 
-        EndSession(selected, resetHook);
+        if (canActivate && selected is not null && origin is { } bounds && overview != 0 &&
+            _window is { } animationHost &&
+            (ApplicationActivationService.IsForeground(selected) || CanAttemptActivation(foreground, overview)))
+        {
+            try
+            {
+                animationHost.BeginWindowRevealPreparation();
+                var ready = await LandAnimatedSelectionAsync(selected, restore, foreground, overview,
+                    session, version, keyboard, selected.IsMinimized || _hidden.Contains(selected));
+                if (ready && IsCurrentCommit())
+                {
+                    await animationHost.RevealSelectedWindowAsync(bounds,
+                        () => IsCurrentCommit() && ApplicationActivationService.IsForeground(selected));
+                }
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+            {
+                _logger.Write(GlazeLogLevel.Warning, "AltTab", "Could not reveal the selected window.", exception);
+            }
+            finally
+            {
+                if (IsCurrentCommit())
+                {
+                    var activated = ApplicationActivationService.IsForeground(selected);
+                    if (activated) _recent.Touch(selected.Handle);
+                    EndSession(selected, resetHook);
+                    FinishPanelActivation(activated);
+                }
+            }
+            return;
+        }
+
+        if (!handedOff && !IsCurrentCommit()) return;
+        HandOff();
         if (selected is null || version != _activationVersion)
         {
             return;
@@ -454,18 +504,6 @@ public sealed class AppSwitcherController : IDisposable
              ApplicationActivationService.Activate(selected, restore)))
         {
             confirmedInput = ApplicationActivationService.ReadInputStamp();
-            if (!keyboard && origin is { } bounds && PlayWindowTransition is { } play)
-            {
-                try
-                {
-                    await play((nint)selected.Handle, bounds, WindowTransitionKind.OpenFromOverview);
-                }
-                catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
-                {
-                    _logger.Write(GlazeLogLevel.Warning, "AltTab", "The activated window could not be animated.", exception);
-                }
-            }
-
             if (version != _activationVersion || _disposed) return;
             if (ApplicationActivationService.IsForeground(selected))
             {
@@ -481,6 +519,43 @@ public sealed class AppSwitcherController : IDisposable
         }
 
         _ = RetryActivationAsync(selected, restore, foreground, overview, version, attempt: 0, keyboard);
+    }
+
+    private async Task<bool> LandAnimatedSelectionAsync(SwitchableWindow selected, bool restore,
+        nint foreground, nint overview, WindowSwitchSession session, int version, bool keyboard, bool wasMinimized)
+    {
+        BeginPanelDismissal();
+        if (!ApplicationActivationService.IsForeground(selected) && CanAttemptActivation(foreground, overview))
+        {
+            if (keyboard) ApplicationActivationService.CloseKeyboardMenu(foreground);
+            if (_window?.AcquireCommitFocus() == true || CanAttemptActivation(foreground, overview))
+                _ = ApplicationActivationService.Activate(selected, restore);
+        }
+
+        var input = ApplicationActivationService.ReadInputStamp();
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var stability = new WindowLandingStability(wasMinimized);
+        var retried = false;
+        while (!_disposed && version == _activationVersion && _session == session)
+        {
+            var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+            var active = ApplicationActivationService.IsForeground(selected);
+            if (stability.CanReveal(active, elapsed))
+            {
+                return active;
+            }
+
+            if (!active && !CanRecoverActivation(foreground, overview, input)) return false;
+
+            if (!active && !retried && elapsed.TotalMilliseconds >= (wasMinimized ? 150 : 72))
+            {
+                retried = true;
+                _ = ApplicationActivationService.Activate(selected, restore, retry: true);
+            }
+
+            await Task.Delay(20);
+        }
+        return false;
     }
 
     private static bool CanAttemptActivation(nint sourceForeground, nint overview)

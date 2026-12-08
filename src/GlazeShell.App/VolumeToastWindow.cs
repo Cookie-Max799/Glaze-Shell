@@ -222,6 +222,7 @@ internal sealed class VolumeToastWindow : Window
             _bar.Value = _displayedPercent;
 
             _placement = ComputePlacement(monitor, topOffsetDips);
+            PopupAnchorX = _placement.X;
             ApplyBrushes();
 
             // Окно показывается уже на конечной позиции по X и чуть ниже по Y, но
@@ -252,16 +253,18 @@ internal sealed class VolumeToastWindow : Window
     /// </summary>
     internal RectInt32? PopupBounds => _visible ? _placement : null;
 
-    public void ShiftBy(int deltaPixels)
+    internal int PopupAnchorX { get; private set; }
+
+    public void ShiftBy(int deltaPixels, int deltaX = 0)
     {
-        if (_closed || !_visible || deltaPixels == 0)
+        if (_closed || !_visible || (deltaPixels == 0 && deltaX == 0))
         {
             return;
         }
 
         var position = AppWindow.Position;
-        AppWindow.Move(new PointInt32(position.X, position.Y + deltaPixels));
-        _placement = new RectInt32(_placement.X, _placement.Y + deltaPixels, _placement.Width, _placement.Height);
+        AppWindow.Move(new PointInt32(position.X + deltaX, position.Y + deltaPixels));
+        _placement = new RectInt32(_placement.X + deltaX, _placement.Y + deltaPixels, _placement.Width, _placement.Height);
     }
 
     private void ApplyBrushes()

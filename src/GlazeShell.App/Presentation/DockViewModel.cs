@@ -155,16 +155,8 @@ public sealed class DockItemViewModel : INotifyPropertyChanged
     public bool IsRunning
     {
         get => _isRunning;
-        set
-        {
-            if (Set(ref _isRunning, value))
-            {
-                OnPropertyChanged(nameof(HasIndicator));
-            }
-        }
+        set => Set(ref _isRunning, value);
     }
-
-    public bool HasIndicator => _isRunning;
 
     public int WindowCount
     {
@@ -291,8 +283,14 @@ public sealed class DockViewModel : IDisposable
     private double _iconScale = 1.0;
 
     /// <summary>Размер запроса значка в физических пикселях отображения.</summary>
-    private int IconSize =>
-        Math.Clamp((int)Math.Ceiling(DockItemViewModel.BaseIconDips * _iconScale * 1.2 * 2), (int)DockItemViewModel.BaseIconDips, MaxIconPixels);
+    private int IconSize
+    {
+        get
+        {
+            var target = DockItemViewModel.BaseIconDips * _iconScale * DockSilhouette.TileHoverScale * 1.35;
+            return target <= 64 ? 64 : target <= 96 ? 96 : target <= 128 ? 128 : MaxIconPixels;
+        }
+    }
 
     /// <summary>
     /// Пересчитывает значки под масштаб монитора (I6). Кэш сбрасывается: значки, запрошенные
@@ -408,7 +406,7 @@ public sealed class DockViewModel : IDisposable
     /// приложение переключает на своё окно, а незапущенное — запускается.
     /// </summary>
     internal async Task ActivateItemAsync(DockItemViewModel item, Action? prepareFocusRetry = null,
-        bool toggleForeground = true)
+        bool toggleForeground = true, Func<WindowInfo, Func<bool>, Task>? animateMinimize = null)
     {
         ArgumentNullException.ThrowIfNull(item);
 
@@ -439,7 +437,7 @@ public sealed class DockViewModel : IDisposable
         var launched = false;
         try
         {
-            launched = await ActivateApplicationAsync(item, applicationId, prepareFocusRetry, toggleForeground);
+            launched = await ActivateApplicationAsync(item, applicationId, prepareFocusRetry, toggleForeground, animateMinimize);
         }
         finally
         {
@@ -448,7 +446,7 @@ public sealed class DockViewModel : IDisposable
     }
 
     private async Task<bool> ActivateApplicationAsync(DockItemViewModel item, string applicationId,
-        Action? prepareFocusRetry, bool toggleForeground)
+        Action? prepareFocusRetry, bool toggleForeground, Func<WindowInfo, Func<bool>, Task>? animateMinimize)
     {
         var isExplorer = IsExplorerItem(item);
         _primaryWindowByAppId.TryGetValue(applicationId, out var cachedWindowId);
@@ -456,7 +454,32 @@ public sealed class DockViewModel : IDisposable
         {
             if (selected.State != WindowState.Minimized && IsForegroundWindow(selected.Id))
             {
-                if (toggleForeground) _windows.MinimizeWindow(selected.Id);
+                if (toggleForeground)
+                {
+                    var requested = false;
+                    var ownsAnimation = animateMinimize is not null;
+                    bool Minimize()
+                    {
+                        if (requested || (ownsAnimation && !_initialized) || _windows.GetWindow(selected.Id) is not { } current ||
+                            current.ProcessId != selected.ProcessId || current.State == WindowState.Minimized ||
+                            !IsForegroundWindow(selected.Id))
+                        {
+                            return false;
+                        }
+
+                        requested = true;
+                        return _windows.MinimizeWindow(selected.Id);
+                    }
+
+                    try
+                    {
+                        if (animateMinimize is not null) await animateMinimize(selected, Minimize);
+                    }
+                    finally
+                    {
+                        _ = Minimize();
+                    }
+                }
                 return false;
             }
 
@@ -1215,7 +1238,7 @@ public sealed class DockViewModel : IDisposable
     private async Task LoadIconAsync(DockItemViewModel item, IconLoad load)
     {
         if (load.Request.SystemIcon is { } location &&
-            await TryLoadSystemIconAsync(location).ConfigureAwait(false) is { } branded)
+            await TryLoadSystemIconAsync(location, load.Request.Size).ConfigureAwait(false) is { } branded)
         {
             _ = _dispatcher.TryEnqueue(() => ApplyIcon(item, load, branded));
             return;
@@ -1235,11 +1258,11 @@ public sealed class DockViewModel : IDisposable
         _ = _dispatcher.TryEnqueue(() =>
         {
             if (IsCurrent(item.Key, load))
-                ApplyIcon(item, load, pixels is null ? null : IconBitmap.Create(pixels));
+                ApplyIcon(item, load, pixels is null ? null : IconBitmap.Create(pixels, load.Request.Size));
         });
     }
 
-    private static async Task<SvgImageSource?> TryLoadSystemIconAsync(Uri uri)
+    private static async Task<SvgImageSource?> TryLoadSystemIconAsync(Uri uri, int physicalSize)
     {
         try
         {
@@ -1247,7 +1270,11 @@ public sealed class DockViewModel : IDisposable
             // might fail to decode. These are packaged assets, never external URLs.
             var asset = Uri.UnescapeDataString(uri.AbsolutePath).TrimStart('/');
             var path = Path.Combine(AppContext.BaseDirectory, asset.Replace('/', Path.DirectorySeparatorChar));
-            var image = new SvgImageSource();
+            var image = new SvgImageSource
+            {
+                RasterizePixelWidth = physicalSize,
+                RasterizePixelHeight = physicalSize,
+            };
             var file = await StorageFile.GetFileFromPathAsync(path);
             using var stream = await file.OpenReadAsync();
             return await image.SetSourceAsync(stream) == SvgImageSourceLoadStatus.Success ? image : null;

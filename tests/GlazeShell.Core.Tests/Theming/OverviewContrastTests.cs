@@ -53,6 +53,23 @@ public sealed class OverviewContrastTests
     }
 
     [TestMethod]
+    public void HoverCaptionIsReadableAndDistinctFromKeyboardSelection()
+    {
+        foreach (var light in new[] { false, true })
+        foreach (var accent in AccentPalette.All)
+        {
+            var theme = GlazePalette.Create(light, "graphite", accent.Id);
+            var fill = GlazePalette.InsetSurface(theme);
+            var hovered = OverviewContrast.ButtonState(fill, theme.TextSecondary, theme.AccentForeground, 0.18);
+            var selected = OverviewContrast.SelectedCaption(fill, theme.AccentForeground);
+            Assert.AreNotEqual(fill, hovered);
+            Assert.AreNotEqual(selected.Fill, hovered);
+            Assert.IsGreaterThanOrEqualTo(4.5, theme.TextPrimary.ContrastRatio(hovered));
+            Assert.IsGreaterThanOrEqualTo(4.5, theme.TextSecondary.ContrastRatio(hovered));
+        }
+    }
+
+    [TestMethod]
     public void SelectionKeepsCaptionsAndMarkerReadableWithoutAnOutline()
     {
         foreach (var light in new[] { false, true })

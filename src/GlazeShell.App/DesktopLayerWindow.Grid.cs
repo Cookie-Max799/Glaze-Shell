@@ -95,6 +95,7 @@ public sealed partial class DesktopLayerWindow
                 }
             }
             panel.LoadIcon = ViewModel.LoadIcon;
+            panel.UpdateLabel = UpdateDesktopLabel;
             panel.Configure(_grid, new Size(IconsHost.ActualWidth, IconsHost.ActualHeight), DockExclusion());
         }
     }
@@ -134,8 +135,10 @@ public sealed partial class DesktopLayerWindow
     private void OnGridPointerPressed(object sender, PointerRoutedEventArgs e)
     {
         var pointer = e.GetCurrentPoint(Root);
-        if (_pointerStart is not null || _desktopDialog is not null || _contextFlyout?.IsOpen == true ||
-            IconsHost.ItemsPanelRoot is not DesktopTilePanel panel || !pointer.Properties.IsLeftButtonPressed)
+        if (_pointerStart is not null || !pointer.Properties.IsLeftButtonPressed) return;
+        _suppressDesktopTap = false;
+        if (_desktopDialog is not null || _contextFlyout?.IsOpen == true ||
+            IconsHost.ItemsPanelRoot is not DesktopTilePanel panel)
         {
             return;
         }
@@ -148,19 +151,23 @@ public sealed partial class DesktopLayerWindow
 
         var start = e.GetCurrentPoint(panel).Position;
         var selection = IconsHost.SelectedItems.OfType<DesktopIconViewModel>().ToArray();
+        var icon = (sender as FrameworkElement)?.DataContext as DesktopIconViewModel ?? hit;
+        var control = KeyIsDown(VirtualKey.Control);
+        var extend = control || KeyIsDown(VirtualKey.Shift);
+        (nint Handle, uint ProcessId) foregroundAtPress = default;
+        if (icon is null && OverlayWindow.TryGetForegroundWindow(out var foreground, out var processId))
+            foregroundAtPress = (foreground, processId);
+        if (icon is null && !extend) ClearDesktopSelection();
         if (!Root.CapturePointer(e.Pointer)) return;
         e.Handled = true;
-        var icon = (sender as FrameworkElement)?.DataContext as DesktopIconViewModel ?? hit;
         _pressedIcon = icon;
-        _blankClickForeground = default;
-        if (icon is null && OverlayWindow.TryGetForegroundWindow(out var foreground, out var processId))
-            _blankClickForeground = (foreground, processId);
+        _blankClickForeground = foregroundAtPress;
         _suppressDesktopTap = true;
         _pointerStart = start;
         _pointerId = e.Pointer.PointerId;
         _dragKey = icon is null ? null : DesktopTilePanel.Key(icon);
-        _toggleSelection = KeyIsDown(VirtualKey.Control);
-        _addToMarquee = _toggleSelection || KeyIsDown(VirtualKey.Shift);
+        _toggleSelection = control;
+        _addToMarquee = extend;
         _dragSelection = selection;
         if (icon is not null && !_dragSelection.Contains(icon))
         {
@@ -349,7 +356,7 @@ public sealed partial class DesktopLayerWindow
     {
         if (_pressedIcon is not { } icon)
         {
-            if (!_addToMarquee) IconsHost.SelectedItems.Clear();
+            if (!_addToMarquee) ClearDesktopSelection();
             _lastClickedKey = null;
             if (!_addToMarquee && pointer.PointerDeviceType == PointerDeviceType.Mouse &&
                 !OverlayWindow.IsPointerOverAnotherWindow(_hwnd))
@@ -403,6 +410,26 @@ public sealed partial class DesktopLayerWindow
         _lastClickTime = time;
         _lastClickPoint = point;
         return null;
+    }
+
+    private void ClearDesktopSelection()
+    {
+        IconsHost.SelectedItems.Clear();
+        _selectionAnchor = null;
+        _lastClickedKey = null;
+
+        if (IconsHost.ItemsPanelRoot is Panel panel)
+        {
+            foreach (var tile in panel.Children.OfType<GridViewItem>())
+                _ = VisualStateManager.GoToState(tile, "Normal", false);
+        }
+
+        if (OverlayWindow.IsActiveWindow(_hwnd) && Root.XamlRoot is { } xamlRoot &&
+            FocusManager.GetFocusedElement(xamlRoot) is DependencyObject focus &&
+            FindDesktopIcon(focus, out _) is not null)
+        {
+            _ = IconsHost.Focus(FocusState.Pointer);
+        }
     }
 
     private void MinimizeForBlankClick((nint Handle, uint ProcessId) foreground)

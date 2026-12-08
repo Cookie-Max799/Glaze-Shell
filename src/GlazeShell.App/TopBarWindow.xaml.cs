@@ -407,6 +407,9 @@ public sealed partial class TopBarWindow : Window
     internal event Action<VirtualDesktopSlot>? OverviewDesktopRemoveRequested;
     internal event Action? OverviewLayoutChanged;
     private readonly List<Button> _overviewDesktopControls = [];
+    private Border? _overviewHoveredCard;
+    private Button? _overviewHoveredAction;
+    private Guid? _overviewDropTarget;
     private Button? _overviewDesktopPressed;
     private Button? _lastOverviewDesktopButton;
     private long _lastOverviewDesktopClick;
@@ -437,6 +440,7 @@ public sealed partial class TopBarWindow : Window
             OverlayWindow.HideWithoutActivation(_hwnd);
 
             _overviewVisible = false;
+            ClearOverviewHover();
             _overviewDesktopPressed = null;
             CollapseOverviewElement(OverviewDesktops);
             CollapseOverviewElement(OverviewDesktopPanel);
@@ -530,6 +534,7 @@ public sealed partial class TopBarWindow : Window
         }
 
         _overviewVisible = visible;
+        if (!visible) ClearOverviewHover();
         if (visible)
         {
             _windowSwitch.Allow();
@@ -618,6 +623,7 @@ public sealed partial class TopBarWindow : Window
 
         var desktops = VirtualDesktopStrip.Read();
         var windowsByDesktop = VirtualDesktopStrip.ReadWindows();
+        ClearOverviewHover();
         _overviewDesktopControls.Clear();
         OverviewDesktopButtons.Children.Clear();
         OverviewDesktopButtons.ColumnDefinitions.Clear();
@@ -786,16 +792,47 @@ public sealed partial class TopBarWindow : Window
     internal void HighlightOverviewDropTarget(Guid? desktop)
     {
         if (!_overviewVisible || _closed) return;
+        _overviewDropTarget = desktop;
         foreach (var card in OverviewDesktopButtons.Children.OfType<Border>())
+            RepaintOverviewDesktopCard(card);
+    }
+
+    private void RepaintOverviewDesktopCard(Border card)
+    {
+        var isCurrent = card.Tag is not Guid;
+        var drop = card.Tag is Guid id && id == _overviewDropTarget;
+        var hover = ReferenceEquals(card, _overviewHoveredCard);
+        var key = drop ? "GlazeBarCardSelectedBrush" :
+            hover ? "GlazeBarActionHoverBrush" : isCurrent ? "GlazeBarCardSelectedBrush" : "GlazeBarCardFillBrush";
+        card.Background = (Brush)Root.Resources[key];
+        if (card.Child is Grid surface && surface.Children.LastOrDefault() is Border marker)
+            marker.Visibility = (isCurrent || drop || hover) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void SetOverviewHover(Border? card, Button? action)
+    {
+        if (!ReferenceEquals(_overviewHoveredCard, card))
         {
-            if (card.Tag is not Guid id) continue;
-            var active = id == desktop;
-            card.Background = (Brush)Root.Resources[active ? "GlazeBarCardSelectedBrush" : "GlazeBarCardFillBrush"];
-            if (card.Child is Grid surface && surface.Children.LastOrDefault() is Border marker)
-            {
-                marker.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
-            }
+            var previous = _overviewHoveredCard;
+            _overviewHoveredCard = card;
+            if (previous is not null) RepaintOverviewDesktopCard(previous);
+            if (card is not null) RepaintOverviewDesktopCard(card);
         }
+
+        if (!ReferenceEquals(_overviewHoveredAction, action))
+        {
+            if (_overviewHoveredAction is { IsEnabled: true } previous)
+                _ = VisualStateManager.GoToState(previous, "Normal", !_themes.ReduceMotion);
+            _overviewHoveredAction = action;
+            if (action is { IsEnabled: true })
+                _ = VisualStateManager.GoToState(action, "PointerOver", !_themes.ReduceMotion);
+        }
+    }
+
+    private void ClearOverviewHover()
+    {
+        _overviewDropTarget = null;
+        SetOverviewHover(null, null);
     }
 
     internal Guid? FindOverviewDesktop(double screenX, double screenY)
@@ -853,20 +890,22 @@ public sealed partial class TopBarWindow : Window
     private void UpdateOverviewDesktopInput()
     {
         var down = OverlayWindow.IsLeftButtonDown();
-        if (down == _overviewPointerDown)
-        {
-            return;
-        }
-        _overviewPointerDown = down;
-
         Button? hit = null;
+        Border? hoveredCard = null;
         if (OverlayWindow.TryGetCursorPosition(_hwnd, out var x, out var y) &&
             IsCursorOverElement(OverviewDesktopPanel, x, y))
         {
             hit = _overviewDesktopControls
                 .LastOrDefault(button => IsCursorOverElement(button, x, y));
+            if (!down)
+                hoveredCard = OverviewDesktopButtons.Children.OfType<Border>()
+                    .LastOrDefault(card => IsCursorOverElement(card, x, y));
         }
 
+        var cardBody = hoveredCard?.Child is Grid grid && grid.Children.FirstOrDefault() == hit;
+        SetOverviewHover(hoveredCard, !down && !cardBody ? hit : null);
+        if (down == _overviewPointerDown) return;
+        _overviewPointerDown = down;
         if (down)
         {
             _overviewDesktopPressed = hit;
@@ -1138,12 +1177,10 @@ public sealed partial class TopBarWindow : Window
         UpdateForegroundState();
         var bounds = new PixelRect(_screenLeft, _screenTop, _screenWidth, (int)Math.Round(BarHeight * _scale));
         var foreground = _foregroundHwnd;
-        var desktopAtHandoff = (nint)0;
-        if (_windowSwitch.Closing && _desktopForeground) desktopAtHandoff = foreground;
         _autoHide = (_ownForeground && _hideInOwnProcess) ||
             (_foreignForeground && (_foregroundHwnd == 0 || ShellForeground.IsTaskSwitchUi(_foregroundHwnd))) ||
-            PanelOcclusion.IntersectsWindow(bounds, _movingWindow, _movingBounds) ||
-            (_foreignForeground && PanelOcclusion.IntersectsWindow(foreground, bounds));
+            PanelOcclusion.IntersectsForegroundOrMoving(bounds, _desktopForeground ? 0 : foreground,
+                _movingWindow, _movingBounds);
         var cursorAtEdge = CursorAtTopEdge();
         if (_suppressed && _suppressedEdge.Observe(cursorAtEdge)) _suppressed = false;
         var overHotZone = IsCursorOverHotZone(cursorAtEdge);
@@ -1177,7 +1214,7 @@ public sealed partial class TopBarWindow : Window
             SetRevealWatchInterval(interactive: false);
             return;
         }
-        var closing = _windowSwitch.ShouldStayHidden(cursorAtEdge, _autoHide ? 0 : desktopAtHandoff);
+        var closing = _windowSwitch.ShouldStayHidden(cursorAtEdge, _autoHide || _movingWindow != 0 ? 0 : foreground);
         if (!_overviewVisible && !closing && OverviewDesktops.Visibility == Visibility.Collapsed)
         {
             SearchHit.Visibility = Visibility.Visible;
@@ -2252,27 +2289,33 @@ public sealed partial class TopBarWindow : Window
                     if (panel.Height != search.Height) panel.Height = search.Height;
                     if (panel.Margin.Top != search.Top) panel.Margin = new Thickness(0, search.Top, 0, 0);
                     inlineBottom = Math.Max(inlineBottom, search.Top + search.Height);
-                    top = Math.Max(top, inlineBottom + PopupGap);
                     continue;
                 }
 
                 var panelTop = panel == QuickSettingsPanel && quickSettings is { } fixedAnchor ? fixedAnchor.Top : top;
+                var width = panel == OverviewDesktopPanel
+                    ? Math.Clamp(_screenWidth / _scale - 24, 140, 980)
+                    : panel == MoveLayoutPanel ? 330 : panel == CalendarPanel
+                        ? Math.Min(CalendarWidth, Math.Max(240, _screenWidth / _scale - 16)) : QuickSettingsPlacement.PreferredWidth;
+                if (panel == QuickSettingsPanel && quickSettings is { } anchored) width = anchored.Width;
                 var margin = panel.Margin;
-                var right = panel == QuickSettingsPanel && quickSettings is { } anchored
-                    ? anchored.Right : margin.Right;
+                var right = panel == QuickSettingsPanel && quickSettings is { } fixedRight
+                    ? fixedRight.Right : panel == CalendarPanel ? 0 : margin.Right;
+                if (panel == QuickSettingsPanel || panel == CalendarPanel)
+                {
+                    var proposed = ResolveAroundSearch(_screenWidth / _scale - right - width, panelTop, width,
+                        Math.Max(56, panel.ActualHeight), search);
+                    right = Math.Max(0, _screenWidth / _scale - width - proposed.X);
+                    panelTop = proposed.Y;
+                }
                 if (margin.Top != panelTop || margin.Right != right)
                 {
                     panel.Margin = new Thickness(margin.Left, panelTop, right, margin.Bottom);
                     _popupMeasurements.Remove(panel);
                 }
 
-                var width = panel == OverviewDesktopPanel
-                    ? Math.Clamp(_screenWidth / _scale - 24, 140, 980)
-                    : panel == MoveLayoutPanel ? 330 : panel == CalendarPanel
-                        ? Math.Min(CalendarWidth, Math.Max(240, _screenWidth / _scale - 16)) : QuickSettingsPlacement.PreferredWidth;
                 if (panel == QuickSettingsPanel && quickSettings is { } placement)
                 {
-                    width = placement.Width;
                     if (panel.Width != width) panel.Width = width;
                     if (panel.MaxHeight != placement.MaxHeight)
                     {
@@ -2284,7 +2327,7 @@ public sealed partial class TopBarWindow : Window
                 if (panel == CalendarPanel)
                 {
                     var screenHeight = _monitorTarget.Target?.Bounds.Height ?? DisplayArea.Primary.OuterBounds.Height;
-                    var maximum = Math.Max(180, screenHeight / _scale - top - 12);
+                    var maximum = Math.Max(180, screenHeight / _scale - panelTop - 12);
                     if (Math.Abs(panel.MaxHeight - maximum) > 0.5)
                     {
                         panel.MaxHeight = maximum;
@@ -2311,21 +2354,32 @@ public sealed partial class TopBarWindow : Window
                     _popupMeasurements[panel] = measurement;
                 }
                 inlineBottom = Math.Max(inlineBottom, panelTop + measurement.ContentHeight);
-                top = Math.Max(top, inlineBottom + PopupGap);
+                top = Math.Max(top, panelTop + measurement.ContentHeight + PopupGap);
                 continue;
             }
 
-            var desiredY = _screenTop - _lastHidden + (int)Math.Round(top * _scale);
-            var height = popup switch
+            double Place(RectInt32 bounds, int anchorX, Action<int, int> shift)
             {
-                NetworkPanelWindow window => PlacePopup(window.AppWindow.Position.Y, window.AppWindow.Size.Height, window.ShiftBy, desiredY),
-                BluetoothPanelWindow window => PlacePopup(window.AppWindow.Position.Y, window.AppWindow.Size.Height, window.ShiftBy, desiredY),
-                VolumeToastWindow window when window.PopupBounds is { } bounds => PlacePopup(bounds.Y, bounds.Height, window.ShiftBy, desiredY),
-                LanguageToastWindow window when window.PopupBounds is { } bounds => PlacePopup(bounds.Y, bounds.Height, window.ShiftBy, desiredY),
-                DeviceToastWindow window when window.PopupBounds is { } bounds => PlacePopup(bounds.Y, bounds.Height, window.ShiftBy, desiredY),
-                _ => 0,
+                var proposed = ResolveAroundSearch((anchorX - _screenLeft) / _scale, top,
+                    bounds.Width / _scale, bounds.Height / _scale, search);
+                var desiredX = _screenLeft + (int)Math.Round(proposed.X * _scale);
+                var desiredY = _screenTop - _lastHidden + (int)Math.Round(proposed.Y * _scale);
+                if (bounds.X != desiredX || bounds.Y != desiredY)
+                    shift(desiredY - bounds.Y, desiredX - bounds.X);
+                return proposed.Y + bounds.Height / _scale + PopupGap;
+            }
+
+            top = popup switch
+            {
+                NetworkPanelWindow window => Place(new RectInt32(window.AppWindow.Position.X, window.AppWindow.Position.Y,
+                    window.AppWindow.Size.Width, window.AppWindow.Size.Height), window.PopupAnchorX, window.ShiftBy),
+                BluetoothPanelWindow window => Place(new RectInt32(window.AppWindow.Position.X, window.AppWindow.Position.Y,
+                    window.AppWindow.Size.Width, window.AppWindow.Size.Height), window.PopupAnchorX, window.ShiftBy),
+                VolumeToastWindow window when window.PopupBounds is { } bounds => Place(bounds, window.PopupAnchorX, window.ShiftBy),
+                LanguageToastWindow window when window.PopupBounds is { } bounds => Place(bounds, window.PopupAnchorX, window.ShiftBy),
+                DeviceToastWindow window when window.PopupBounds is { } bounds => Place(bounds, window.PopupAnchorX, window.ShiftBy),
+                _ => top,
             };
-            top += height / _scale + PopupGap;
         }
 
         _nextPopupTopDips = top;
@@ -2348,10 +2402,13 @@ public sealed partial class TopBarWindow : Window
         return QuickSettingsPlacement.Resolve(_screenWidth / _scale, screenHeight / _scale, BarHeight, anchorRight);
     }
 
-    private static int PlacePopup(int currentY, int height, Action<int> shift, int desiredY)
+    private (double X, double Y) ResolveAroundSearch(double x, double y, double width, double height,
+        SearchPopupPlacement search)
     {
-        if (currentY != desiredY) shift(desiredY - currentY);
-        return height;
+        if (ResultsPanel.Visibility != Visibility.Visible) return (x, y);
+        var screenHeight = _monitorTarget.Target?.Bounds.Height ?? DisplayArea.Primary.OuterBounds.Height;
+        return SearchPopupAvoidance.Resolve(x, y, width, height, search,
+            _screenWidth / _scale, screenHeight / _scale, PopupGap);
     }
 
     /// <summary>Центр индикатора по X в физических пикселях экрана.</summary>

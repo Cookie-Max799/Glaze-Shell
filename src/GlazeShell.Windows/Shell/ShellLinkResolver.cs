@@ -61,6 +61,26 @@ public static class ShellLinkResolver
         return false;
     }
 
+    /// <summary>
+    /// Finds an existing local executable resource for a desktop shortcut's artwork.
+    /// This does not rewrite the shortcut or change its launch target.
+    /// </summary>
+    public static string? FindDesktopIconTarget(ShellLinkTarget target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+
+        static string? ExistingLocalExe(string? name)
+        {
+            var local = GlazeShell.Windows.Applications.DockIconResolver.LocalPath(name);
+            return local is not null && Path.GetExtension(local).Equals(".exe", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(local) ? local : null;
+        }
+
+        return ExistingLocalExe(target.Path) ??
+            (target.Strategy == ShellLinkResolutionStrategy.ManagedLinkInfo
+                ? ExistingLocalExe(ShellLinkData.DecodeUtf8LinkInfoFallback(target.Path)) : null);
+    }
+
     public static ShellLinkTarget? TryResolveManaged(string shortcutPath)
     {
         ArgumentNullException.ThrowIfNull(shortcutPath);

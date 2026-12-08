@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using GlazeShell.Core.Events;
 using GlazeShell.Core.Interfaces;
 using GlazeShell.Core.Models;
+using GlazeShell.Core.Theming;
 using GlazeShell.Windows.Applications;
 using GlazeShell.Windows.Shell;
 using Microsoft.UI.Dispatching;
@@ -24,6 +25,16 @@ namespace GlazeShell.App.Presentation;
 public sealed class DesktopIconViewModel : INotifyPropertyChanged
 {
     private ImageSource? _icon;
+    private readonly SolidColorBrush _labelForeground = new(Microsoft.UI.Colors.White);
+
+    public Brush LabelForeground => _labelForeground;
+
+    internal void SetLabelForeground(GlazeColor color)
+    {
+        var next = Color.FromArgb(color.A, color.R, color.G, color.B);
+        if (_labelForeground.Color != next) _labelForeground.Color = next;
+    }
+
     private string _name;
     private string? _executablePath;
 
@@ -353,7 +364,7 @@ public sealed class DesktopLayerViewModel
             _ = _dispatcher.TryEnqueue(() =>
             {
                 if (!_disposed && revision == icon.IconRevision && Icons.Contains(icon) &&
-                    pixels is not null && IconBitmap.Create(pixels) is { } bitmap)
+                    pixels is not null && IconBitmap.Create(pixels, IconSize) is { } bitmap)
                 {
                     icon.Icon = bitmap;
                 }
@@ -608,11 +619,13 @@ public sealed class DesktopLayerViewModel
                 ShellLinkResolver.TryResolve(applicationId, out var link, out _) && link is not null)
             {
                 return ShellIconProvider.TryReadResourceIcon(link.IconPath, link.IconIndex, IconSize)
+                    ?? ReadDesktopExecutableIcon(ShellLinkResolver.FindDesktopIconTarget(link))
                     ?? ShellIconProvider.TryGetIcon(applicationId, IconSize)
                     ?? ShellIconProvider.TryGetIcon(link.Path, IconSize)
                     ?? ShellIconProvider.TryReadResourceIcon(link.Path, 0, IconSize);
             }
-            return ShellIconProvider.TryGetIcon(applicationId, IconSize)
+            return ReadDesktopExecutableIcon(applicationId)
+                ?? ShellIconProvider.TryGetIcon(applicationId, IconSize)
                 ?? ShellIconProvider.TryReadResourceIcon(applicationId, 0, IconSize);
         }
 
@@ -620,7 +633,15 @@ public sealed class DesktopLayerViewModel
         return ShellIconProvider.TryGetApplicationIcon(application?.ApplicationUserModelId, IconSize)
             ?? ShellIconProvider.TryReadResourceIcon(application?.IconPath, application?.IconIndex ?? 0, IconSize)
             ?? ShellIconProvider.TryGetIcon(application?.IconPath, IconSize)
+            ?? ReadDesktopExecutableIcon(application?.ExecutablePath)
             ?? ShellIconProvider.TryGetIcon(application?.ExecutablePath, IconSize)
             ?? ShellIconProvider.TryReadResourceIcon(application?.ExecutablePath, 0, IconSize);
+    }
+
+    internal static IconPixels? ReadDesktopExecutableIcon(string? path)
+    {
+        var local = path is not null && Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\", StringComparison.Ordinal) ? path : null;
+        return local is not null && string.Equals(Path.GetExtension(local), ".exe", StringComparison.OrdinalIgnoreCase)
+            ? ShellIconProvider.TryReadResourceIcon(local, 0, IconSize) : null;
     }
 }

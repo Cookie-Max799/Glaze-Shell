@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using GlazeShell.Core.Switching;
 using GlazeShell.Windows.Switching;
 using GlazeShell.Windows.WindowManagement;
 using Microsoft.UI.Windowing;
@@ -13,13 +14,15 @@ internal enum WindowTransitionKind
 {
     OpenFromOverview,
     MinimizeToOverview,
-    OpenFromDesktop,
+    MinimizeToDock,
 }
 
 internal sealed class WindowTransitionWindow : Window
 {
     private readonly nint _hwnd;
     private readonly UiFrameLoop _frames;
+    private readonly Canvas _surface;
+    private readonly Border _fallback;
     private DesktopThumbnail? _thumbnail;
     private readonly List<(DesktopThumbnail Thumbnail, PixelRect Bounds)> _backdrops = [];
     private readonly List<PixelRegion> _frameRegions = new(3);
@@ -31,14 +34,23 @@ internal sealed class WindowTransitionWindow : Window
     private WindowTransitionKind _kind;
     private long _start;
     private long _landingAt;
+    private Func<bool>? _canLand;
+    private Func<Task>? _land;
+    private Task? _landingTask;
     private PixelRect? _lastRegion;
     private bool _backdropsInRegion;
+    private long _dockMinimizeAt;
+    private bool _dockSawMinimized;
+    private PixelRect _dockSource;
 
-    private bool IsOpening => _kind is WindowTransitionKind.OpenFromOverview or WindowTransitionKind.OpenFromDesktop;
+    private bool IsOpening => _kind == WindowTransitionKind.OpenFromOverview;
 
     public WindowTransitionWindow()
     {
-        Content = new Border { IsHitTestVisible = false, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        _fallback = new Border { Visibility = Visibility.Collapsed };
+        _surface = new Canvas { IsHitTestVisible = false };
+        _surface.Children.Add(_fallback);
+        Content = _surface;
         AppWindow.IsShownInSwitchers = false;
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
@@ -53,20 +65,22 @@ internal sealed class WindowTransitionWindow : Window
         Closed += (_, _) => Finish(hide: false);
     }
 
-    public Task PlayAsync(nint window, PixelRect? source, WindowTransitionKind kind)
+    public Task PlayAsync(nint window, PixelRect? source, WindowTransitionKind kind,
+        Func<bool>? canLand = null, Func<Task>? land = null, string? title = null, ImageSource? snapshot = null, Func<bool>? dockMinimize = null, PixelRect? dockSource = null)
     {
-        // Opening from a desktop icon is optional and cannot interrupt the switcher.
-        if (kind == WindowTransitionKind.OpenFromDesktop && _completion is not null)
-        {
-            return Task.CompletedTask;
-        }
-
         Finish();
-        if (!DesktopThumbnail.CanUseLiveSource(window) || !OverlayWindow.TryGetWindowBounds(window, out _target))
+        var live = DesktopThumbnail.CanUseLiveSource(window);
+        var isDock = kind == WindowTransitionKind.MinimizeToDock;
+        if (isDock && (snapshot is null || dockMinimize is null || dockSource is null)) return Task.CompletedTask;
+        var canUseFallback = kind == WindowTransitionKind.OpenFromOverview && land is not null;
+        if ((!live && !canUseFallback) ||
+            (!OverlayWindow.TryGetWindowBounds(window, out _target) &&
+             (!canUseFallback || !OverlayWindow.TryGetRestoreBounds(window, out _target))))
         {
             return Task.CompletedTask;
         }
 
+        if (isDock) _target = _dockSource = dockSource!.Value;
         _origin = source ?? new PixelRect(_target.X + _target.Width / 2, _target.Y + _target.Height / 2, 1, 1);
         _kind = kind;
         var initial = BoundsAt(0);
@@ -75,7 +89,7 @@ internal sealed class WindowTransitionWindow : Window
         var top = Math.Min(initial.Y, end.Y);
         var right = Math.Max(initial.X + initial.Width, end.X + end.Width);
         var bottom = Math.Max(initial.Y + initial.Height, end.Y + end.Height);
-        var backdrops = kind == WindowTransitionKind.OpenFromOverview ? SwitchableApplicationProvider.GetTransitionBackdrops(window, _target) : [];
+        var backdrops = IsOpening && land is null ? SwitchableApplicationProvider.GetTransitionBackdrops(window, _target) : [];
         foreach (var (_, bounds) in backdrops)
         {
             left = Math.Min(left, bounds.X);
@@ -97,15 +111,21 @@ internal sealed class WindowTransitionWindow : Window
             }
         }
         var local = ToLocal(initial);
-        _thumbnail = DesktopThumbnail.TryCreate(_hwnd, window, local.X, local.Y, local.Width, local.Height,
-            fit: false);
+        _thumbnail = live && !isDock ? DesktopThumbnail.TryCreate(_hwnd, window, local.X, local.Y, local.Width, local.Height,
+            fit: false) : null;
         if (_thumbnail is null)
         {
-            Finish();
-            return Task.CompletedTask;
+            if (!canUseFallback && !isDock)
+            {
+                Finish();
+                return Task.CompletedTask;
+            }
+            ShowFallback(title, snapshot);
         }
 
         _sourceWindow = window;
+        _canLand = canLand;
+        _land = land;
         _lastRegion = null;
         _backdropsInRegion = false;
         if (!ApplyFrame(0))
@@ -117,25 +137,62 @@ internal sealed class WindowTransitionWindow : Window
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _completion = completion;
         _start = Stopwatch.GetTimestamp();
-        OverlayWindow.ShowWithoutActivation(_hwnd);
-        OverlayWindow.RaiseTopMost(_hwnd);
-        _frames.Start();
+        if (isDock)
+        {
+            try
+            {
+                if (!dockMinimize!())
+                {
+                    Finish();
+                    return completion.Task;
+                }
+                _dockMinimizeAt = Stopwatch.GetTimestamp();
+                _frames.Start();
+                RenderDockMinimize();
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+            {
+                completion.TrySetException(exception);
+                Finish();
+            }
+        }
+        else
+        {
+            OverlayWindow.ShowWithoutActivation(_hwnd);
+            OverlayWindow.RaiseTopMost(_hwnd);
+            _frames.Start();
+        }
         return completion.Task;
     }
 
     private void RenderFrame()
     {
+        if (_kind == WindowTransitionKind.MinimizeToDock)
+        {
+            RenderDockMinimize();
+            return;
+        }
+        if (_landingTask is { } landing)
+        {
+            if (landing.IsCompleted)
+            {
+                if (landing.IsFaulted) _completion?.TrySetException(landing.Exception!.InnerExceptions);
+                Finish();
+            }
+            return;
+        }
         if (_landingAt != 0)
         {
             if (OverlayWindow.IsActiveWindow(_sourceWindow) || UiFrameLoop.Progress(_landingAt, 84) >= 1) Finish();
             return;
         }
-        if (IsOpening && !OverlayWindow.IsActiveWindow(_sourceWindow))
+        if (_canLand?.Invoke() == false ||
+            (IsOpening && _land is null && !OverlayWindow.IsActiveWindow(_sourceWindow)))
         {
             Finish();
             return;
         }
-        var time = UiFrameLoop.Progress(_start, _kind == WindowTransitionKind.OpenFromDesktop ? 320 : 420);
+        var time = UiFrameLoop.Progress(_start, IsOpening ? 310 : 420);
         if (!ApplyFrame(time))
         {
             Finish();
@@ -143,10 +200,80 @@ internal sealed class WindowTransitionWindow : Window
         }
         if (time >= 1)
         {
-            if (IsOpening) _landingAt = Stopwatch.GetTimestamp();
+            if (_land is { } land)
+            {
+                _land = null;
+                try
+                {
+                    _landingTask = land();
+                    OverlayWindow.RaiseTopMost(_hwnd);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+                {
+                    _completion?.TrySetException(exception);
+                    Finish();
+                }
+            }
+            else if (IsOpening) _landingAt = Stopwatch.GetTimestamp();
             else Finish();
             // Opening completes in Finish after the native overlay is hidden.
         }
+    }
+
+    private void RenderDockMinimize()
+    {
+        if (_canLand?.Invoke() == false)
+        {
+            Finish();
+            return;
+        }
+
+        var time = UiFrameLoop.Progress(_dockMinimizeAt, DockMinimizeMotion.DurationMilliseconds);
+        if (!_dockSawMinimized)
+        {
+            if (time > DockMinimizeMotion.LatestStartProgress)
+            {
+                Finish();
+                return;
+            }
+            if (!DesktopThumbnail.IsMinimizedSource(_sourceWindow)) return;
+        }
+        else if (!DesktopThumbnail.IsMinimizedSource(_sourceWindow))
+        {
+            Finish();
+            return;
+        }
+
+        if (time >= 1 || !ApplyFrame(time))
+        {
+            Finish();
+            return;
+        }
+        if (!_dockSawMinimized)
+        {
+            _dockSawMinimized = true;
+            OverlayWindow.ShowWithoutActivation(_hwnd);
+            OverlayWindow.RaiseTopMost(_hwnd);
+        }
+    }
+
+    private void ShowFallback(string? title, ImageSource? snapshot)
+    {
+        _fallback.Background = snapshot is null ? new SolidColorBrush(new global::Windows.UI.ViewManagement.UISettings()
+            .GetColorValue(global::Windows.UI.ViewManagement.UIColorType.Background)) : null;
+        _fallback.Child = snapshot is not null
+            ? new Image { Source = snapshot, Stretch = _kind == WindowTransitionKind.MinimizeToDock ? Stretch.Fill : Stretch.UniformToFill }
+            : new TextBlock
+            {
+                Text = title ?? string.Empty,
+                Foreground = new SolidColorBrush(new global::Windows.UI.ViewManagement.UISettings()
+                    .GetColorValue(global::Windows.UI.ViewManagement.UIColorType.Foreground)),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(12, 0, 12, 0),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+        _fallback.Visibility = Visibility.Visible;
     }
 
     private PixelRect ToLocal(PixelRect rect) =>
@@ -162,8 +289,19 @@ internal sealed class WindowTransitionWindow : Window
         {
             if (!thumbnail.UpdateBounds(area.X, area.Y, area.Width, area.Height, backdropOpacity, fit: false)) return false;
         }
-        if (_thumbnail?.UpdateBounds(rect.X, rect.Y, rect.Width, rect.Height,
-            byte.MaxValue, fit: false) != true) return false;
+        if (_thumbnail is { } live)
+        {
+            if (!live.UpdateBounds(rect.X, rect.Y, rect.Width, rect.Height, byte.MaxValue, fit: false)) return false;
+        }
+        else
+        {
+            var scale = OverlayWindow.GetScaleFactor(_hwnd);
+            Canvas.SetLeft(_fallback, rect.X / scale);
+            Canvas.SetTop(_fallback, rect.Y / scale);
+            _fallback.Width = rect.Width / scale;
+            _fallback.Height = rect.Height / scale;
+            _fallback.Opacity = _kind == WindowTransitionKind.MinimizeToDock ? DockMinimizeMotion.OpacityAt(time) : 1;
+        }
 
         if (rect != _lastRegion || includeBackdrops != _backdropsInRegion)
         {
@@ -182,6 +320,12 @@ internal sealed class WindowTransitionWindow : Window
 
     private PixelRect BoundsAt(double time)
     {
+        if (_kind == WindowTransitionKind.MinimizeToDock)
+        {
+            var frame = DockMinimizeMotion.BoundsAt(_dockSource.X, _dockSource.Y, _dockSource.Width,
+                _dockSource.Height, _origin.X + _origin.Width / 2.0, _origin.Y + _origin.Height / 2.0, time);
+            return new PixelRect(frame.X, frame.Y, frame.Width, frame.Height);
+        }
         var progress = IsOpening ? time : 1 - time;
         var travel = UiFrameLoop.Ease(progress);
         var width = Mix(_origin.Width, _target.Width, travel);
@@ -200,7 +344,12 @@ internal sealed class WindowTransitionWindow : Window
     {
         _frames.Stop();
         _landingAt = 0;
+        _landingTask = null;
+        _dockMinimizeAt = 0;
+        _dockSawMinimized = false;
         _sourceWindow = 0;
+        _canLand = null;
+        _land = null;
         if (hide && _completion is not null)
         {
             OverlayWindow.HideWithoutActivation(_hwnd);
@@ -208,6 +357,8 @@ internal sealed class WindowTransitionWindow : Window
 
         _thumbnail?.Dispose();
         _thumbnail = null;
+        _fallback.Visibility = Visibility.Collapsed;
+        _fallback.Child = null;
         foreach (var (thumbnail, _) in _backdrops) thumbnail.Dispose();
         _backdrops.Clear();
         _completion?.TrySetResult();

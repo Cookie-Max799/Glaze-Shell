@@ -177,6 +177,7 @@ internal sealed class LanguageToastWindow : Window
         var width = (int)Math.Round(WidthDips * scale);
         var height = (int)Math.Round(HeightDips * scale);
         _target = new RectInt32(centered ? area.X + (area.Width - width) / 2 : right - width, top, width, height);
+        PopupAnchorX = _target.X;
         _themes.ApplyToast(this, _root, _target, _visible);
         if (centered) _name.Foreground = _code.Foreground;
         AppWindow.MoveAndResize(_target);
@@ -198,17 +199,19 @@ internal sealed class LanguageToastWindow : Window
     /// </summary>
     internal RectInt32? PopupBounds => _visible ? _target : null;
 
-    public void ShiftBy(int deltaPixels)
+    internal int PopupAnchorX { get; private set; }
+
+    public void ShiftBy(int deltaPixels, int deltaX = 0)
     {
-        if (_closed || !_visible || deltaPixels == 0)
+        if (_closed || !_visible || (deltaPixels == 0 && deltaX == 0))
         {
             return;
         }
 
         var position = AppWindow.Position;
-        AppWindow.Move(new PointInt32(position.X, position.Y + deltaPixels));
+        AppWindow.Move(new PointInt32(position.X + deltaX, position.Y + deltaPixels));
 
-        _target = new RectInt32(_target.X, _target.Y + deltaPixels, _target.Width, _target.Height);
+        _target = new RectInt32(_target.X + deltaX, _target.Y + deltaPixels, _target.Width, _target.Height);
     }
 
     public void Dismiss()

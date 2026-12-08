@@ -6,7 +6,7 @@ namespace GlazeShell.Core.Switching;
 public static class TaskViewGeometry
 {
     public const double TopBarHeight = 30;
-    public const double TrayOverlap = 4;
+    public const double TrayOverlap = 7;
     public const double PreviewGapFromBar = 8;
     public const double TrayPadding = 10;
     public const double TrayTop = TopBarHeight - TrayOverlap;

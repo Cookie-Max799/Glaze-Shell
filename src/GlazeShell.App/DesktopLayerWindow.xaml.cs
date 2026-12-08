@@ -122,8 +122,6 @@ public sealed partial class DesktopLayerWindow : Window
     internal delegate bool PinApplication(string id, out bool added);
     internal PinApplication? PinToDock { get; set; }
     internal Func<string, RectInt32?>? GetDockTileBounds { get; set; }
-    internal Func<nint, PixelRect?, WindowTransitionKind, Task>? PlayLaunchTransition { get; set; }
-    private long _launchSequence;
     internal bool DockAvailable { get; private set; }
 
     internal void UpdateAppearance(bool topBar, bool dock)
@@ -139,8 +137,8 @@ public sealed partial class DesktopLayerWindow : Window
     {
         var available = Math.Max(0, Root.ActualHeight - 122);
         var top = Math.Min(_topInset, available / 2);
-        var side = _grid.IconSize <= DesktopGridPreferences.SmallIconSize ? 4 : 16;
-        IconsHost.Margin = new Thickness(side, top, side, 8);
+        const double edgeInset = 12;
+        IconsHost.Margin = new Thickness(edgeInset, top, edgeInset, edgeInset);
         ConfigureGrid();
     }
 
@@ -369,31 +367,10 @@ public sealed partial class DesktopLayerWindow : Window
     private async Task ActivateIconAsync(DesktopIconViewModel icon)
     {
         if (_closed) return;
-        var sequence = ++_launchSequence;
-        PixelRect? origin = null;
-        nint previousForeground = 0;
-        var transition = PlayLaunchTransition;
-
         try
         {
             if (!_themes.ReduceMotion && IconsHost.ContainerFromItem(icon) is GridViewItem tile)
             {
-                if (transition is not null &&
-                    FindDesktopIconArt(tile) is { } art &&
-                    art.ActualWidth > 0 && art.ActualHeight > 0 &&
-                    OverlayWindow.TryGetWindowBounds(_hwnd, out var desktop))
-                {
-                    var center = art.TransformToVisual(Root).TransformPoint(
-                        new global::Windows.Foundation.Point(art.ActualWidth / 2, art.ActualHeight / 2));
-                    var dpi = Root.XamlRoot?.RasterizationScale ?? 1;
-                    var size = Math.Max(1, (int)Math.Round(6 * dpi));
-                    origin = new PixelRect(
-                        desktop.X + (int)Math.Round(center.X * dpi) - size / 2,
-                        desktop.Y + (int)Math.Round(center.Y * dpi) - size / 2,
-                        size, size);
-                    _ = OverlayWindow.TryGetForegroundWindow(out previousForeground, out _);
-                }
-
                 var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(tile);
                 visual.CenterPoint = new System.Numerics.Vector3((float)(tile.ActualWidth / 2), (float)(tile.ActualHeight / 2), 0);
                 var scale = visual.Compositor.CreateVector3KeyFrameAnimation();
@@ -408,50 +385,8 @@ public sealed partial class DesktopLayerWindow : Window
             _logger.Write(GlazeLogLevel.Warning, "DesktopLayer", "The launch feedback could not be animated.", exception);
         }
 
-        var processId = await ViewModel.ActivateAsync(icon);
-        if (transition is null || origin is null || processId is not > 0 || processId == Environment.ProcessId)
-        {
-            return;
-        }
-
-        // Only animate the process returned by the launch, never whichever window happens
-        // to open next. If ShellExecute delegated to another process, launch stays native.
-        var start = System.Diagnostics.Stopwatch.GetTimestamp();
-        try
-        {
-            while (!_closed && !_themes.ReduceMotion && sequence == _launchSequence &&
-                   System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds < 900)
-            {
-                if (OverlayWindow.TryGetForegroundWindow(out var window, out var actualProcessId) &&
-                    window != previousForeground && actualProcessId == (uint)processId.Value &&
-                    DesktopThumbnail.CanUseLiveSource(window) &&
-                    SwitchableApplicationProvider.TryGetGroupId(window, out _))
-                {
-                    await transition(window, origin, WindowTransitionKind.OpenFromDesktop);
-                    return;
-                }
-
-                await Task.Delay(33);
-            }
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
-        {
-            _logger.Write(GlazeLogLevel.Warning, "DesktopLayer", "The launched window could not be animated.", exception);
-        }
+        await ViewModel.ActivateAsync(icon);
     }
-
-    private static FrameworkElement? FindDesktopIconArt(DependencyObject root)
-    {
-        if (root is FrameworkElement { Name: "DesktopIconArt" } art) return art;
-
-        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
-        {
-            if (FindDesktopIconArt(VisualTreeHelper.GetChild(root, index)) is { } child) return child;
-        }
-
-        return null;
-    }
-
     private void OnIconsKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (HandleGridShortcut(e)) return;
@@ -474,12 +409,12 @@ public sealed partial class DesktopLayerWindow : Window
             }
         }
 
-        IconsHost.SelectedItem = null;
+        if (KeyIsDown(global::Windows.System.VirtualKey.Control) ||
+            KeyIsDown(global::Windows.System.VirtualKey.Shift)) return;
+        ClearDesktopSelection();
         // A collapsed/not-yet-realized grid has no captured pointer sequence.
         // On this path the native desktop window has not activated itself.
         if (e.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse &&
-            !KeyIsDown(global::Windows.System.VirtualKey.Control) &&
-            !KeyIsDown(global::Windows.System.VirtualKey.Shift) &&
             !OverlayWindow.IsPointerOverAnotherWindow(_hwnd) &&
             OverlayWindow.TryGetForegroundWindow(out var window, out var processId))
             MinimizeForBlankClick((window, processId));
@@ -487,6 +422,9 @@ public sealed partial class DesktopLayerWindow : Window
 
     private void OnDesktopRightTapped(object sender, RightTappedRoutedEventArgs e)
     {
+        if (!KeyIsDown(global::Windows.System.VirtualKey.Control) &&
+            !KeyIsDown(global::Windows.System.VirtualKey.Shift))
+            ClearDesktopSelection();
         var menu = CreateDesktopMenu();
         AddGridCommands(menu);
         AddMenuItem(menu, "Открыть папку рабочего стола", "", () => ShellTargets.Open("shell:Desktop"));

@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Numerics;
+using System.Runtime.InteropServices.WindowsRuntime;
 using GlazeShell.App.Theming;
 using GlazeShell.Core.Display;
 using GlazeShell.Core.Models;
@@ -7,7 +9,9 @@ using GlazeShell.Windows.WindowManagement;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using global::Windows.Graphics;
 using global::Windows.UI;
 
@@ -29,6 +33,7 @@ internal sealed class DockPreviewsWindow : Window
     private const double Header = 30;
     private const double CloseControl = 22;
     private readonly ThemeApplicator _themes;
+    private readonly DockPreviewFrameCache? _snapshots;
     private readonly nint _handle;
     private readonly Canvas _surface = new();
     private readonly Border _frame = new();
@@ -45,9 +50,10 @@ internal sealed class DockPreviewsWindow : Window
     private int _lastY;
     private long _lastSourceCheck;
 
-    internal DockPreviewsWindow(ThemeApplicator themes)
+    internal DockPreviewsWindow(ThemeApplicator themes, DockPreviewFrameCache? snapshots = null)
     {
         _themes = themes;
+        _snapshots = snapshots;
         _frame.Child = _surface;
         Content = _frame;
         AppWindow.IsShownInSwitchers = false;
@@ -167,12 +173,21 @@ internal sealed class DockPreviewsWindow : Window
             var cardWidth = frame.Width;
             var cardHeight = frame.Height;
             var titleY = y + cardHeight + 5;
+            var placeholder = new FontIcon { Glyph = "\uE737", FontSize = 23, Foreground = secondary };
+            var snapshot = new Image { Stretch = Stretch.Fill, Visibility = Visibility.Collapsed, IsHitTestVisible = false };
+            var visual = ElementCompositionPreview.GetElementVisual(snapshot);
+            var snapshotClip = visual.Compositor.CreateRoundedRectangleGeometry();
+            visual.Clip = visual.Compositor.CreateGeometricClip(snapshotClip);
+            var content = new Grid { IsHitTestVisible = false };
+            content.Children.Add(placeholder);
+            content.Children.Add(snapshot);
+
             var card = new Border
             {
                 Width = cardWidth, Height = cardHeight,
                 BorderBrush = border, BorderThickness = new Thickness(1), Background = cardFill,
                 CornerRadius = new CornerRadius(8),
-                Child = new FontIcon { Glyph = "\uE737", FontSize = 23, Foreground = secondary },
+                Child = content,
             };
             Canvas.SetLeft(card, x);
             Canvas.SetTop(card, y);
@@ -205,7 +220,8 @@ internal sealed class DockPreviewsWindow : Window
                 Math.Max(1, Pixels(cardWidth - 2 * inset)), Math.Max(1, Pixels(cardHeight - 2 * inset)));
             var hit = new PixelRect(Pixels(slotX), Pixels(y), Math.Max(1, Pixels(frame.SlotWidth)),
                 Math.Max(1, Pixels(interaction.Height)));
-            _cards.Add(new Card(window, identities[index], media, hit, card, interaction, matte, accent));
+            _cards.Add(new Card(window, identities[index], media, hit, content, placeholder, snapshot, snapshotClip,
+                interaction, matte, accent));
         }
 
         if (paging)
@@ -315,6 +331,9 @@ internal sealed class DockPreviewsWindow : Window
     private double ReadSourceAspect(PreviewWindowIdentity identity)
     {
         if (!identity.Exists) return double.NaN;
+        if (DesktopThumbnail.IsMinimizedSource(identity.Handle) &&
+            _snapshots?.Read(identity) is { } saved)
+            return saved.Width / (double)saved.Height;
         if (!identity.IsCaptureExcluded &&
             (DesktopThumbnail.CanUseLiveSource(identity.Handle) || DesktopThumbnail.IsMinimizedSource(identity.Handle)))
         {
@@ -407,19 +426,27 @@ internal sealed class DockPreviewsWindow : Window
             if (refresh)
             {
                 var identity = card.Identity;
-                var available = identity.Exists && !identity.IsCaptureExcluded &&
-                    (DesktopThumbnail.CanUseLiveSource(identity.Handle) || DesktopThumbnail.IsMinimizedSource(identity.Handle));
-                if (!available || card.Thumbnail?.RefreshSourceSize() == false) card.Clear();
-                if (available && card.Thumbnail is null)
+                var live = identity.Exists && !identity.IsCaptureExcluded && DesktopThumbnail.CanUseLiveSource(identity.Handle);
+                var minimized = !live && identity.Exists && !identity.IsCaptureExcluded &&
+                    DesktopThumbnail.IsMinimizedSource(identity.Handle);
+                var snapshot = live || minimized ? _snapshots?.Read(identity) : null;
+                var useThumbnail = live || (minimized && snapshot is null);
+                if (!useThumbnail || card.Thumbnail?.RefreshSourceSize() == false) card.ClearThumbnail();
+                if (useThumbnail && card.Thumbnail is null)
                     card.Thumbnail = DesktopThumbnail.TryCreate(_handle, identity.Handle,
                         card.Region.X, card.Region.Y, card.Region.Width, card.Region.Height, opacity);
-                card.Container.Child!.Opacity = card.Thumbnail is null ? 1 : 0;
+                card.SetSnapshot(card.Thumbnail is null ? snapshot : null, _scale);
+                card.Content.Opacity = card.Thumbnail is null ? 1 : 0;
+
+                if (live && now >= card.NextWarmAt && _snapshots?.TryWarm(identity) == true)
+                    card.NextWarmAt = now + 5 * Stopwatch.Frequency;
             }
 
             if (card.Thumbnail?.UpdateBounds(card.Region.X, card.Region.Y, card.Region.Width, card.Region.Height, opacity) == false)
             {
-                card.Clear();
-                card.Container.Child!.Opacity = 1;
+                card.ClearThumbnail();
+                card.SetSnapshot(_snapshots?.Read(card.Identity), _scale);
+                card.Content.Opacity = 1;
             }
             UpdateCorners(card, opacity);
         }
@@ -461,7 +488,7 @@ internal sealed class DockPreviewsWindow : Window
 
     private void ClearCards()
     {
-        foreach (var card in _cards) card.Clear();
+        foreach (var card in _cards) card.ClearThumbnail();
         _cards.Clear();
     }
 
@@ -474,7 +501,8 @@ internal sealed class DockPreviewsWindow : Window
     }
 
     private sealed class Card(WindowInfo window, PreviewWindowIdentity identity, PixelRect region, PixelRect hit,
-        Border container, Border interaction, uint matte, Brush accent)
+        Grid content, FontIcon placeholder, Image snapshot, Microsoft.UI.Composition.CompositionRoundedRectangleGeometry snapshotClip,
+        Border interaction, uint matte, Brush accent)
     {
         public WindowInfo Window { get; } = window;
         public PixelRect Hit { get; } = hit;
@@ -482,7 +510,34 @@ internal sealed class DockPreviewsWindow : Window
         public Brush Accent { get; } = accent;
         public PreviewWindowIdentity Identity { get; } = identity;
         public PixelRect Region { get; } = region;
-        public Border Container { get; } = container;
+        public Grid Content { get; } = content;
+        public long NextWarmAt { get; set; }
+        private WindowPreviewFrame? _frame;
+
+        public void SetSnapshot(WindowPreviewFrame? frame, double scale)
+        {
+            if (ReferenceEquals(_frame, frame)) return;
+            _frame = frame;
+            if (frame is null)
+            {
+                snapshot.Source = null;
+                snapshot.Visibility = Visibility.Collapsed;
+                placeholder.Visibility = Visibility.Visible;
+                return;
+            }
+
+            var sizing = Math.Min(Region.Width / (double)frame.Width, Region.Height / (double)frame.Height) / scale;
+            var bitmap = new WriteableBitmap(frame.Width, frame.Height);
+            using (var stream = bitmap.PixelBuffer.AsStream()) stream.Write(frame.Bgra);
+            bitmap.Invalidate();
+            snapshot.Width = frame.Width * sizing;
+            snapshot.Height = frame.Height * sizing;
+            snapshotClip.Size = new Vector2((float)snapshot.Width, (float)snapshot.Height);
+            snapshotClip.CornerRadius = new Vector2((float)Math.Min(6, Math.Min(snapshot.Width, snapshot.Height) / 2));
+            snapshot.Source = bitmap;
+            snapshot.Visibility = Visibility.Visible;
+            placeholder.Visibility = Visibility.Collapsed;
+        }
         public uint Matte { get; } = matte;
         public LayeredDockArtwork? Corners { get; set; }
         public byte[] Pixels { get; set; } = [];
@@ -490,7 +545,7 @@ internal sealed class DockPreviewsWindow : Window
         public int CornerY { get; set; }
         public byte CornerOpacity { get; set; }
         public DesktopThumbnail? Thumbnail { get; set; }
-        public void Clear()
+        public void ClearThumbnail()
         {
             Thumbnail?.Dispose();
             Thumbnail = null;

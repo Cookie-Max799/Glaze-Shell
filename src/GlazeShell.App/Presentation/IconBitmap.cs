@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices.WindowsRuntime;
+using GlazeShell.Core.Display;
 using GlazeShell.Windows.Applications;
 using Microsoft.UI.Xaml.Media.Imaging;
 
@@ -12,17 +13,18 @@ namespace GlazeShell.App.Presentation;
 /// </summary>
 internal static class IconBitmap
 {
-    internal static WriteableBitmap? Create(IconPixels pixels)
+    internal static WriteableBitmap? Create(IconPixels pixels, int rasterEdge = 0)
     {
         ArgumentNullException.ThrowIfNull(pixels);
 
         try
         {
-            var bitmap = new WriteableBitmap(pixels.Width, pixels.Height);
+            var frame = IconRasterScale.Enlarge(Premultiply(pixels), pixels.Width, pixels.Height, rasterEdge);
+            var bitmap = new WriteableBitmap(frame.Width, frame.Height);
 
             using (var stream = bitmap.PixelBuffer.AsStream())
             {
-                stream.Write(Premultiply(pixels), 0, pixels.Bgra.Length);
+                stream.Write(frame.Pixels, 0, frame.Pixels.Length);
             }
 
             bitmap.Invalidate();

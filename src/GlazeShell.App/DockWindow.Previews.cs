@@ -1,6 +1,7 @@
 using GlazeShell.App.Presentation;
 using GlazeShell.Core.Display;
 using GlazeShell.Core.Models;
+using GlazeShell.Windows.Switching;
 using GlazeShell.Windows.WindowManagement;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
@@ -12,6 +13,7 @@ namespace GlazeShell.App;
 public sealed partial class DockWindow
 {
     private readonly DockPreviewHover _previewHover = new();
+    private readonly DockPreviewFrameCache _dockPreviewCache = new();
     private DockPreviewsWindow? _windowPreviews;
     private string? _previewKey;
     internal event Action? WindowPreviewInvoked;
@@ -22,7 +24,7 @@ public sealed partial class DockWindow
 
     private bool ObserveWindowPreviews(int x, int y, bool overDock)
     {
-        if (_taskViewHidden || _windowSwitch.Closing || _windowSwitch.Pending || _nativeHiddenForHandoff ||
+        if (_dockMinimizeAnimating || _taskViewHidden || _windowSwitch.Closing || _windowSwitch.Pending || _nativeHiddenForHandoff ||
             _reveal < 0.9 || _movingWindow != 0 || _contextFlyout is not null || FileDragActive || _fileSelectorItem is not null)
         {
             DismissWindowPreviews(immediate: true);
@@ -58,7 +60,7 @@ public sealed partial class DockWindow
 
                 if (_windowPreviews is null)
                 {
-                    _windowPreviews = new DockPreviewsWindow(_themes);
+                    _windowPreviews = new DockPreviewsWindow(_themes, _dockPreviewCache);
                     _windowPreviews.Selected += OpenPreviewedWindow;
                     _windowPreviews.CloseRequested += ClosePreviewedWindow;
                 }

@@ -4,17 +4,17 @@ public sealed class PanelSwitchState(Func<long>? ticks = null)
 {
     public const int CloseMilliseconds = 280;
     private const int OcclusionSettleMilliseconds = 120;
-    private const int StableDesktopMilliseconds = 250;
-    private const int MaxDesktopSampleGapMilliseconds = 180;
+    private const int StableForegroundMilliseconds = 250;
+    private const int MaxForegroundSampleGapMilliseconds = 180;
     private const int ActivationTimeoutMilliseconds = 3000;
     private readonly Func<long> _ticks = ticks ?? (() => Environment.TickCount64);
     private readonly PanelEdgeReveal _edge = new();
     private long? _closingAt;
     private long? _activatedAt;
     private bool _activationPending;
-    private long? _desktopSince;
-    private long _lastDesktopSampleAt;
-    private nint _desktopForeground;
+    private long? _uncoveredSince;
+    private long _lastUncoveredSampleAt;
+    private nint _uncoveredForeground;
 
     public bool Pending { get; private set; }
     public bool Closing => _closingAt.HasValue;
@@ -49,7 +49,7 @@ public sealed class PanelSwitchState(Func<long>? ticks = null)
         _closingAt = null;
         _activatedAt = null;
         _activationPending = false;
-        _desktopSince = null;
+        _uncoveredSince = null;
     }
 
     public bool TryAllowWindowMove()
@@ -64,7 +64,7 @@ public sealed class PanelSwitchState(Func<long>? ticks = null)
         return true;
     }
 
-    public bool ShouldStayHidden(bool? overHotZone, nint desktopForeground)
+    public bool ShouldStayHidden(bool? overHotZone, nint uncoveredForeground)
     {
         if (_closingAt is not { } closingAt) return false;
 
@@ -73,8 +73,8 @@ public sealed class PanelSwitchState(Func<long>? ticks = null)
         var edgeReveal = _edge.Observe(overHotZone);
         var activationSettling = IsActivationSettling(now, closingAt);
 
-        var stableDesktop = ObserveDesktop(now, activationSettling ? 0 : desktopForeground);
-        if (elapsed < CloseMilliseconds || activationSettling || (!edgeReveal && !stableDesktop)) return true;
+        var stableForeground = ObserveUncovered(now, activationSettling ? 0 : uncoveredForeground);
+        if (elapsed < CloseMilliseconds || activationSettling || (!edgeReveal && !stableForeground)) return true;
 
         Allow();
         return false;
@@ -84,22 +84,22 @@ public sealed class PanelSwitchState(Func<long>? ticks = null)
         (_activationPending && now - closingAt < ActivationTimeoutMilliseconds) ||
         (_activatedAt is { } activatedAt && now - activatedAt < OcclusionSettleMilliseconds);
 
-    private bool ObserveDesktop(long now, nint foreground)
+    private bool ObserveUncovered(long now, nint foreground)
     {
         if (foreground == 0)
         {
-            _desktopSince = null;
+            _uncoveredSince = null;
             return false;
         }
 
-        if (_desktopSince is null || _desktopForeground != foreground ||
-            now - _lastDesktopSampleAt > MaxDesktopSampleGapMilliseconds)
+        if (_uncoveredSince is null || _uncoveredForeground != foreground ||
+            now - _lastUncoveredSampleAt > MaxForegroundSampleGapMilliseconds)
         {
-            _desktopSince = now;
-            _desktopForeground = foreground;
+            _uncoveredSince = now;
+            _uncoveredForeground = foreground;
         }
 
-        _lastDesktopSampleAt = now;
-        return now - _desktopSince.Value >= StableDesktopMilliseconds;
+        _lastUncoveredSampleAt = now;
+        return now - _uncoveredSince.Value >= StableForegroundMilliseconds;
     }
 }

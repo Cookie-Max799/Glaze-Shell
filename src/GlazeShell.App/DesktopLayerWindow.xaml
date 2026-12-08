@@ -8,21 +8,16 @@
     <Grid x:Name="Root" Background="Transparent" Tapped="OnDesktopTapped" RightTapped="OnDesktopRightTapped">
         <Grid.Resources>
             <Thickness x:Key="DesktopSelectionStroke">1</Thickness>
-            <SolidColorBrush x:Key="DesktopLabelForeground" Color="#FFFCFA" />
-            <SolidColorBrush x:Key="DesktopLabelShadow" Color="#D91A1422" />
+            <app:DesktopSelectionVisibilityConverter x:Key="DesktopSelectionVisibility" />
             <Style x:Key="DesktopLabelStyle" TargetType="TextBlock">
-                <Setter Property="FontSize" Value="12" />
-                <Setter Property="FontWeight" Value="Medium" />
+                <Setter Property="FontSize" Value="12.5" />
+                <Setter Property="FontWeight" Value="SemiBold" />
                 <Setter Property="LineHeight" Value="14" />
                 <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
                 <Setter Property="TextAlignment" Value="Center" />
                 <Setter Property="TextWrapping" Value="Wrap" />
                 <Setter Property="TextTrimming" Value="CharacterEllipsis" />
                 <Setter Property="MaxLines" Value="2" />
-            </Style>
-            <Style x:Key="DesktopLabelShadowStyle" TargetType="TextBlock" BasedOn="{StaticResource DesktopLabelStyle}">
-                <Setter Property="Foreground" Value="{StaticResource DesktopLabelShadow}" />
-                <Setter Property="AutomationProperties.AccessibilityView" Value="Raw" />
             </Style>
             <Style x:Key="DesktopMenuStyle" TargetType="MenuFlyoutPresenter">
                 <Setter Property="Background" Value="{StaticResource GlazePanelCardBrush}" />
@@ -86,27 +81,16 @@
                                                 </VisualState.Setters>
                                             </VisualState>
                                             <VisualState x:Name="Pressed" />
-                                            <VisualState x:Name="Selected">
-                                                <VisualState.Setters>
-                                                    <Setter Target="SelectionOutline.Visibility" Value="Visible" />
-                                                </VisualState.Setters>
-                                            </VisualState>
-                                            <VisualState x:Name="PointerOverSelected">
-                                                <VisualState.Setters>
-                                                    <Setter Target="SelectionOutline.Visibility" Value="Visible" />
-                                                </VisualState.Setters>
-                                            </VisualState>
-                                            <VisualState x:Name="PressedSelected">
-                                                <VisualState.Setters>
-                                                    <Setter Target="SelectionOutline.Visibility" Value="Visible" />
-                                                </VisualState.Setters>
-                                            </VisualState>
+                                            <VisualState x:Name="Selected" />
+                                            <VisualState x:Name="PointerOverSelected" />
+                                            <VisualState x:Name="PressedSelected" />
                                         </VisualStateGroup>
                                     </VisualStateManager.VisualStateGroups>
                                     <Border x:Name="HoverOutline" Visibility="Collapsed" IsHitTestVisible="False"
                                             Margin="4,2" CornerRadius="{TemplateBinding CornerRadius}" BorderThickness="1"
                                             BorderBrush="{StaticResource GlazeAccentBrush}" />
-                                    <Border x:Name="SelectionOutline" Visibility="Collapsed" IsHitTestVisible="False"
+                                    <Border IsHitTestVisible="False"
+                                            Visibility="{Binding IsSelected, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource DesktopSelectionVisibility}}"
                                             Margin="4,2" CornerRadius="{TemplateBinding CornerRadius}" BorderThickness="{StaticResource DesktopSelectionStroke}"
                                             BorderBrush="{StaticResource GlazeAccentBrush}"
                                             Background="{ThemeResource ListViewItemBackgroundSelected}" />
@@ -144,23 +128,10 @@
                             <Image Source="{x:Bind Icon, Mode=OneWay}" Margin="7"
                                    Visibility="{x:Bind IconVisibility, Mode=OneWay}" />
                         </Grid>
-                        <Grid Grid.Row="1" Margin="1,0" VerticalAlignment="Top" IsHitTestVisible="False">
-                            <TextBlock Style="{StaticResource DesktopLabelShadowStyle}" Text="{x:Bind Name, Mode=OneWay}">
-                                <TextBlock.RenderTransform><TranslateTransform X="-0.8" Y="0.5" /></TextBlock.RenderTransform>
-                            </TextBlock>
-                            <TextBlock Style="{StaticResource DesktopLabelShadowStyle}" Text="{x:Bind Name, Mode=OneWay}">
-                                <TextBlock.RenderTransform><TranslateTransform X="0.8" Y="0.5" /></TextBlock.RenderTransform>
-                            </TextBlock>
-                            <TextBlock Style="{StaticResource DesktopLabelShadowStyle}" Text="{x:Bind Name, Mode=OneWay}">
-                                <TextBlock.RenderTransform><TranslateTransform Y="-0.7" /></TextBlock.RenderTransform>
-                            </TextBlock>
-                            <TextBlock Style="{StaticResource DesktopLabelShadowStyle}" Text="{x:Bind Name, Mode=OneWay}">
-                                <TextBlock.RenderTransform><TranslateTransform Y="1.1" /></TextBlock.RenderTransform>
-                            </TextBlock>
-                            <TextBlock Style="{StaticResource DesktopLabelStyle}" Text="{x:Bind Name, Mode=OneWay}"
-                                       AutomationProperties.AccessibilityView="Raw"
-                                       Foreground="{StaticResource DesktopLabelForeground}" />
-                        </Grid>
+                        <TextBlock x:Name="DesktopIconLabel" Grid.Row="1" Margin="4,0" VerticalAlignment="Top" HorizontalAlignment="Center"
+                                   IsHitTestVisible="False" Style="{StaticResource DesktopLabelStyle}"
+                                   Text="{x:Bind Name, Mode=OneWay}" AutomationProperties.AccessibilityView="Raw"
+                                   Foreground="{x:Bind LabelForeground, Mode=OneWay}" />
                     </Grid>
                 </DataTemplate>
             </GridView.ItemTemplate>

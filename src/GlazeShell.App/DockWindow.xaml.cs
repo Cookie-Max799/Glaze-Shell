@@ -241,6 +241,7 @@ public sealed partial class DockWindow : Window
         {
             _closed = true;
             _cursorWatch.Stop();
+            DisposeDockMinimizeMotion();
             DisposeWindowPreviews();
             _cursorWatch.Tick -= OnCursorWatchTick;
             _hoverMotion.Stop();
@@ -964,16 +965,15 @@ public sealed partial class DockWindow : Window
         var cursorAtEdge = CursorAtBottomEdge();
         if (_suppressed && _suppressedEdge.Observe(cursorAtEdge)) _suppressed = false;
 
-        var bounds = new PixelRect(_dockLeft, _dockTop, _dockWidth, _dockHeight);
+        var glass = DockGlassRect;
+        var bounds = new PixelRect(_dockLeft + glass.X, _dockTop + glass.Y, glass.Width, glass.Height);
         var foreground = _foregroundHwnd;
-        var desktopAtHandoff = (nint)0;
-        if (_windowSwitch.Closing && _desktopForeground) desktopAtHandoff = foreground;
         var autoHide = (_ownForeground && _hideInOwnProcess) ||
             (_foreignForeground && (_foregroundHwnd == 0 || ShellForeground.IsTaskSwitchUi(_foregroundHwnd))) ||
-            PanelOcclusion.IntersectsWindow(bounds, _movingWindow, _movingBounds) ||
-            (_foreignForeground && PanelOcclusion.IntersectsWindow(foreground, bounds));
+            PanelOcclusion.IntersectsForegroundOrMoving(bounds, _desktopForeground ? 0 : foreground,
+                _movingWindow, _movingBounds);
 
-        if (_windowSwitch.ShouldStayHidden(cursorAtEdge, autoHide ? 0 : desktopAtHandoff))
+        if (_windowSwitch.ShouldStayHidden(cursorAtEdge, autoHide || _movingWindow != 0 ? 0 : foreground))
         {
             SetRevealTarget(0);
             return;
@@ -1432,7 +1432,10 @@ public sealed partial class DockWindow : Window
 
         try
         {
-            await ViewModel.ActivateItemAsync(item, PrepareFocusRetry);
+            await ViewModel.ActivateItemAsync(item, PrepareFocusRetry,
+                animateMinimize: !_themes.ReduceMotion && !_overviewVisible
+                    ? (window, minimize) => AnimateDockMinimizeAsync(tile, window, minimize)
+                    : null);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {

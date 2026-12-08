@@ -351,6 +351,23 @@ internal sealed class ShellLinkData
         }
     }
 
+    // Some installers write UTF-8 bytes in the legacy ANSI LinkInfo fields.
+    // Only try that alternative for artwork lookup after the normal path fails.
+    internal static string? DecodeUtf8LinkInfoFallback(string decoded)
+    {
+        try
+        {
+            var bytes = AnsiEncoding.GetBytes(decoded);
+            if (!string.Equals(AnsiEncoding.GetString(bytes), decoded, StringComparison.Ordinal)) return null;
+            var repaired = new UTF8Encoding(false, true).GetString(bytes);
+            return string.Equals(repaired, decoded, StringComparison.Ordinal) ? null : repaired;
+        }
+        catch (DecoderFallbackException)
+        {
+            return null;
+        }
+    }
+
     private static string? ReadString(byte[] bytes, int offset, bool unicode) =>
         unicode
             ? Encoding.Unicode.GetString(bytes, offset, FindTerminator(bytes, offset, 2) - offset)
