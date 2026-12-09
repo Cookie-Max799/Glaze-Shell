@@ -47,8 +47,10 @@ internal sealed class DockPreviewsWindow : Window
     private double _progress;
     private bool _closing;
     private bool _opened;
+    private bool _selectionAccepted;
     private int _lastY;
     private long _lastSourceCheck;
+    private const int SourceRefreshMilliseconds = 130;
 
     internal DockPreviewsWindow(ThemeApplicator themes, DockPreviewFrameCache? snapshots = null)
     {
@@ -68,12 +70,13 @@ internal sealed class DockPreviewsWindow : Window
         OverlayWindow.UseRoundedCorners(_handle);
         _motion = new UiFrameLoop(DispatcherQueue, Render);
         _refresh = DispatcherQueue.CreateTimer();
-        _refresh.Interval = TimeSpan.FromMilliseconds(250);
+        _refresh.Interval = TimeSpan.FromMilliseconds(SourceRefreshMilliseconds);
         _refresh.Tick += (_, _) => { if (_opened) ApplyFrame(); };
         Closed += (_, _) => { _motion.Stop(); _refresh.Stop(); ClearCards(); };
     }
 
-    internal event Action<WindowInfo>? Selected;
+    internal event Action? SelectionPressed;
+    internal event Action<WindowInfo, PreviewWindowIdentity>? Selected;
     internal event Action<WindowInfo>? CloseRequested;
 
     internal bool Contains(int x, int y) => _opened && !_closing &&
@@ -205,10 +208,14 @@ internal sealed class DockPreviewsWindow : Window
             _surface.Children.Add(interaction);
             interaction.PointerEntered += (_, _) => interaction.BorderBrush = accent;
             interaction.PointerExited += (_, _) => interaction.BorderBrush = null;
+            if (showClose) interaction.PointerPressed += (_, _) => SelectionPressed?.Invoke();
+            var cardIdentity = identities[index];
             interaction.Tapped += (_, args) =>
             {
                 args.Handled = true;
-                if (_opened && !_closing) Selected?.Invoke(window);
+                if (!_opened || _closing || _selectionAccepted || !cardIdentity.Exists) return;
+                _selectionAccepted = true;
+                Selected?.Invoke(window, cardIdentity);
             };
 
             if (showClose)
@@ -234,6 +241,7 @@ internal sealed class DockPreviewsWindow : Window
             if (page + 1 < pages) _nextPage = AddPager("›", Margin + 2 * split, y, split, primary, cardFill);
         }
         _opened = true;
+        _selectionAccepted = false;
         _lastSourceCheck = 0;
         _progress = _from = _themes.ReduceMotion ? 1 : 0;
         _lastY = int.MinValue;
@@ -335,7 +343,7 @@ internal sealed class DockPreviewsWindow : Window
             _snapshots?.Read(identity) is { } saved)
             return saved.Width / (double)saved.Height;
         if (!identity.IsCaptureExcluded &&
-            (DesktopThumbnail.CanUseLiveSource(identity.Handle) || DesktopThumbnail.IsMinimizedSource(identity.Handle)))
+            DesktopThumbnail.CanUseLiveSource(identity.Handle))
         {
             using var thumbnail = DesktopThumbnail.TryCreate(_handle, identity.Handle, 0, 0, 4, 4, opacity: 0);
             if (thumbnail is not null)
@@ -417,9 +425,9 @@ internal sealed class DockPreviewsWindow : Window
         }
 
         var opacity = (byte)Math.Round(_progress * byte.MaxValue);
-        _frame.Opacity = _progress;
+        // Keep the redirected HWND backed by the themed fill, including the first visible frame.
         var now = Stopwatch.GetTimestamp();
-        var refresh = _lastSourceCheck == 0 || Stopwatch.GetElapsedTime(_lastSourceCheck, now).TotalMilliseconds >= 250;
+        var refresh = _lastSourceCheck == 0 || Stopwatch.GetElapsedTime(_lastSourceCheck, now).TotalMilliseconds >= SourceRefreshMilliseconds;
         if (refresh) _lastSourceCheck = now;
         foreach (var card in _cards)
         {
@@ -430,15 +438,20 @@ internal sealed class DockPreviewsWindow : Window
                 var minimized = !live && identity.Exists && !identity.IsCaptureExcluded &&
                     DesktopThumbnail.IsMinimizedSource(identity.Handle);
                 var snapshot = live || minimized ? _snapshots?.Read(identity) : null;
-                var useThumbnail = live || (minimized && snapshot is null);
+                var useThumbnail = DockPreviewMedia.UseLiveThumbnail(live || minimized, minimized);
                 if (!useThumbnail || card.Thumbnail?.RefreshSourceSize() == false) card.ClearThumbnail();
                 if (useThumbnail && card.Thumbnail is null)
                     card.Thumbnail = DesktopThumbnail.TryCreate(_handle, identity.Handle,
                         card.Region.X, card.Region.Y, card.Region.Width, card.Region.Height, opacity);
-                card.SetSnapshot(card.Thumbnail is null ? snapshot : null, _scale);
-                card.Content.Opacity = card.Thumbnail is null ? 1 : 0;
+                card.SetSnapshot(snapshot, _scale);
+                // The snapshot or glyph remains beneath DWM while the live layer fades in.
 
-                if (live && now >= card.NextWarmAt && _snapshots?.TryWarm(identity) == true)
+                if (card.WasMinimized != minimized)
+                {
+                    card.WasMinimized = minimized;
+                    card.NextWarmAt = 0;
+                }
+                if (!_closing && (live || minimized) && now >= card.NextWarmAt && _snapshots?.TryWarm(identity) == true)
                     card.NextWarmAt = now + 5 * Stopwatch.Frequency;
             }
 
@@ -448,6 +461,7 @@ internal sealed class DockPreviewsWindow : Window
                 card.SetSnapshot(_snapshots?.Read(card.Identity), _scale);
                 card.Content.Opacity = 1;
             }
+            card.Content.Opacity = card.Thumbnail is not null && opacity == byte.MaxValue ? 0 : 1;
             UpdateCorners(card, opacity);
         }
     }
@@ -512,6 +526,7 @@ internal sealed class DockPreviewsWindow : Window
         public PixelRect Region { get; } = region;
         public Grid Content { get; } = content;
         public long NextWarmAt { get; set; }
+        public bool WasMinimized { get; set; }
         private WindowPreviewFrame? _frame;
 
         public void SetSnapshot(WindowPreviewFrame? frame, double scale)

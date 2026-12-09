@@ -145,8 +145,13 @@ public static class ApplicationActivationService
         }
     }
 
-    public static bool Close(SwitchableWindow window) =>
-        User32.PostMessage((nint)window.Handle, User32.WmClose, 0, 0);
+    public static bool Close(SwitchableWindow window)
+    {
+        var hwnd = (nint)window.Handle;
+        return User32.GetWindowThreadProcessId(hwnd, out var processId) != 0 &&
+            (window.ProcessId == 0 || processId == (uint)window.ProcessId) &&
+            User32.PostMessage(hwnd, User32.WmClose, 0, 0);
+    }
 
     /// <summary>
     /// Переключает окна приложения, которому принадлежит активное окно (Alt+`).

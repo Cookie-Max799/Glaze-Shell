@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using GlazeShell.Infrastructure.System;
 
 namespace GlazeShell.Infrastructure.Logging;
 
@@ -75,6 +76,9 @@ public sealed class FileLogger : IGlazeLogger
         {
             try
             {
+                var directory = Path.GetDirectoryName(_logFilePath);
+                if (!string.IsNullOrEmpty(directory) && !LocalFileGuard.IsRegularDirectory(directory)) return;
+                _ = LocalFileGuard.IsRegularFile(_logFilePath);
                 RollIfNeeded(lineLength);
                 File.AppendAllText(_logFilePath, line, Encoding.UTF8);
             }

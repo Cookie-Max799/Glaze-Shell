@@ -33,14 +33,16 @@ public sealed class DockPreviewFrameCache
     public bool TryWarm(PreviewWindowIdentity identity)
     {
         CollectCompletedCapture();
-        if (_capture is not null || !identity.AllowsSnapshot ||
-            !DesktopThumbnail.CanUseLiveSource(identity.Handle)) return false;
+        if (!identity.AllowsSnapshot) return false;
+        var minimized = DesktopThumbnail.IsMinimizedSource(identity.Handle);
+        if (!minimized && !DesktopThumbnail.CanUseLiveSource(identity.Handle)) return false;
         if (_frames.TryGetValue(identity, out var saved) &&
-            Environment.TickCount64 - saved.StoredAt < 4000) return true;
+            Environment.TickCount64 - saved.StoredAt < (minimized ? LifetimeMilliseconds : 4000)) return true;
+        if (_capture is not null) return false;
 
         _capturing = identity;
         _captureStartedAt = Environment.TickCount64;
-        _capture = Task.Run(() => Capture(identity));
+        _capture = Task.Run(() => Capture(identity, minimized));
         return true;
     }
 
@@ -51,11 +53,11 @@ public sealed class DockPreviewFrameCache
         if (completed.Result is { } frame) Remember(_capturing, frame, _captureStartedAt);
     }
 
-    private static WindowPreviewFrame? Capture(PreviewWindowIdentity identity)
+    private static WindowPreviewFrame? Capture(PreviewWindowIdentity identity, bool minimized)
     {
         try
         {
-            return WindowPreviewFrame.Capture(identity);
+            return minimized ? WindowPreviewFrame.CaptureMinimizedPreview(identity) : WindowPreviewFrame.Capture(identity);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {

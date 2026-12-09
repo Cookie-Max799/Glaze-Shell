@@ -49,6 +49,7 @@ public partial class App : Application
     private const int SystemSearchDismissAttempts = 5;
 
     private readonly FileLogger _logger;
+
     private readonly RecoveryCommandLineOptions _commandLine;
     private Window? _window;
     private SingleInstanceLease? _singleInstanceLease;
@@ -1660,6 +1661,7 @@ public partial class App : Application
                     }
 
                     var pixels = ShellIconProvider.TryGetApplicationIcon(appUserModelId, iconPixels)
+                        ?? ShellIconProvider.TryReadExecutableIcon(item.ExecutablePath, iconPixels)
                         ?? ShellIconProvider.TryGetIcon(item.ExecutablePath, iconPixels);
 
                     if (pixels is not null)
@@ -1668,7 +1670,7 @@ public partial class App : Application
                         {
                             if (ReferenceEquals(menu, _startMenu))
                             {
-                                item.Icon = IconBitmap.Create(pixels);
+                                item.Icon = IconBitmap.Create(pixels, iconPixels);
                             }
                         });
                     }

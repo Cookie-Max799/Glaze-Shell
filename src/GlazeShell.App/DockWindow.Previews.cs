@@ -4,6 +4,7 @@ using GlazeShell.Core.Models;
 using GlazeShell.Windows.Switching;
 using GlazeShell.Windows.WindowManagement;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using global::Windows.UI;
 using global::Windows.Foundation;
@@ -16,6 +17,9 @@ public sealed partial class DockWindow
     private readonly DockPreviewFrameCache _dockPreviewCache = new();
     private DockPreviewsWindow? _windowPreviews;
     private string? _previewKey;
+    private string? _previewBlockedTile;
+    private long _previewSelectionEpoch;
+    private bool _previewSelectionPending;
     internal event Action? WindowPreviewInvoked;
 
     internal bool IsCursorOverWindowPreviews() =>
@@ -24,11 +28,19 @@ public sealed partial class DockWindow
 
     private bool ObserveWindowPreviews(int x, int y, bool overDock)
     {
+        if (_previewSelectionPending) return _windowPreviews?.Contains(x, y) == true;
         if (_dockMinimizeAnimating || _taskViewHidden || _windowSwitch.Closing || _windowSwitch.Pending || _nativeHiddenForHandoff ||
             _reveal < 0.9 || _movingWindow != 0 || _contextFlyout is not null || FileDragActive || _fileSelectorItem is not null)
         {
             DismissWindowPreviews(immediate: true);
             return _fileSelector?.Contains(x, y) == true;
+        }
+
+        var item = overDock ? DragTileAt(x, y) : null;
+        if (_previewBlockedTile is { } blocked)
+        {
+            if (item?.Key == blocked) return false;
+            _previewBlockedTile = null;
         }
 
         var overPopup = _windowPreviews?.Contains(x, y) == true;
@@ -38,8 +50,7 @@ public sealed partial class DockWindow
             return false;
         }
 
-        var item = overDock ? DragTileAt(x, y) : null;
-        if (item is not { IsRunning: true, ApplicationId: not null, IsStart: false, IsTrash: false, IsFolder: false })
+        if (item is not { IsRunning: true } || (!item.IsFolder && item.ApplicationId is null))
             item = null;
         var desired = _previewHover.Observe(item?.Key, overPopup, Environment.TickCount64);
         if (desired is null)
@@ -61,6 +72,7 @@ public sealed partial class DockWindow
                 if (_windowPreviews is null)
                 {
                     _windowPreviews = new DockPreviewsWindow(_themes, _dockPreviewCache);
+                    _windowPreviews.SelectionPressed += CancelDockPressForPreview;
                     _windowPreviews.Selected += OpenPreviewedWindow;
                     _windowPreviews.CloseRequested += ClosePreviewedWindow;
                 }
@@ -98,11 +110,48 @@ public sealed partial class DockWindow
         return fallback;
     }
 
-    private void OpenPreviewedWindow(WindowInfo window)
+    private void CancelDockPressForPreview()
     {
-        DismissWindowPreviews(immediate: true);
-        WindowPreviewInvoked?.Invoke();
-        _ = ViewModel.FocusPreviewWindow(window);
+        _previewSelectionEpoch++;
+        _dockClicks.Cancel();
+    }
+
+    private async void OpenPreviewedWindow(WindowInfo window, PreviewWindowIdentity identity)
+    {
+        CancelDockPressForPreview();
+        if (_closed || _previewSelectionPending || !identity.Exists || identity.ProcessId != window.ProcessId) return;
+
+        var tile = _previewKey is { } key ? FindPreviewTile(key) : null;
+        tile ??= FindGenieTile(window);
+        var item = tile?.DataContext as DockItemViewModel;
+        var minimized = DesktopThumbnail.IsMinimizedSource(identity.Handle);
+        _previewBlockedTile = _previewKey;
+        _previewSelectionPending = true;
+        try
+        {
+            DismissWindowPreviews(immediate: minimized || _overviewVisible);
+            WindowPreviewInvoked?.Invoke();
+            await ViewModel.ActivatePreviewWindowAsync(item, window, () => !_closed && identity.Exists,
+                tile is null ? null : current => TryAnimateDockOpenAsync(tile, current));
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            System.Diagnostics.Trace.WriteLine($"GlazeShell.Dock: preview activation failed. {exception.GetType().Name}");
+        }
+        finally
+        {
+            _previewSelectionPending = false;
+        }
+    }
+
+    private Border? FindPreviewTile(string key)
+    {
+        for (var index = 0; index < ViewModel.Items.Count; index++)
+        {
+            if (ViewModel.Items[index].Key == key && TileAt(index) is { IsLoaded: true } tile)
+                return tile;
+        }
+        return null;
     }
 
     private void ClosePreviewedWindow(WindowInfo window)
@@ -122,6 +171,7 @@ public sealed partial class DockWindow
         DisposeFileDragSelector();
         if (_windowPreviews is not { } preview) return;
         _windowPreviews = null;
+        preview.SelectionPressed -= CancelDockPressForPreview;
         preview.Selected -= OpenPreviewedWindow;
         preview.CloseRequested -= ClosePreviewedWindow;
         preview.Close();

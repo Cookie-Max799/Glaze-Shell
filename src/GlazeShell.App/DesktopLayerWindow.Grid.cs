@@ -22,6 +22,8 @@ public sealed partial class DesktopLayerWindow
     private DesktopGridPreferences? _undoGrid;
     private Point? _pointerStart;
     private uint _pointerId;
+    private ulong _pointerPressTimestamp;
+    private bool _gridPointerCaptured;
     private string? _dragKey;
     private bool _dragging;
     private bool _suppressDesktopTap;
@@ -50,6 +52,12 @@ public sealed partial class DesktopLayerWindow
         Root.PointerCaptureLost += (_, e) =>
         {
             if (!_nativeFileDrag && ReferenceEquals(e.OriginalSource, Root) && _pointerStart is not null && e.Pointer.PointerId == _pointerId)
+                CancelGridInteraction();
+        };
+        Root.PointerExited += (_, e) =>
+        {
+            if (!_nativeFileDrag && !_gridPointerCaptured && ReferenceEquals(e.OriginalSource, Root) &&
+                _pointerStart is not null && e.Pointer.PointerId == _pointerId)
                 CancelGridInteraction();
         };
         IconsHost.SizeChanged += (_, _) => ConfigureGrid();
@@ -104,6 +112,8 @@ public sealed partial class DesktopLayerWindow
     {
         if (remember) _undoGrid = _grid;
         _grid = preferences.Normalize();
+        if (_monitorTarget.Target is { } monitor)
+            ViewModel.SetIconScale(_grid.IconSize, monitor.ScaleFactor);
         foreach (var icon in ViewModel.Icons)
         {
             icon.IconSlotSize = _grid.IconSize + 10;
@@ -135,7 +145,14 @@ public sealed partial class DesktopLayerWindow
     private void OnGridPointerPressed(object sender, PointerRoutedEventArgs e)
     {
         var pointer = e.GetCurrentPoint(Root);
-        if (_pointerStart is not null || !pointer.Properties.IsLeftButtonPressed) return;
+        if (_nativeFileDrag || !pointer.Properties.IsLeftButtonPressed) return;
+        if (_pointerStart is not null)
+        {
+            if (pointer.Timestamp == _pointerPressTimestamp ||
+                e.Pointer.PointerDeviceType != PointerDeviceType.Mouse ||
+                pointer.Properties.PointerUpdateKind != PointerUpdateKind.LeftButtonPressed) return;
+            CancelGridInteraction();
+        }
         _suppressDesktopTap = false;
         if (_desktopDialog is not null || _contextFlyout?.IsOpen == true ||
             IconsHost.ItemsPanelRoot is not DesktopTilePanel panel)
@@ -158,13 +175,14 @@ public sealed partial class DesktopLayerWindow
         if (icon is null && OverlayWindow.TryGetForegroundWindow(out var foreground, out var processId))
             foregroundAtPress = (foreground, processId);
         if (icon is null && !extend) ClearDesktopSelection();
-        if (!Root.CapturePointer(e.Pointer)) return;
+        _gridPointerCaptured = Root.CapturePointer(e.Pointer);
         e.Handled = true;
         _pressedIcon = icon;
         _blankClickForeground = foregroundAtPress;
         _suppressDesktopTap = true;
         _pointerStart = start;
         _pointerId = e.Pointer.PointerId;
+        _pointerPressTimestamp = pointer.Timestamp;
         _dragKey = icon is null ? null : DesktopTilePanel.Key(icon);
         _toggleSelection = control;
         _addToMarquee = extend;
@@ -196,12 +214,14 @@ public sealed partial class DesktopLayerWindow
 
     private void OnGridPointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (_nativeFileDrag || _pointerStart is null || e.Pointer.PointerId != _pointerId ||
-            IconsHost.ItemsPanelRoot is not DesktopTilePanel panel ||
-            !e.GetCurrentPoint(Root).Properties.IsLeftButtonPressed)
+        if (_nativeFileDrag || _pointerStart is null || e.Pointer.PointerId != _pointerId) return;
+        var pointer = e.GetCurrentPoint(Root);
+        if (!pointer.Properties.IsLeftButtonPressed)
         {
+            CancelGridInteraction();
             return;
         }
+        if (IconsHost.ItemsPanelRoot is not DesktopTilePanel panel) return;
 
         var point = e.GetCurrentPoint(panel).Position;
         if (!UpdateGridDrag(panel, point)) return;
@@ -211,7 +231,7 @@ public sealed partial class DesktopLayerWindow
         if (_dragging && _pressedIcon?.IsDesktopFile == true &&
             OverlayWindow.IsPointerOverAnotherWindow(_hwnd))
         {
-            _ = TryStartFileDrag(e.GetCurrentPoint(Root));
+            _ = TryStartFileDrag(pointer);
         }
         e.Handled = true;
     }
@@ -459,6 +479,7 @@ public sealed partial class DesktopLayerWindow
     private void ResetGridInteraction()
     {
         _pointerStart = null;
+        _gridPointerCaptured = false;
         _dragging = false;
         _dragKey = null;
         _dropPositions = null;

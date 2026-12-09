@@ -58,6 +58,45 @@ public sealed class UserDataDirectoryTests
     }
 
     [TestMethod]
+    public void RejectsControlCharactersAndLongDocumentNames()
+    {
+        using var temp = new TempUserData(createThemesDirectory: false);
+        var directory = new UserDataDirectory(temp.Root);
+        Assert.ThrowsExactly<PersistenceException>(() => directory.GetDocumentPath("settings\n.json"));
+        Assert.ThrowsExactly<PersistenceException>(() => directory.GetDocumentPath(new string('a', 65)));
+    }
+
+    [TestMethod]
+    public void RedirectedDocumentIsLeftUntouched()
+    {
+        using var temp = new TempUserData(createThemesDirectory: false);
+        using var outside = new TempUserData(createThemesDirectory: false);
+        const string fileName = "settings.json";
+        outside.Write(fileName, """{"original":true}""");
+        var path = temp.GetPath(fileName);
+        try { File.CreateSymbolicLink(path, outside.GetPath(fileName)); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            Assert.Inconclusive("The environment does not permit symbolic link creation.");
+            return;
+        }
+
+        try
+        {
+            var directory = new UserDataDirectory(temp.Root);
+            Assert.AreEqual(DocumentReadStatus.Unreadable, directory.ReadDocument(fileName, 1024).Status);
+            Assert.ThrowsExactly<PersistenceException>(() => directory.WriteDocument(fileName, "{}", 1024));
+            Assert.IsNull(directory.CreateBackup(fileName));
+            Assert.IsNull(directory.QuarantineDocument(fileName));
+            Assert.AreEqual("""{"original":true}""", outside.Read(fileName));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [TestMethod]
     public void WritesAndReadsDocument()
     {
         using var temp = new TempUserData(createThemesDirectory: false);

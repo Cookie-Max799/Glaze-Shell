@@ -6,6 +6,18 @@ namespace GlazeShell.Core.Tests.Display;
 public sealed class IconRasterScaleTests
 {
     [TestMethod]
+    [DataRow(48, 1.0, 96)]
+    [DataRow(48, 1.5, 96)]
+    [DataRow(80, 1.25, 128)]
+    [DataRow(80, 1.75, 192)]
+    [DataRow(80, 2.5, 256)]
+    [DataRow(80, 4.0, 256)]
+    public void DesktopSourceAccountsForIconSizeAndDisplayScale(int dips, double scale, int expected)
+    {
+        Assert.AreEqual(expected, IconRasterScale.DesktopSourceEdge(dips, scale));
+    }
+
+    [TestMethod]
     public void SmallIconScalesSmoothlyWithoutAnOpaqueOrBrightFringe()
     {
         byte[] source = [0, 0, 0, 0, 0, 0, 180, 180, 0, 0, 180, 180, 0, 0, 0, 0];

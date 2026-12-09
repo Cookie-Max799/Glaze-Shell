@@ -44,6 +44,13 @@ public sealed record WindowStateChanged : GlazeEvent
     public WindowInfo Window { get; }
 }
 
+public sealed record WindowMinimizeStarted(WindowInfo Window, uint EventTime) : GlazeEvent;
+
+public sealed record WindowDestroyed(nint Handle, uint ThreadId, uint EventTime,
+    System.Drawing.Rectangle? LastVisibleBounds = null) : GlazeEvent;
+
+public sealed record ExplorerFolderChanged : GlazeEvent;
+
 public sealed record ProcessStarted : GlazeEvent
 {
     public ProcessStarted(int processId, string processName, string? executablePath = null)

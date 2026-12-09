@@ -7,7 +7,7 @@ namespace GlazeShell.Core.Services;
 
 public sealed class EventManager : IEventManager
 {
-    private readonly Dictionary<Type, List<Subscription>> _subscriptions = [];
+    private readonly Dictionary<Type, Subscription[]> _subscriptions = [];
     private readonly Action<Exception>? _exceptionHandler;
     private readonly EventLatencyRecorder? _latency;
     private readonly object _sync = new();
@@ -35,13 +35,9 @@ public sealed class EventManager : IEventManager
 
         lock (_sync)
         {
-            if (!_subscriptions.TryGetValue(eventType, out var subscriptions))
-            {
-                subscriptions = [];
-                _subscriptions.Add(eventType, subscriptions);
-            }
-
-            subscriptions.Add(subscription);
+            _subscriptions[eventType] = _subscriptions.TryGetValue(eventType, out var subscriptions)
+                ? [.. subscriptions, subscription]
+                : [subscription];
         }
 
         return subscription;
@@ -52,7 +48,7 @@ public sealed class EventManager : IEventManager
     {
         lock (_sync)
         {
-            return _subscriptions.TryGetValue(typeof(TEvent), out var subscriptions) && subscriptions.Count > 0;
+            return _subscriptions.ContainsKey(typeof(TEvent));
         }
     }
 
@@ -66,12 +62,10 @@ public sealed class EventManager : IEventManager
 
         lock (_sync)
         {
-            if (!_subscriptions.TryGetValue(eventType, out var registeredSubscriptions))
+            if (!_subscriptions.TryGetValue(eventType, out subscriptions!))
             {
                 return;
             }
-
-            subscriptions = registeredSubscriptions.ToArray();
         }
 
         var measure = _latency is not null;
@@ -114,11 +108,18 @@ public sealed class EventManager : IEventManager
                 return;
             }
 
-            subscriptions.Remove(subscription);
-            if (subscriptions.Count == 0)
+            var index = Array.IndexOf(subscriptions, subscription);
+            if (index < 0) return;
+            if (subscriptions.Length == 1)
             {
                 _subscriptions.Remove(eventType);
+                return;
             }
+
+            var remaining = new Subscription[subscriptions.Length - 1];
+            Array.Copy(subscriptions, remaining, index);
+            Array.Copy(subscriptions, index + 1, remaining, index, remaining.Length - index);
+            _subscriptions[eventType] = remaining;
         }
     }
 

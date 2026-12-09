@@ -106,6 +106,11 @@ public static class ShellIconProvider
         }
     }
 
+    public static IconPixels? TryReadExecutableIcon(string? path, int size) =>
+        path is not null && Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\", StringComparison.Ordinal) &&
+        string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase)
+            ? TryReadResourceIcon(path, 0, size) : null;
+
     public static IconPixels? TryReadResourceIcon(string? path, int index, int size = 0)
     {
         if (string.IsNullOrWhiteSpace(path) || size is < 0 or > 256) return null;

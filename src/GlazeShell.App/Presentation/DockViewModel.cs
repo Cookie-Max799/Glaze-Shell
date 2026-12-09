@@ -13,6 +13,8 @@ using GlazeShell.Core.Services;
 using GlazeShell.Core.Settings;
 using GlazeShell.Windows.Applications;
 using GlazeShell.Windows.Shell;
+using GlazeShell.Windows.Switching;
+using GlazeShell.Windows.WindowManagement;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using CoreApplication = GlazeShell.Core.Models.Application;
@@ -264,6 +266,7 @@ public sealed class DockViewModel : IDisposable
     private readonly IDisposable _windowOpened;
     private readonly IDisposable _windowClosed;
     private readonly IDisposable _windowStateChanged;
+    private readonly IDisposable _explorerFolderChanged;
     private readonly EventCoalescer _runningRefresh;
 
     private readonly List<CoreApplication> _apps = [];
@@ -276,6 +279,10 @@ public sealed class DockViewModel : IDisposable
     private readonly DockActivationGate _activationGate = new();
     private readonly Dictionary<string, string> _primaryWindowByAppId = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _windowCountByAppId = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyList<WindowInfo> _downloadsWindows = [];
+    private Task<IReadOnlyList<WindowInfo>?>? _downloadsRefresh;
+    private bool _refreshDownloadsAgain;
+    private string? _lastDownloadsWindowId;
 
     private bool _initialized;
 
@@ -357,6 +364,7 @@ public sealed class DockViewModel : IDisposable
         _windowOpened = events.Subscribe<WindowOpened>(_ => _runningRefresh.Request());
         _windowClosed = events.Subscribe<WindowClosed>(_ => _runningRefresh.Request());
         _windowStateChanged = events.Subscribe<WindowStateChanged>(_ => _runningRefresh.Request());
+        _explorerFolderChanged = events.Subscribe<ExplorerFolderChanged>(_ => _runningRefresh.Request());
     }
 
     /// <summary>Возникает при нажатии плитки «Пуск»: открывается меню «Пуск» Glaze Shell.</summary>
@@ -406,7 +414,9 @@ public sealed class DockViewModel : IDisposable
     /// приложение переключает на своё окно, а незапущенное — запускается.
     /// </summary>
     internal async Task ActivateItemAsync(DockItemViewModel item, Action? prepareFocusRetry = null,
-        bool toggleForeground = true, Func<WindowInfo, Func<bool>, Task>? animateMinimize = null)
+        bool toggleForeground = true, Func<WindowInfo, Func<bool, bool>, Task>? animateMinimize = null,
+        Func<WindowInfo, Task<bool>>? animateRestore = null,
+        Func<Func<Task<ApplicationLaunchResult>>, Task<ApplicationLaunchResult>>? animateColdLaunch = null)
     {
         ArgumentNullException.ThrowIfNull(item);
 
@@ -418,7 +428,7 @@ public sealed class DockViewModel : IDisposable
 
         if (item.IsFolder)
         {
-            OpenShellTarget("shell:Downloads");
+            await ActivateDownloadsAsync(prepareFocusRetry, toggleForeground, animateMinimize, animateRestore);
             return;
         }
 
@@ -437,7 +447,7 @@ public sealed class DockViewModel : IDisposable
         var launched = false;
         try
         {
-            launched = await ActivateApplicationAsync(item, applicationId, prepareFocusRetry, toggleForeground, animateMinimize);
+            launched = await ActivateApplicationAsync(item, applicationId, prepareFocusRetry, toggleForeground, animateMinimize, animateRestore, animateColdLaunch);
         }
         finally
         {
@@ -446,7 +456,9 @@ public sealed class DockViewModel : IDisposable
     }
 
     private async Task<bool> ActivateApplicationAsync(DockItemViewModel item, string applicationId,
-        Action? prepareFocusRetry, bool toggleForeground, Func<WindowInfo, Func<bool>, Task>? animateMinimize)
+        Action? prepareFocusRetry, bool toggleForeground, Func<WindowInfo, Func<bool, bool>, Task>? animateMinimize,
+        Func<WindowInfo, Task<bool>>? animateRestore,
+        Func<Func<Task<ApplicationLaunchResult>>, Task<ApplicationLaunchResult>>? animateColdLaunch)
     {
         var isExplorer = IsExplorerItem(item);
         _primaryWindowByAppId.TryGetValue(applicationId, out var cachedWindowId);
@@ -454,32 +466,7 @@ public sealed class DockViewModel : IDisposable
         {
             if (selected.State != WindowState.Minimized && IsForegroundWindow(selected.Id))
             {
-                if (toggleForeground)
-                {
-                    var requested = false;
-                    var ownsAnimation = animateMinimize is not null;
-                    bool Minimize()
-                    {
-                        if (requested || (ownsAnimation && !_initialized) || _windows.GetWindow(selected.Id) is not { } current ||
-                            current.ProcessId != selected.ProcessId || current.State == WindowState.Minimized ||
-                            !IsForegroundWindow(selected.Id))
-                        {
-                            return false;
-                        }
-
-                        requested = true;
-                        return _windows.MinimizeWindow(selected.Id);
-                    }
-
-                    try
-                    {
-                        if (animateMinimize is not null) await animateMinimize(selected, Minimize);
-                    }
-                    finally
-                    {
-                        _ = Minimize();
-                    }
-                }
+                if (toggleForeground) await MinimizeDockWindowAsync(selected, animateMinimize);
                 return false;
             }
 
@@ -494,6 +481,9 @@ public sealed class DockViewModel : IDisposable
                     selected = replacement;
                     continue;
                 }
+
+                if (attempt == 0 && animateRestore is not null &&
+                    await animateRestore(target)) return false;
 
                 if (_windows.FocusWindow(selected.Id))
                 {
@@ -514,16 +504,17 @@ public sealed class DockViewModel : IDisposable
         {
             if (isExplorer)
             {
-                FileExplorer.Open();
-                launched = true;
+                launched = await OpenDockTargetAsync(FileExplorer.Open, animateColdLaunch);
             }
             else if (GetPinnedFile(applicationId) is { } path)
             {
-                ShellTargets.Open(path);
-                launched = true;
+                launched = await OpenDockTargetAsync(() => ShellTargets.Open(path), animateColdLaunch);
             }
             else
-                launched = (await _launcher.LaunchAsync(applicationId)).Started;
+            {
+                Task<ApplicationLaunchResult> Launch() => _launcher.LaunchAsync(applicationId);
+                launched = (await (animateColdLaunch is null ? Launch() : animateColdLaunch(Launch))).Started;
+            }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -532,6 +523,131 @@ public sealed class DockViewModel : IDisposable
 
         _runningRefresh.Request();
         return launched;
+    }
+
+    private async Task MinimizeDockWindowAsync(WindowInfo selected, Func<WindowInfo, Func<bool, bool>, Task>? animateMinimize)
+    {
+        var requested = false;
+        bool Minimize(bool isolated)
+        {
+            if (requested || (animateMinimize is not null && !_initialized) ||
+                _windows.GetWindow(selected.Id) is not { } current || current.ProcessId != selected.ProcessId ||
+                current.State == WindowState.Minimized || !IsForegroundWindow(selected.Id)) return false;
+
+            if (isolated)
+            {
+                if (!long.TryParse(current.Id, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var raw))
+                    return false;
+                var identity = PreviewWindowIdentity.Read((nint)raw);
+                if (identity.ProcessId != current.ProcessId || !NativeWindowMotion.TryQueueDockMinimize(identity))
+                    return false;
+                requested = true;
+                return true;
+            }
+
+            requested = true;
+            return _windows.MinimizeWindow(selected.Id);
+        }
+
+        try
+        {
+            if (animateMinimize is not null) await animateMinimize(selected, Minimize);
+        }
+        finally { _ = Minimize(false); }
+    }
+
+    private async Task ActivateDownloadsAsync(Action? prepareFocusRetry, bool toggleForeground,
+        Func<WindowInfo, Func<bool, bool>, Task>? animateMinimize, Func<WindowInfo, Task<bool>>? animateRestore)
+    {
+        var target = FileExplorer.DownloadsTarget;
+        if (!_activationGate.TryBegin(target, Environment.TickCount64)) return;
+        var opened = false;
+        try
+        {
+            var refreshed = await RefreshDownloadsAsync();
+            if (!_initialized) return;
+            var candidates = new List<WindowInfo>();
+            foreach (var existing in refreshed ?? _downloadsWindows)
+            {
+                if (_windows.GetWindow(existing.Id) is { } window && window.ProcessId == existing.ProcessId &&
+                    FileExplorer.IsFolderWindow(window)) candidates.Add(window);
+            }
+            if (DockActivationTarget.Resolve(candidates, _lastDownloadsWindowId) is { } current)
+            {
+                _lastDownloadsWindowId = current.Id;
+                if (current.State != WindowState.Minimized && IsForegroundWindow(current.Id))
+                {
+                    if (toggleForeground) await MinimizeDockWindowAsync(current, animateMinimize);
+                    return;
+                }
+                if (animateRestore is not null && await animateRestore(current))
+                    return;
+                if (!_windows.FocusWindow(current.Id))
+                {
+                    prepareFocusRetry?.Invoke();
+                    _ = _windows.FocusWindow(current.Id);
+                }
+                return;
+            }
+
+            if (refreshed is null || !_activationGate.CanLaunch(target, Environment.TickCount64)) return;
+            FileExplorer.OpenDownloads();
+            opened = true;
+            _ = ObserveDownloadsLaunchAsync();
+        }
+        finally { _activationGate.Complete(target, opened, Environment.TickCount64, launchGraceMilliseconds: 2500); }
+    }
+
+    private async Task ObserveDownloadsLaunchAsync()
+    {
+        for (var attempt = 0; _initialized && attempt < 8; attempt++)
+        {
+            if (await RefreshDownloadsAsync() is { Count: > 0 }) break;
+            await Task.Delay(200);
+        }
+    }
+
+    private Task<IReadOnlyList<WindowInfo>?> RefreshDownloadsAsync()
+    {
+        if (_downloadsRefresh is { IsCompleted: false } pending)
+        {
+            _refreshDownloadsAgain = true;
+            return pending;
+        }
+        return _downloadsRefresh = ReadDownloadsAsync();
+    }
+
+    private async Task<IReadOnlyList<WindowInfo>?> ReadDownloadsAsync()
+    {
+        IReadOnlyList<WindowInfo>? current;
+        do
+        {
+            _refreshDownloadsAgain = false;
+            current = await FileExplorer.FindDownloadsWindowsAsync();
+            if (!_initialized) return null;
+            if (current is null) continue;
+
+            var membershipChanged = current.Count != _downloadsWindows.Count || current.Any(window => !IsDownloadsWindow(window));
+            _downloadsWindows = current;
+            if (membershipChanged) Rebuild(refreshDownloads: false);
+        }
+        while (_refreshDownloadsAgain);
+        return current;
+    }
+
+    private bool IsDownloadsWindow(WindowInfo window) =>
+        _downloadsWindows.Any(candidate => candidate.Id == window.Id && candidate.ProcessId == window.ProcessId);
+
+    private static async Task<bool> OpenDockTargetAsync(Action open,
+        Func<Func<Task<ApplicationLaunchResult>>, Task<ApplicationLaunchResult>>? animateColdLaunch)
+    {
+        Task<ApplicationLaunchResult> Launch()
+        {
+            open();
+            return Task.FromResult(ApplicationLaunchResult.Success(null));
+        }
+
+        return (await (animateColdLaunch is null ? Launch() : animateColdLaunch(Launch))).Started;
     }
 
     /// <summary>Закрепляет или открепляет приложение и сохраняет список закреплённых.</summary>
@@ -572,9 +688,30 @@ public sealed class DockViewModel : IDisposable
     /// dock: собственные окна, системные окна и окна без заголовка не считаются.
     /// Используется для команды открытия и контекстного меню, но не для отрисовки.
     /// </summary>
-    internal bool FocusPreviewWindow(WindowInfo preview) =>
-        _windows.GetWindow(preview.Id) is { } current &&
-        current.ProcessId == preview.ProcessId && _windows.FocusWindow(current.Id);
+    internal async Task ActivatePreviewWindowAsync(DockItemViewModel? item, WindowInfo preview,
+        Func<bool> isCurrent, Func<WindowInfo, Task<bool>>? animateRestore)
+    {
+        var applicationId = item?.IsFolder == true ? FileExplorer.DownloadsTarget : item?.ApplicationId;
+        if (applicationId is not null && !_activationGate.TryBegin(applicationId, Environment.TickCount64)) return;
+
+        try
+        {
+            if (!isCurrent() || _windows.GetWindow(preview.Id) is not { } current ||
+                current.ProcessId != preview.ProcessId || (item?.IsFolder == true && !IsDownloadsWindow(current)))
+                return;
+            if (item?.IsFolder == true) _lastDownloadsWindowId = current.Id;
+            if (IsForegroundWindow(current.Id)) return;
+            if (animateRestore is not null && await animateRestore(current)) return;
+
+            if (isCurrent() && !IsForegroundWindow(current.Id))
+                _ = _windows.FocusWindow(current.Id);
+        }
+        finally
+        {
+            if (applicationId is not null)
+                _activationGate.Complete(applicationId, launched: false, Environment.TickCount64);
+        }
+    }
 
     internal bool ClosePreviewWindow(WindowInfo preview) =>
         _windows.GetWindow(preview.Id) is { } current &&
@@ -584,12 +721,8 @@ public sealed class DockViewModel : IDisposable
     {
         ArgumentNullException.ThrowIfNull(item);
 
-        if (item.ApplicationId is not { } applicationId) return [];
-        if (!TryResolvePinned(applicationId, out var application))
-        {
-            if (item.ExecutablePath is not { Length: > 0 } path) return [];
-            application = new CoreApplication(applicationId, item.Name, executablePath: path);
-        }
+        if (item.IsFolder) return _downloadsWindows;
+        if (ResolveWindowApplication(item) is not { } application) return [];
 
         try
         {
@@ -598,26 +731,7 @@ public sealed class DockViewModel : IDisposable
 
             foreach (var window in _windows.GetWindows())
             {
-                if (window.ProcessId == _ownProcessId ||
-                    window.Type is WindowType.None or WindowType.System ||
-                    string.IsNullOrWhiteSpace(window.Title))
-                {
-                    continue;
-                }
-
-                if (FileExplorer.HostsWindow(window) || isExplorer)
-                {
-                    if (isExplorer && FileExplorer.IsFolderWindow(window)) result.Add(window);
-                    continue;
-                }
-
-                var matches = string.IsNullOrWhiteSpace(window.ExecutablePath)
-                    ? ApplicationProcessMatcher.Matches(application, null, window.ProcessName)
-                    : ApplicationProcessMatcher.MatchesExecutable(application, window.ExecutablePath);
-                if (matches)
-                {
-                    result.Add(window);
-                }
+                if (MatchesDockWindow(application, isExplorer, window)) result.Add(window);
             }
 
             return result;
@@ -627,6 +741,42 @@ public sealed class DockViewModel : IDisposable
             Trace.WriteLine($"GlazeShell.Dock: window lookup failed. {exception}");
             return [];
         }
+    }
+
+    internal int FindWindowTileIndex(WindowInfo window)
+    {
+        var current = _windows.GetWindow(window.Id);
+        if (current is null || current.ProcessId != window.ProcessId) return -1;
+
+        for (var index = 0; index < Items.Count; index++)
+        {
+            var item = Items[index];
+            if (!item.IsRunning) continue;
+            if (item.IsFolder ? IsDownloadsWindow(current) :
+                ResolveWindowApplication(item) is { } application && MatchesDockWindow(application, IsExplorerItem(item), current))
+                return index;
+        }
+        return -1;
+    }
+
+    private CoreApplication? ResolveWindowApplication(DockItemViewModel item)
+    {
+        if (item.ApplicationId is not { } applicationId) return null;
+        if (TryResolvePinned(applicationId, out var application)) return application;
+        return item.ExecutablePath is { Length: > 0 } path
+            ? new CoreApplication(applicationId, item.Name, executablePath: path)
+            : null;
+    }
+
+    private bool MatchesDockWindow(CoreApplication application, bool isExplorer, WindowInfo window)
+    {
+        if (window.ProcessId == _ownProcessId || window.Type is WindowType.None or WindowType.System ||
+            string.IsNullOrWhiteSpace(window.Title)) return false;
+        if (FileExplorer.HostsWindow(window) || isExplorer)
+            return isExplorer && !IsDownloadsWindow(window) && FileExplorer.IsFolderWindow(window);
+        return string.IsNullOrWhiteSpace(window.ExecutablePath)
+            ? ApplicationProcessMatcher.Matches(application, null, window.ProcessName)
+            : ApplicationProcessMatcher.MatchesExecutable(application, window.ExecutablePath);
     }
 
     /// <summary>
@@ -702,6 +852,7 @@ public sealed class DockViewModel : IDisposable
         _windowOpened.Dispose();
         _windowClosed.Dispose();
         _windowStateChanged.Dispose();
+        _explorerFolderChanged.Dispose();
     }
 
     /// <summary>
@@ -754,9 +905,9 @@ public sealed class DockViewModel : IDisposable
         _settings.SetSettings(UserSettingsEditor.With(settings, dockPinnedApps: _pinnedIds));
     }
 
-    private void QueueRebuild() => _ = _dispatcher.TryEnqueue(Rebuild);
+    private void QueueRebuild() => _ = _dispatcher.TryEnqueue(() => Rebuild());
 
-    private void Rebuild()
+    private void Rebuild(bool refreshDownloads = true)
     {
         if (!_initialized)
         {
@@ -800,6 +951,7 @@ public sealed class DockViewModel : IDisposable
             _iconLoads.Remove(key);
         }
         LoadIcons(desired, running);
+        if (refreshDownloads) _ = RefreshDownloadsAsync();
     }
 
     /// <summary>
@@ -844,7 +996,7 @@ public sealed class DockViewModel : IDisposable
                 continue;
             }
 
-            if (FileExplorer.HostsWindow(window) && !FileExplorer.IsFolderWindow(window))
+            if (FileExplorer.HostsWindow(window) && (IsDownloadsWindow(window) || !FileExplorer.IsFolderWindow(window)))
             {
                 continue;
             }
@@ -1063,7 +1215,10 @@ public sealed class DockViewModel : IDisposable
             desired.Add(GetOrCreateRunning(new CoreApplication(
                 $"running:{FileExplorer.ExecutablePath}", "Проводник", executablePath: FileExplorer.ExecutablePath)));
         }
-        desired.Add(GetOrCreateDownloads());
+        var downloads = GetOrCreateDownloads();
+        downloads.IsRunning = _downloadsWindows.Count > 0;
+        downloads.WindowCount = _downloadsWindows.Count;
+        desired.Add(downloads);
         desired.Add(GetOrCreateTrash());
 
         foreach (var item in desired)
@@ -1204,7 +1359,7 @@ public sealed class DockViewModel : IDisposable
 
             var systemIcon = item.Kind switch
             {
-                DockItemKind.Start => SystemIcons.TryGetUri("start"),
+                DockItemKind.Start => null,
                 DockItemKind.Folder => SystemIcons.TryGetUri("downloads"),
                 DockItemKind.Trash => SystemIcons.TryGetUri("recycle-bin"),
                 _ => SystemIcons.TryGetUri(app?.ApplicationUserModelId ?? liveApp?.ApplicationUserModelId)
@@ -1214,7 +1369,10 @@ public sealed class DockViewModel : IDisposable
             // source/size, or a newly available HWND after failure, merits another read.
             var identity = new DockIconIdentity(app?.ApplicationUserModelId ?? liveApp?.ApplicationUserModelId,
                 app?.PackageFamilyName ?? liveApp?.PackageFamilyName,
-                app?.IconPath ?? liveApp?.IconPath, app?.IconIndex ?? liveApp?.IconIndex ?? 0,
+                item.Kind == DockItemKind.Start
+                    ? Path.Combine(AppContext.BaseDirectory, "Assets", "glaze-logo.png")
+                    : app?.IconPath ?? liveApp?.IconPath,
+                app?.IconIndex ?? liveApp?.IconIndex ?? 0,
                 app?.ExecutablePath ?? item.ExecutablePath, liveApp?.ExecutablePath);
             var request = new IconRequest(systemIcon, identity, IconSize);
             var attempt = 1;

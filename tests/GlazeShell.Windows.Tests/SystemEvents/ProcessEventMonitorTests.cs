@@ -15,6 +15,8 @@ public sealed class ProcessEventMonitorTests
 {
     private static readonly TimeSpan FastInterval = TimeSpan.FromMilliseconds(500);
 
+    private static readonly int[] BaselinePathReads = [100];
+    private static readonly int[] NewProcessPathReads = [100, 200];
     private readonly ConcurrentQueue<Exception> _errors = new();
 
     private void OnError(Exception exception) => _errors.Enqueue(exception);
@@ -44,6 +46,7 @@ public sealed class ProcessEventMonitorTests
 
         Assert.IsEmpty(events.Started);
         Assert.IsEmpty(events.Exited);
+        CollectionAssert.AreEqual(BaselinePathReads, source.PathReads.ToArray());
     }
 
     [TestMethod]
@@ -67,6 +70,7 @@ public sealed class ProcessEventMonitorTests
         Assert.AreEqual("notepad", started.ProcessName);
         Assert.AreEqual(@"C:\Windows\System32\notepad.exe", started.ExecutablePath);
         Assert.IsEmpty(events.Exited);
+        CollectionAssert.AreEqual(NewProcessPathReads, source.PathReads.ToArray());
     }
 
     [TestMethod]
@@ -226,6 +230,8 @@ public sealed class ProcessEventMonitorTests
 
         public bool Failing { get; set; }
 
+        public ConcurrentQueue<int> PathReads { get; } = new();
+
         public void Set(params ProcessSnapshotEntry[] entries)
         {
             lock (_sync)
@@ -234,7 +240,7 @@ public sealed class ProcessEventMonitorTests
             }
         }
 
-        public IReadOnlyList<ProcessSnapshotEntry> Capture()
+        public IReadOnlyList<ProcessSnapshotEntry> Capture(Func<int, bool> needsPath)
         {
             lock (_sync)
             {
@@ -245,7 +251,12 @@ public sealed class ProcessEventMonitorTests
                     throw new InvalidOperationException("The snapshot is unavailable.");
                 }
 
-                return _entries;
+                return _entries.Select(entry =>
+                {
+                    if (!needsPath(entry.ProcessId)) return entry with { ExecutablePath = null };
+                    PathReads.Enqueue(entry.ProcessId);
+                    return entry;
+                }).ToArray();
             }
         }
     }

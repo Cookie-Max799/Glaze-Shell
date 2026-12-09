@@ -25,27 +25,24 @@ public sealed class PanelOcclusionTests
     }
 
     [TestMethod]
-    public void ForegroundDwmFrameIgnoresUnrelatedLargeWindowAndHandlesEachPanelSeparately()
+    public void BackgroundWindowKeepsPanelsHiddenBehindSmallerWindow()
     {
-        using var background = new Win32TestWindow("Unrelated window");
-        using var selected = new Win32TestWindow("Selected window");
-        const uint flags = User32.SwpNoActivate | User32.SwpShowWindow;
-        Assert.IsTrue(User32.SetWindowPos(background.Handle, 0, 0, 0, 1200, 980, flags));
-        Assert.IsTrue(User32.SetWindowPos(selected.Handle, 0, 200, 150, 750, 650, flags));
-        Assert.IsTrue(PanelOcclusion.TryGetOccludingWindowBounds(selected.Handle, out var frame));
-        Assert.IsTrue(PanelOcclusion.TryGetOccludingWindowBounds(background.Handle, out _));
+        List<(nint Window, PixelRect Bounds)> visible =
+        [
+            ((nint)8, new(200, 150, 750, 650)),
+            ((nint)9, new(0, 0, 1200, 980)),
+        ];
 
-        // DWM reports physical coordinates, while test SetWindowPos is subject to DPI virtualization.
-        var top = new PixelRect(frame.X + 20, frame.Y - 40, 100, 25);
-        var dock = new PixelRect(frame.X + 20, frame.Y + frame.Height + 15, 100, 25);
-        Assert.IsTrue(PanelOcclusion.IntersectsForegroundOrMoving(dock, background.Handle));
-        Assert.IsFalse(PanelOcclusion.IntersectsForegroundOrMoving(top, selected.Handle));
-        Assert.IsFalse(PanelOcclusion.IntersectsForegroundOrMoving(dock, selected.Handle));
-        Assert.IsTrue(PanelOcclusion.IntersectsForegroundOrMoving(dock with { Y = dock.Y - 40 }, selected.Handle));
+        Assert.IsTrue(PanelOcclusion.IntersectsCurrent(Top, visible, 0, null));
+        Assert.IsTrue(PanelOcclusion.IntersectsCurrent(Dock, visible, 0, null));
 
-        var drag = top with { Width = 200, Height = 50 };
-        Assert.IsTrue(PanelOcclusion.IntersectsForegroundOrMoving(top, selected.Handle, selected.Handle, drag));
-        Assert.IsFalse(PanelOcclusion.IntersectsForegroundOrMoving(dock, selected.Handle, selected.Handle, drag));
+        visible[1] = ((nint)9, new(0, 0, 1200, 900));
+        Assert.IsTrue(PanelOcclusion.IntersectsCurrent(Top, visible, 0, null));
+        Assert.IsFalse(PanelOcclusion.IntersectsCurrent(Dock, visible, 0, null));
+
+        visible.RemoveAt(1);
+        Assert.IsFalse(PanelOcclusion.IntersectsCurrent(Top, visible, 0, null));
+        Assert.IsFalse(PanelOcclusion.IntersectsCurrent(Dock, visible, 0, null));
     }
 
     [TestMethod]

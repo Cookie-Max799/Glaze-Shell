@@ -31,6 +31,20 @@ public sealed class DockFileHoverTests
     }
 
     [TestMethod]
+    public void HoverReflowDoesNotGiveTheNextVisibleTileThePreviousTilesDwell()
+    {
+        var hover = new DockFileHover();
+        Assert.IsFalse(hover.Observe("previous", 0));
+        Assert.IsFalse(hover.Observe("next", 380));
+        Assert.IsFalse(hover.Observe("next", 420));
+        Assert.IsFalse(hover.Observe(null, 460));
+        Assert.IsFalse(hover.Observe("next", 470));
+        Assert.IsFalse(hover.Observe("next", 889));
+        Assert.IsTrue(hover.Observe("next", 890));
+        Assert.IsFalse(hover.Observe("next", 1320));
+    }
+
+    [TestMethod]
     public void RecycledHandleOrDifferentWindowCannotSubstituteTheChosenDropTarget()
     {
         var selected = new WindowInfo("456", "Window B", 10);

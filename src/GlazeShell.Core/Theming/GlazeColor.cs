@@ -16,6 +16,8 @@ public readonly record struct GlazeColor(byte R, byte G, byte B, byte A)
     {
     }
 
+    private static readonly double[] LinearChannels = BuildLinearChannels();
+
     public static GlazeColor White { get; } = new(0xFF, 0xFF, 0xFF);
 
     public static GlazeColor Black { get; } = new(0x00, 0x00, 0x00);
@@ -28,9 +30,10 @@ public readonly record struct GlazeColor(byte R, byte G, byte B, byte A)
     {
         get
         {
-            var red = Linearize(R);
-            var green = Linearize(G);
-            var blue = Linearize(B);
+            var channels = LinearChannels;
+            var red = channels[R];
+            var green = channels[G];
+            var blue = channels[B];
 
             return (0.2126 * red) + (0.7152 * green) + (0.0722 * blue);
         }
@@ -194,12 +197,16 @@ public readonly record struct GlazeColor(byte R, byte G, byte B, byte A)
         return minimum;
     }
 
-    private static double Linearize(byte channel)
+    private static double[] BuildLinearChannels()
     {
-        var value = channel / 255.0;
-
-        return value <= 0.03928
-            ? value / 12.92
-            : Math.Pow((value + 0.055) / 1.055, 2.4);
+        var channels = new double[256];
+        for (var channel = 0; channel < channels.Length; channel++)
+        {
+            var value = channel / 255.0;
+            channels[channel] = value <= 0.03928
+                ? value / 12.92
+                : Math.Pow((value + 0.055) / 1.055, 2.4);
+        }
+        return channels;
     }
 }

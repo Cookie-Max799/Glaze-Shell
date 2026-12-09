@@ -63,6 +63,21 @@ public sealed class WindowSwitchSessionTests
     }
 
     [TestMethod]
+    [DataRow(0, 2L)]
+    [DataRow(1, 3L)]
+    [DataRow(2, 2L)]
+    public void ClosingACardPreservesTheSelectionOrSelectsTheNextWindow(int closedIndex, long expected)
+    {
+        SwitchableWindow[] windows = [new(1, "Первое", false), new(2, "Второе", false), new(3, "Третье", false)];
+        var session = new WindowSwitchSession(windows, foreground: 2, backwards: false, advanceFromForeground: false);
+
+        Assert.IsTrue(session.Remove(windows[closedIndex]));
+
+        Assert.DoesNotContain(windows[closedIndex], session.Items);
+        Assert.AreEqual(expected, session.Selected?.Handle);
+    }
+
+    [TestMethod]
     public void ClosingTheLastWindowLeavesAnEmptySession()
     {
         var session = new WindowSwitchSession([new(1, "Окно", false)], foreground: 1, backwards: false);

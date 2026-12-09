@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using GlazeShell.Windows.Shell;
 
 namespace GlazeShell.App.Presentation;
 
@@ -51,7 +52,7 @@ internal static class ShellTargets
         {
             Process.Start(new ProcessStartInfo
             {
-                FileName = "explorer.exe",
+                FileName = FileExplorer.ExecutablePath,
                 Arguments = $"/select,\"{path}\"",
                 UseShellExecute = true,
             });

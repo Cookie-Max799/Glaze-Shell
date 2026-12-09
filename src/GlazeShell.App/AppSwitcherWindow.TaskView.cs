@@ -139,11 +139,11 @@ internal sealed partial class AppSwitcherWindow
         if (_taskDesktopZooms.Count == 0) _taskDesktopZoomLoop?.Stop();
     }
 
-    private static void ClipTaskDesktopCard(FrameworkElement preview)
+    private static void ClipTaskDesktopCard(FrameworkElement preview, float radius = 11)
     {
         var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(preview);
         var clip = visual.Compositor.CreateRoundedRectangleGeometry();
-        clip.CornerRadius = new System.Numerics.Vector2(11);
+        clip.CornerRadius = new System.Numerics.Vector2(radius);
         visual.Clip = visual.Compositor.CreateGeometricClip(clip);
         void ResizeClip() =>
             clip.Size = new System.Numerics.Vector2((float)preview.ActualWidth, (float)preview.ActualHeight);
@@ -177,6 +177,7 @@ internal sealed partial class AppSwitcherWindow
                 var snapshot = new Image { Stretch = Stretch.UniformToFill };
                 SetPreviewImage(snapshot, cached.Frame);
                 placeholder.Child = snapshot;
+                ClipTaskDesktopCard(placeholder, radius: 3);
             }
             Canvas.SetZIndex(placeholder, scene.Windows.Count);
             surface.Children.Add(placeholder);
@@ -310,6 +311,7 @@ internal sealed partial class AppSwitcherWindow
 
                 scene.Fragments.Clear();
                 scene.Fragments.Add(source.Visible);
+                ClipThumbnailsToOverviewBar(scene.Fragments);
                 for (var higher = index + 1; higher < scene.Windows.Count && scene.Fragments.Count > 0; higher++)
                 {
                     var cover = scene.Windows[higher].Visible;

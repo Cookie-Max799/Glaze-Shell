@@ -1,5 +1,6 @@
 using System.Text;
 using GlazeShell.Data.Serialization;
+using GlazeShell.Infrastructure.System;
 
 namespace GlazeShell.Data.Persistence;
 
@@ -55,6 +56,9 @@ internal sealed class UserDataDirectory
 
         try
         {
+            if (!LocalFileGuard.IsRegularDirectory(RootDirectory) || !LocalFileGuard.IsRegularFile(path))
+                return DocumentReadResult.Missing();
+
             if (!BoundedTextFile.TryRead(path, maxBytes, out var content, out var byteLength))
             {
                 return DocumentReadResult.TooLarge(
@@ -98,18 +102,20 @@ internal sealed class UserDataDirectory
             throw new PersistenceException($"The path of '{fileName}' has no directory.");
         }
 
-        Directory.CreateDirectory(directory);
-
         var temporaryPath = Path.Combine(
             directory,
             $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
 
+        var ownsTemporary = false;
         try
         {
+            if (!LocalFileGuard.IsRegularDirectory(directory)) Directory.CreateDirectory(directory);
+            _ = LocalFileGuard.IsRegularFile(path);
             var payload = Utf8WithoutBom.GetBytes(content);
 
             using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
+                ownsTemporary = true;
                 stream.Write(payload, 0, payload.Length);
                 stream.Flush(flushToDisk: true);
             }
@@ -118,7 +124,7 @@ internal sealed class UserDataDirectory
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException or System.Security.SecurityException)
         {
-            TryDelete(temporaryPath);
+            if (ownsTemporary) TryDelete(temporaryPath);
             throw new PersistenceException($"The document '{fileName}' cannot be written: {exception.Message}", exception);
         }
     }
@@ -145,9 +151,10 @@ internal sealed class UserDataDirectory
 
         try
         {
-            Directory.CreateDirectory(directory);
-            var backupPath = Path.Combine(directory, $"{fileName}.{Timestamp()}.bak");
-            File.Copy(source, backupPath, overwrite: true);
+            if (!LocalFileGuard.IsRegularDirectory(RootDirectory) || !LocalFileGuard.IsRegularFile(source)) return null;
+            if (!LocalFileGuard.IsRegularDirectory(directory)) Directory.CreateDirectory(directory);
+            var backupPath = Path.Combine(directory, $"{fileName}.{Timestamp()}-{Guid.NewGuid():N}.bak");
+            File.Copy(source, backupPath, overwrite: false);
             Prune(directory, $"{fileName}.", UserDataFileNames.MaxRetainedBackups);
             return backupPath;
         }
@@ -173,9 +180,10 @@ internal sealed class UserDataDirectory
 
         try
         {
-            Directory.CreateDirectory(directory);
-            var target = Path.Combine(directory, $"{fileName}.{Timestamp()}.corrupt.json");
-            File.Move(source, target, overwrite: true);
+            if (!LocalFileGuard.IsRegularDirectory(RootDirectory) || !LocalFileGuard.IsRegularFile(source)) return null;
+            if (!LocalFileGuard.IsRegularDirectory(directory)) Directory.CreateDirectory(directory);
+            var target = Path.Combine(directory, $"{fileName}.{Timestamp()}-{Guid.NewGuid():N}.corrupt.json");
+            File.Move(source, target, overwrite: false);
             Prune(directory, $"{fileName}.", UserDataFileNames.MaxRetainedRecoveries);
             return target;
         }
@@ -196,6 +204,8 @@ internal sealed class UserDataDirectory
         // «settings.json » открывают тот же файл, что и «settings.json», — так имя
         // документа можно перепутать или обойти проверку каталога.
         if (fileName.IndexOfAny(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) >= 0
+            || fileName.Length > 64
+            || fileName.Any(char.IsControl)
             || fileName.Contains("..", StringComparison.Ordinal)
             || fileName.EndsWith('.')
             || fileName.EndsWith(' '))

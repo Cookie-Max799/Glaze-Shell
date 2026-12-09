@@ -41,9 +41,18 @@ public sealed class CalendarPlannerStore(string rootDirectory)
             GlazeJson.Document), DocumentBytes);
     }
 
-    private static bool AreValid(IReadOnlyList<PlannerEntry> entries) =>
-        entries is not null && entries.Count <= EntryLimit && entries.All(entry => entry is not null && entry.IsValid()) &&
-        entries.Select(entry => entry.Id).Distinct().Count() == entries.Count;
+    private static bool AreValid(IReadOnlyList<PlannerEntry> entries)
+    {
+        if (entries is null || entries.Count > EntryLimit) return false;
+        if (entries.Count == 0) return true;
+
+        var ids = new HashSet<Guid>(entries.Count);
+        foreach (var entry in entries)
+        {
+            if (entry is null || !entry.IsValid() || !ids.Add(entry.Id)) return false;
+        }
+        return true;
+    }
 
     private sealed record CalendarDocument(int SchemaVersion, PlannerEntry[] Entries);
 }

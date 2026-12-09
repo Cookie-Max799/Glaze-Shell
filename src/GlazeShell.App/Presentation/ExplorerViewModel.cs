@@ -452,6 +452,8 @@ public sealed class ExplorerViewModel : INotifyPropertyChanged
         RebuildItems();
     }
 
+    private ILookup<string, ExplorerItemViewModel>? _itemsByPath;
+
     private void RebuildItems()
     {
         var sorted = FileSystemSorter.Sort(_entries, _sortColumn, _sortDirection);
@@ -463,6 +465,7 @@ public sealed class ExplorerViewModel : INotifyPropertyChanged
             Items.Add(CreateItem(entry));
         }
 
+        _itemsByPath = Items.ToLookup(item => item.FullPath, StringComparer.OrdinalIgnoreCase);
         OnPropertyChanged(nameof(IsEmpty));
         UpdateStatus();
         LoadIcons();
@@ -508,6 +511,7 @@ public sealed class ExplorerViewModel : INotifyPropertyChanged
     /// </summary>
     private void LoadIcons()
     {
+        var size = IconSize;
         foreach (var item in Items)
         {
             var path = item.FullPath;
@@ -519,7 +523,8 @@ public sealed class ExplorerViewModel : INotifyPropertyChanged
 
             _ = Task.Run(() =>
             {
-                var pixels = ShellIconProvider.TryGetIcon(path, IconSize);
+                var pixels = ShellIconProvider.TryReadExecutableIcon(path, size)
+                    ?? ShellIconProvider.TryGetIcon(path, size);
 
                 if (pixels is null)
                 {
@@ -528,7 +533,8 @@ public sealed class ExplorerViewModel : INotifyPropertyChanged
 
                 _ = _dispatcher.TryEnqueue(() =>
                 {
-                    var source = IconBitmap.Create(pixels);
+                    if (size != IconSize) return;
+                    var source = IconBitmap.Create(pixels, size);
 
                     if (source is null)
                     {
@@ -537,9 +543,9 @@ public sealed class ExplorerViewModel : INotifyPropertyChanged
 
                     _iconCache[path] = source;
 
-                    foreach (var current in Items)
+                    if (_itemsByPath is { } currentItems)
                     {
-                        if (string.Equals(current.FullPath, path, StringComparison.OrdinalIgnoreCase))
+                        foreach (var current in currentItems[path])
                         {
                             current.Icon = source;
                         }

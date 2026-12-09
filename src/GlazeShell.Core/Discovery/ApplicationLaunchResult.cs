@@ -4,11 +4,12 @@ namespace GlazeShell.Core.Discovery;
 
 public sealed record ApplicationLaunchResult
 {
-    private ApplicationLaunchResult(bool started, int? processId, string? error)
+    private ApplicationLaunchResult(bool started, int? processId, string? error, bool requestedMinimized = false)
     {
         Started = started;
         ProcessId = processId;
         Error = error;
+        RequestedMinimized = requestedMinimized;
     }
 
     public bool Started { get; }
@@ -17,7 +18,10 @@ public sealed record ApplicationLaunchResult
 
     public string? Error { get; }
 
-    public static ApplicationLaunchResult Success(int? processId) => new(true, processId, null);
+    public bool RequestedMinimized { get; }
+
+    public static ApplicationLaunchResult Success(int? processId, bool requestedMinimized = false) =>
+        new(true, processId, null, requestedMinimized);
 
     public static ApplicationLaunchResult Failure(string error)
     {

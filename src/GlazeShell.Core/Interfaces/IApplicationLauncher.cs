@@ -6,6 +6,9 @@ public interface IApplicationLauncher
 {
     Task<ApplicationLaunchResult> LaunchAsync(string applicationId, CancellationToken cancellationToken = default);
 
+    Task<ApplicationLaunchResult> LaunchForWindowMotionAsync(string applicationId, CancellationToken cancellationToken = default) =>
+        LaunchAsync(applicationId, cancellationToken);
+
     Task<bool> IsRunningAsync(string applicationId, CancellationToken cancellationToken = default);
 
     Task<bool> CloseAsync(string applicationId, CancellationToken cancellationToken = default);

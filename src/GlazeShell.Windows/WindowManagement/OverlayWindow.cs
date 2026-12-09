@@ -256,13 +256,12 @@ public static class OverlayWindow
             return false;
         }
 
-        const uint restoreToMaximized = 2;
         var normal = placement.NormalPosition;
         var work = info.WorkArea;
         var screen = info.Monitor;
         var isToolWindow = (User32.GetWindowLongPtr(hwnd, User32.GwlExStyle) & User32.WsExToolWindow) != 0;
         // Non-tool windows report their normal rectangle in workspace coordinates.
-        bounds = (placement.Flags & restoreToMaximized) != 0
+        bounds = (placement.Flags & User32.WpfRestoreToMaximized) != 0
             ? new PixelRect(work.Left, work.Top, work.Right - work.Left, work.Bottom - work.Top)
             : new PixelRect(normal.Left + (isToolWindow ? 0 : work.Left - screen.Left),
                 normal.Top + (isToolWindow ? 0 : work.Top - screen.Top),

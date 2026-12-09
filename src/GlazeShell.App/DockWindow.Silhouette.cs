@@ -24,6 +24,7 @@ public sealed partial class DockWindow
     private readonly List<Border> _artworkTargets = [];
     private readonly HashSet<FrameworkElement> _mirroredArtwork = [];
     private readonly HashSet<FrameworkElement> _frameMirrors = [];
+    private bool _idleArtworkRefreshQueued;
     private readonly DockClickGesture<DockPressTarget> _dockClicks = new();
     private LayeredDockArtwork? _dockArtwork;
     private byte[] _dockArtworkCanvas = [];
@@ -72,7 +73,6 @@ public sealed partial class DockWindow
     private void RefreshDockArtwork(DrawingRect glass)
     {
         if (_closed || _nativeHiddenForHandoff || _reveal <= 0.001 ||
-            _raisedDockTiles.Count == 0 && _bouncingTile is null ||
             !DockScroll.IsLoaded || DockScroll.ActualWidth <= 0)
         {
             HideDockArtwork();
@@ -104,27 +104,18 @@ public sealed partial class DockWindow
             ? DrawingRect.FromLTRB(viewportBounds.Left + side, 0, viewportBounds.Right + side, height)
             : new DrawingRect(0, 0, width, height);
 
-        foreach (var candidate in VisibleMovingTiles())
+        // A ready icon always uses this same compositing path, including when
+        // motion reaches exactly 1.0x. Motion no longer changes visual owners.
+        for (var index = 0; index < ViewModel.Items.Count; index++)
         {
-            if (candidate is not Border { IsLoaded: true, Child: Grid content } tile) continue;
+            if (ViewModel.Items[index].IsSeparator ||
+                TileAt(index) is not { IsLoaded: true, Child: Grid content } tile) continue;
             foreach (var child in content.Children)
             {
-                if (child is Image { Name: "ApplicationIcon", Visibility: Visibility.Visible,
-                        Source: WriteableBitmap image } icon)
-                {
-                    var artwork = _dockIconPixels.GetValue(image, ReadArtwork);
-                    RenderDockArtwork(tile, icon, artwork, viewport, side, topReserve);
-                }
-                else if (child is FrameworkElement element && NeedsArtworkCapture(element))
-                {
-                    if (TryGetCapturedArtwork(element, out var saved))
-                        RenderDockArtwork(tile, element, saved, viewport, side, topReserve);
-                    else
-                        QueueFallbackArtwork(element);
-                }
+                if (child is FrameworkElement element)
+                    RenderAvailableDockArtwork(tile, element, viewport, side, topReserve);
             }
         }
-
         if (_artworkTargets.Count == 0)
         {
             HideDockArtwork();
@@ -134,8 +125,12 @@ public sealed partial class DockWindow
         if (_dockArtwork is null)
         {
             _dockArtwork = new LayeredDockArtwork(_hwnd);
+            _dockArtwork.OwnsInputAt = (x, y) => GetArtworkOwner(x, y) != 0;
             _dockArtwork.PointerMessage += OnDockArtworkPointer;
             _dockArtwork.FileDragHoverChanged += OnArtworkFileDragHover;
+            _dockArtwork.CanDropFile = (x, y) => CanRecycleAt((x, y));
+            _dockArtwork.DropFiles = OnArtworkFileDrop;
+            _dockArtwork.FileDropCaption = RecycleDropCaption;
         }
         _presentedArtworkBounds = new PixelRect(_appliedPlacement.X - side, _appliedPlacement.Y - topReserve, width, height);
         _artworkShown = _dockArtwork.Present(_presentedArtworkBounds, _dockArtworkCanvas);
@@ -146,12 +141,62 @@ public sealed partial class DockWindow
         }
 
         foreach (var element in _mirroredArtwork)
+        {
             if (!_frameMirrors.Contains(element)) element.Opacity = 1;
+        }
         _mirroredArtwork.Clear();
         foreach (var element in _frameMirrors)
         {
             if (element.Opacity != 0) element.Opacity = 0;
             _mirroredArtwork.Add(element);
+        }
+    }
+
+    private void QueueIdleArtworkRefresh()
+    {
+        if (_closed || _idleArtworkRefreshQueued) return;
+        _idleArtworkRefreshQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _idleArtworkRefreshQueued = false;
+            if (!_closed) RefreshDockRegion();
+        });
+    }
+
+    private void OnArtworkElementLoaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is not FrameworkElement element) return;
+        if (!_artworkTokens.ContainsKey(element))
+            _artworkTokens[element] = element.RegisterPropertyChangedCallback(
+                sender is Image ? Image.SourceProperty : UIElement.VisibilityProperty, OnArtworkElementChanged);
+        QueueIdleArtworkRefresh();
+    }
+
+    private void OnArtworkElementUnloaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is not FrameworkElement element) return;
+        if (_artworkTokens.Remove(element, out var token))
+            element.UnregisterPropertyChangedCallback(sender is Image ? Image.SourceProperty : UIElement.VisibilityProperty, token);
+        QueueIdleArtworkRefresh();
+    }
+
+    private readonly Dictionary<FrameworkElement, long> _artworkTokens = [];
+
+    private void OnArtworkElementChanged(DependencyObject sender, DependencyProperty property) =>
+        QueueIdleArtworkRefresh();
+    private void RenderAvailableDockArtwork(Border tile, FrameworkElement element, DrawingRect viewport,
+        int side, int topReserve)
+    {
+        if (element is Image { Name: "ApplicationIcon", Visibility: Visibility.Visible,
+                Source: WriteableBitmap image })
+        {
+            RenderDockArtwork(tile, element, _dockIconPixels.GetValue(image, ReadArtwork), viewport, side, topReserve);
+        }
+        else if (NeedsArtworkCapture(element))
+        {
+            if (TryGetCapturedArtwork(element, out var saved))
+                RenderDockArtwork(tile, element, saved, viewport, side, topReserve);
+            else
+                QueueFallbackArtwork(element);
         }
     }
 
@@ -165,10 +210,11 @@ public sealed partial class DockWindow
         var bounds = new DrawingRectF((float)((area.X + (area.Width - width) / 2) * _deviceScale + side),
             (float)((area.Y + (area.Height - height) / 2) * _deviceScale + topReserve),
             (float)(width * _deviceScale), (float)(height * _deviceScale));
-        var sampled = artwork.SelectLevel(bounds.Width, bounds.Height);
+        var sampled = artwork.SelectFilter(bounds.Width, bounds.Height);
         if (DockArtworkBlend.Render(_dockArtworkCanvas, _artworkWidth, bounds, viewport,
-            default, 0, sampled.Pixels, sampled.Width, sampled.Height, tile.Opacity, paintInsideGlass: true,
-            owners: _dockArtworkOwners, owner: _artworkTargets.Count + 1))
+            default, 0, sampled.Fine.Pixels, sampled.Fine.Width, sampled.Fine.Height, tile.Opacity, paintInsideGlass: true,
+            owners: _dockArtworkOwners, owner: _artworkTargets.Count + 1,
+            coarse: sampled.Coarse, coarseWeight: sampled.CoarseWeight))
         {
             _frameMirrors.Add(element);
             _artworkTargets.Add(tile);
@@ -238,7 +284,7 @@ public sealed partial class DockWindow
             _fallbackArtwork.Remove(element);
             _fallbackArtwork.Add(element, new CapturedDockArtwork(source,
                 new DockArtworkMipMap(bitmap.PixelWidth, bitmap.PixelHeight, buffer)));
-            if (_raisedDockTiles.Count > 0) RefreshDockRegion();
+            QueueIdleArtworkRefresh();
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -265,12 +311,6 @@ public sealed partial class DockWindow
         using var stream = image.PixelBuffer.AsStream();
         stream.ReadExactly(buffer);
         return new DockArtworkMipMap(image.PixelWidth, image.PixelHeight, buffer);
-    }
-
-    private IEnumerable<FrameworkElement> VisibleMovingTiles()
-    {
-        foreach (var tile in _raisedDockTiles) yield return tile;
-        if (_bouncingTile is { } bounce && !_raisedDockTiles.Contains(bounce)) yield return bounce;
     }
 
     private void HideDockArtwork()
@@ -301,9 +341,7 @@ public sealed partial class DockWindow
         var button = message is 0x0204 or 0x0205 ? DockPointerButton.Context : DockPointerButton.Primary;
         if (message is 0x0201 or 0x0204)
         {
-            var owner = GetArtworkOwner(screenX, screenY);
-            PressDockTile(button, owner > 0 && owner <= _artworkTargets.Count ? _artworkTargets[owner - 1] : null,
-                screenX, screenY);
+            PressDockTile(button, HitDockTileAt(screenX, screenY), screenX, screenY);
         }
         else
         {
@@ -319,6 +357,8 @@ public sealed partial class DockWindow
             return;
         }
 
+        if (_previewSelectionPending) return;
+
         var target = tile is { DataContext: DockItemViewModel item } ? new DockPressTarget(tile, item) : null;
         _dockClicks.Press(button, target, screenX, screenY, Environment.TickCount64);
     }
@@ -333,10 +373,12 @@ public sealed partial class DockWindow
 
         var tolerance = Math.Max(5, (int)Math.Round(6 * _deviceScale));
         if (_dockClicks.Release(button, screenX, screenY, tolerance, Environment.TickCount64) is not { } target) return;
+        var previewEpoch = _previewSelectionEpoch;
 
         _ = DispatcherQueue.TryEnqueue(async () =>
         {
-            if (_closed || _nativeHiddenForHandoff || !target.Tile.IsLoaded ||
+            if (_closed || _nativeHiddenForHandoff || _previewSelectionPending || previewEpoch != _previewSelectionEpoch ||
+                !target.Tile.IsLoaded ||
                 !ReferenceEquals(target.Tile.DataContext, target.Item)) return;
             if (button == DockPointerButton.Primary) await ActivateTileAsync(target.Tile, target.Item);
             else ShowTileContext(target.Tile, target.Item, new Point(target.Tile.ActualWidth / 2, 0));
@@ -367,6 +409,25 @@ public sealed partial class DockWindow
                 ArtworkSideReserve, ArtworkTopReserve, x, y);
     }
 
+    private Border? HitDockTileAt(int screenX, int screenY)
+    {
+        var owner = GetArtworkOwner(screenX, screenY);
+        if (owner > 0 && owner <= _artworkTargets.Count) return _artworkTargets[owner - 1];
+
+        // Clicks on a transparent pixel within the icon's tile still count.
+        if (!DockSilhouette.ContainsGlass(DockGlassRect, DockGlassRadius,
+            screenX - _appliedPlacement.X, screenY - _appliedPlacement.Y)) return null;
+        var point = new Point((screenX - _appliedPlacement.X) / _deviceScale,
+            (screenY - _appliedPlacement.Y) / _deviceScale);
+        for (var index = ViewModel.Items.Count - 1; index >= 0; index--)
+        {
+            if (ViewModel.Items[index].IsSeparator ||
+                TileAt(index) is not { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 } tile) continue;
+            if (tile.TransformToVisual(Root)
+                .TransformBounds(new Rect(0, 0, tile.ActualWidth, tile.ActualHeight)).Contains(point)) return tile;
+        }
+        return null;
+    }
     private int GetArtworkOwner(int screenX, int screenY)
     {
         if (!_artworkShown) return 0;

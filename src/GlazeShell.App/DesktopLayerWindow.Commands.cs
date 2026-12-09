@@ -283,8 +283,7 @@ public sealed partial class DesktopLayerWindow
             switch (e.Key)
             {
                 case VirtualKey.Escape:
-                    if (_dragging) Root.ReleasePointerCaptures();
-                    ResetGridInteraction();
+                    if (!_nativeFileDrag) CancelGridInteraction();
                     IconsHost.SelectedItems.Clear();
                     break;
                 case VirtualKey.F2:

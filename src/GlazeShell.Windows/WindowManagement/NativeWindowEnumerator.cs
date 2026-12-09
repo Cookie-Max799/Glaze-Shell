@@ -16,6 +16,7 @@ internal static class NativeWindowEnumerator
     internal static IReadOnlyList<WindowInfo> Enumerate()
     {
         var windows = new List<WindowInfo>(64);
+        var processes = new Dictionary<int, (string? Name, string? Path)>();
 
         if (!User32.EnumWindows(Collect, 0))
         {
@@ -31,7 +32,7 @@ internal static class NativeWindowEnumerator
                 return true;
             }
 
-            if (Read(hwnd, includeProcess: true) is { } window)
+            if (Read(hwnd, includeProcess: true, processes) is { } window)
             {
                 windows.Add(window);
             }
@@ -40,7 +41,9 @@ internal static class NativeWindowEnumerator
         }
     }
 
-    internal static WindowInfo? Read(nint hwnd, bool includeProcess)
+    internal static WindowInfo? Read(nint hwnd, bool includeProcess) => Read(hwnd, includeProcess, null);
+
+    private static WindowInfo? Read(nint hwnd, bool includeProcess, Dictionary<int, (string? Name, string? Path)>? processes)
     {
         if (hwnd == 0 || !User32.IsWindow(hwnd))
         {
@@ -49,14 +52,21 @@ internal static class NativeWindowEnumerator
 
         var processId = GetProcessId(hwnd);
         var title = GetText(hwnd);
-        var className = GetClassName(hwnd);
+        if (string.IsNullOrWhiteSpace(title)) title = GetClassName(hwnd);
+
+        (string? Name, string? Path) process = default;
+        if (includeProcess && (processes is null || !processes.TryGetValue(processId, out process)))
+        {
+            process = (GetProcessName(processId), GetExecutablePath(processId));
+            processes?.Add(processId, process);
+        }
 
         return new WindowInfo(
             id: CreateId(hwnd),
-            title: string.IsNullOrWhiteSpace(title) ? className : title,
+            title: title,
             processId: processId,
-            processName: includeProcess ? GetProcessName(processId) : null,
-            executablePath: includeProcess ? GetExecutablePath(processId) : null,
+            processName: process.Name,
+            executablePath: process.Path,
             type: WindowType.Application,
             state: ReadState(hwnd),
             isForeground: User32.GetForegroundWindow() == hwnd,

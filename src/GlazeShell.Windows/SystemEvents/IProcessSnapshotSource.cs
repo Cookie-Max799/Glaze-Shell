@@ -22,7 +22,7 @@ internal interface IProcessSnapshotSource
     /// Возвращает текущий снимок процессов. Процессы, недоступные для чтения
     /// (завершившиеся или защищённые), в снимок не попадают.
     /// </summary>
-    IReadOnlyList<ProcessSnapshotEntry> Capture();
+    IReadOnlyList<ProcessSnapshotEntry> Capture(Func<int, bool> needsPath);
 }
 
 /// <summary>
@@ -30,15 +30,16 @@ internal interface IProcessSnapshotSource
 /// </summary>
 internal sealed class SystemProcessSnapshotSource : IProcessSnapshotSource
 {
-    public IReadOnlyList<ProcessSnapshotEntry> Capture()
+    public IReadOnlyList<ProcessSnapshotEntry> Capture(Func<int, bool> needsPath)
     {
-        var entries = new List<ProcessSnapshotEntry>();
+        var processes = Process.GetProcesses();
+        var entries = new List<ProcessSnapshotEntry>(processes.Length);
 
-        foreach (var process in Process.GetProcesses())
+        foreach (var process in processes)
         {
             using (process)
             {
-                var entry = TryRead(process);
+                var entry = TryRead(process, needsPath);
 
                 if (entry is { } value)
                 {
@@ -50,7 +51,7 @@ internal sealed class SystemProcessSnapshotSource : IProcessSnapshotSource
         return entries;
     }
 
-    private static ProcessSnapshotEntry? TryRead(Process process)
+    private static ProcessSnapshotEntry? TryRead(Process process, Func<int, bool> needsPath)
     {
         int processId;
         string name;
@@ -70,7 +71,7 @@ internal sealed class SystemProcessSnapshotSource : IProcessSnapshotSource
             return null;
         }
 
-        return new ProcessSnapshotEntry(processId, name, TryReadPath(process));
+        return new ProcessSnapshotEntry(processId, name, needsPath(processId) ? TryReadPath(process) : null);
     }
 
     private static string? TryReadPath(Process process)

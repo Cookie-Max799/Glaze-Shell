@@ -36,10 +36,17 @@ public static class ShellLinkResolver
 
         error = null;
 
-        if (TryResolveManaged(shortcutPath, out var managed, out var managedError))
+        if (TryResolveManaged(shortcutPath, out var managed, out var managedError, out var exceedsLimit))
         {
             target = managed;
             return true;
+        }
+
+        if (exceedsLimit)
+        {
+            target = null;
+            error = "The shell shortcut exceeds the size limit.";
+            return false;
         }
 
         if (TryResolveViaPropertyStore(shortcutPath, out var property, out var propertyError))
@@ -84,20 +91,21 @@ public static class ShellLinkResolver
     public static ShellLinkTarget? TryResolveManaged(string shortcutPath)
     {
         ArgumentNullException.ThrowIfNull(shortcutPath);
-        TryResolveManaged(shortcutPath, out var target, out _);
+        TryResolveManaged(shortcutPath, out var target, out _, out _);
         return target;
     }
 
-    private static bool TryResolveManaged(string shortcutPath, out ShellLinkTarget? target, out string? error)
+    private static bool TryResolveManaged(string shortcutPath, out ShellLinkTarget? target, out string? error, out bool exceedsLimit)
     {
         target = null;
         error = null;
+        exceedsLimit = false;
 
         ShellLinkData? data;
 
         try
         {
-            data = ShellLinkData.TryRead(shortcutPath);
+            data = ShellLinkData.TryRead(shortcutPath, out exceedsLimit);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
         {

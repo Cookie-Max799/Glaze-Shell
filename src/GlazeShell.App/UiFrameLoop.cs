@@ -10,14 +10,14 @@ internal sealed class UiFrameLoop
     private readonly DispatcherQueueTimer _fallback;
     private long _lastFrame;
 
-    internal UiFrameLoop(DispatcherQueue dispatcher, Action update)
+    internal UiFrameLoop(DispatcherQueue dispatcher, Action update, int fallbackIntervalMs = 32)
     {
         _update = update;
         _fallback = dispatcher.CreateTimer();
-        _fallback.Interval = TimeSpan.FromMilliseconds(32);
+        _fallback.Interval = TimeSpan.FromMilliseconds(fallbackIntervalMs);
         _fallback.Tick += (_, _) =>
         {
-            if (Stopwatch.GetElapsedTime(_lastFrame).TotalMilliseconds >= 28) Update();
+            if (Stopwatch.GetElapsedTime(_lastFrame).TotalMilliseconds >= fallbackIntervalMs * .875) Update();
         };
     }
 

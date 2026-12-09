@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using GlazeShell.Core.Display;
 using GlazeShell.Core.Events;
 using GlazeShell.Core.Interfaces;
 using GlazeShell.Core.Models;
@@ -216,7 +217,7 @@ public sealed class DesktopIconViewModel : INotifyPropertyChanged
 /// </summary>
 public sealed class DesktopLayerViewModel
 {
-    private const int IconSize = 96;
+    private int _iconPixels = 96;
 
     private readonly IDesktopManager _desktopManager;
     private readonly IApplicationManager _applications;
@@ -340,6 +341,19 @@ public sealed class DesktopLayerViewModel
         return false;
     }
 
+    internal void SetIconScale(double iconDips, double monitorScale)
+    {
+        var pixels = IconRasterScale.DesktopSourceEdge(iconDips, monitorScale);
+        if (_disposed || _iconPixels == pixels) return;
+        _iconPixels = pixels;
+        foreach (var icon in Icons)
+        {
+            if (!icon.IconRequested) continue;
+            icon.IconRequested = false;
+            LoadIcon(icon);
+        }
+    }
+
     internal void LoadIcon(DesktopIconViewModel icon)
     {
         if (_disposed || icon.IconRequested)
@@ -348,13 +362,14 @@ public sealed class DesktopLayerViewModel
         }
         icon.IconRequested = true;
         var revision = ++icon.IconRevision;
+        var size = _iconPixels;
 
         _ = Task.Run(async () =>
         {
             IconPixels? pixels = null;
             try
             {
-                pixels = await ReadIconAsync(icon).ConfigureAwait(false);
+                pixels = await ReadIconAsync(icon, size).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
             {
@@ -364,7 +379,7 @@ public sealed class DesktopLayerViewModel
             _ = _dispatcher.TryEnqueue(() =>
             {
                 if (!_disposed && revision == icon.IconRevision && Icons.Contains(icon) &&
-                    pixels is not null && IconBitmap.Create(pixels, IconSize) is { } bitmap)
+                    pixels is not null && IconBitmap.Create(pixels, size) is { } bitmap)
                 {
                     icon.Icon = bitmap;
                 }
@@ -602,7 +617,7 @@ public sealed class DesktopLayerViewModel
 
     }
 
-    private async Task<IconPixels?> ReadIconAsync(DesktopIconViewModel icon)
+    private async Task<IconPixels?> ReadIconAsync(DesktopIconViewModel icon, int size)
     {
         if (icon.Path is not { Length: > 0 } applicationId)
         {
@@ -613,35 +628,28 @@ public sealed class DesktopLayerViewModel
         {
             var extension = Path.GetExtension(applicationId);
             if (extension.Equals(".url", StringComparison.OrdinalIgnoreCase) &&
-                ShellIconProvider.TryReadInternetShortcutIcon(applicationId, IconSize) is { } internetIcon)
+                ShellIconProvider.TryReadInternetShortcutIcon(applicationId, size) is { } internetIcon)
                 return internetIcon;
             if (extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) &&
                 ShellLinkResolver.TryResolve(applicationId, out var link, out _) && link is not null)
             {
-                return ShellIconProvider.TryReadResourceIcon(link.IconPath, link.IconIndex, IconSize)
-                    ?? ReadDesktopExecutableIcon(ShellLinkResolver.FindDesktopIconTarget(link))
-                    ?? ShellIconProvider.TryGetIcon(applicationId, IconSize)
-                    ?? ShellIconProvider.TryGetIcon(link.Path, IconSize)
-                    ?? ShellIconProvider.TryReadResourceIcon(link.Path, 0, IconSize);
+                return ShellIconProvider.TryReadResourceIcon(link.IconPath, link.IconIndex, size)
+                    ?? ShellIconProvider.TryReadExecutableIcon(ShellLinkResolver.FindDesktopIconTarget(link), size)
+                    ?? ShellIconProvider.TryGetIcon(applicationId, size)
+                    ?? ShellIconProvider.TryGetIcon(link.Path, size)
+                    ?? ShellIconProvider.TryReadResourceIcon(link.Path, 0, size);
             }
-            return ReadDesktopExecutableIcon(applicationId)
-                ?? ShellIconProvider.TryGetIcon(applicationId, IconSize)
-                ?? ShellIconProvider.TryReadResourceIcon(applicationId, 0, IconSize);
+            return ShellIconProvider.TryReadExecutableIcon(applicationId, size)
+                ?? ShellIconProvider.TryGetIcon(applicationId, size)
+                ?? ShellIconProvider.TryReadResourceIcon(applicationId, 0, size);
         }
 
         var application = await _applications.GetAsync(applicationId).ConfigureAwait(false);
-        return ShellIconProvider.TryGetApplicationIcon(application?.ApplicationUserModelId, IconSize)
-            ?? ShellIconProvider.TryReadResourceIcon(application?.IconPath, application?.IconIndex ?? 0, IconSize)
-            ?? ShellIconProvider.TryGetIcon(application?.IconPath, IconSize)
-            ?? ReadDesktopExecutableIcon(application?.ExecutablePath)
-            ?? ShellIconProvider.TryGetIcon(application?.ExecutablePath, IconSize)
-            ?? ShellIconProvider.TryReadResourceIcon(application?.ExecutablePath, 0, IconSize);
-    }
-
-    internal static IconPixels? ReadDesktopExecutableIcon(string? path)
-    {
-        var local = path is not null && Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\", StringComparison.Ordinal) ? path : null;
-        return local is not null && string.Equals(Path.GetExtension(local), ".exe", StringComparison.OrdinalIgnoreCase)
-            ? ShellIconProvider.TryReadResourceIcon(local, 0, IconSize) : null;
+        return ShellIconProvider.TryGetApplicationIcon(application?.ApplicationUserModelId, size)
+            ?? ShellIconProvider.TryReadResourceIcon(application?.IconPath, application?.IconIndex ?? 0, size)
+            ?? ShellIconProvider.TryGetIcon(application?.IconPath, size)
+            ?? ShellIconProvider.TryReadExecutableIcon(application?.ExecutablePath, size)
+            ?? ShellIconProvider.TryGetIcon(application?.ExecutablePath, size)
+            ?? ShellIconProvider.TryReadResourceIcon(application?.ExecutablePath, 0, size);
     }
 }

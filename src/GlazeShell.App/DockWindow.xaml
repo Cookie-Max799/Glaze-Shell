@@ -78,6 +78,7 @@
                                 x:Name="TileBorder"
                                 Width="{x:Bind TileDips, Mode=OneWay}"
                                 Height="{x:Bind TileDips, Mode=OneWay}"
+                                Margin="0,3,0,-3"
                                 AutomationProperties.Name="{x:Bind ToolTip, Mode=OneWay}"
                                 AutomationProperties.AutomationId="{x:Bind Key}"
                                 Background="Transparent"
@@ -96,6 +97,7 @@
                                     <!--  Пастельная подложка: буква-заглушка или глиф системной плитки.  -->
                                     <Border
                                         x:Name="FallbackPlate"
+                                        Loaded="OnArtworkElementLoaded" Unloaded="OnArtworkElementUnloaded"
                                         Background="{x:Bind FallbackBrush}"
                                         CornerRadius="12"
                                         Visibility="{x:Bind HasPlate, Mode=OneWay}">
@@ -121,6 +123,7 @@
                                     <!--  Настоящий значок оболочки Windows: 28 DIP с запасом разрешения для увеличения.  -->
                                     <Image
                                         x:Name="ApplicationIcon"
+                                        Loaded="OnArtworkElementLoaded" Unloaded="OnArtworkElementUnloaded"
                                         Width="{x:Bind IconDips, Mode=OneWay}"
                                         Height="{x:Bind IconDips, Mode=OneWay}"
                                         Source="{x:Bind Icon, Mode=OneWay}"

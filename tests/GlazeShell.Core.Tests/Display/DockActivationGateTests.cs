@@ -38,4 +38,18 @@ public sealed class DockActivationGateTests
         Assert.IsTrue(gate.TryBegin("app", 20));
         Assert.IsTrue(gate.CanLaunch("app", 20));
     }
+
+    [TestMethod]
+    public void DownloadsGraceBlocksDuplicateLaunchButReleasesTheClick()
+    {
+        var gate = new DockActivationGate();
+        const string target = "shell:Downloads";
+        Assert.IsTrue(gate.TryBegin(target, 10));
+        gate.Complete(target, launched: true, 20, launchGraceMilliseconds: 2500);
+        Assert.IsTrue(gate.TryBegin(target, 30));
+        Assert.IsFalse(gate.CanLaunch(target, 30));
+        gate.Complete(target, launched: false, 40);
+        Assert.IsFalse(gate.CanLaunch(target, 2519));
+        Assert.IsTrue(gate.CanLaunch(target, 2520));
+    }
 }

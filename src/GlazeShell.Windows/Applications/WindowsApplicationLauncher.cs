@@ -39,7 +39,14 @@ public sealed class WindowsApplicationLauncher : IApplicationLauncher
         _reportLaunchFailure = reportLaunchFailure;
     }
 
-    public async Task<ApplicationLaunchResult> LaunchAsync(string applicationId, CancellationToken cancellationToken = default)
+    public Task<ApplicationLaunchResult> LaunchAsync(string applicationId, CancellationToken cancellationToken = default) =>
+        LaunchAsync(applicationId, requestedMinimized: false, cancellationToken);
+
+    public Task<ApplicationLaunchResult> LaunchForWindowMotionAsync(string applicationId, CancellationToken cancellationToken = default) =>
+        LaunchAsync(applicationId, requestedMinimized: true, cancellationToken);
+
+    private async Task<ApplicationLaunchResult> LaunchAsync(string applicationId, bool requestedMinimized,
+        CancellationToken cancellationToken)
     {
         var application = await ResolveAsync(applicationId, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
@@ -48,7 +55,7 @@ public sealed class WindowsApplicationLauncher : IApplicationLauncher
         {
             null => ApplicationLaunchResult.Failure($"Unknown application '{applicationId}'."),
             { ApplicationUserModelId: { Length: > 0 } appUserModelId } => LaunchMsix(application, appUserModelId),
-            { ExecutablePath.Length: > 0 } => LaunchWin32(application),
+            { ExecutablePath.Length: > 0 } => LaunchWin32(application, requestedMinimized),
             _ => ApplicationLaunchResult.Failure($"Application '{application.Name}' has no launch identity."),
         };
 
@@ -381,7 +388,7 @@ public sealed class WindowsApplicationLauncher : IApplicationLauncher
         }
     }
 
-    private static ApplicationLaunchResult LaunchWin32(Application application)
+    private static ApplicationLaunchResult LaunchWin32(Application application, bool requestedMinimized)
     {
         var executablePath = application.ExecutablePath!;
 
@@ -403,11 +410,13 @@ public sealed class WindowsApplicationLauncher : IApplicationLauncher
 
         try
         {
+            requestedMinimized &= string.Equals(Path.GetExtension(executablePath), ".exe", StringComparison.OrdinalIgnoreCase);
             var startInfo = new ProcessStartInfo
             {
                 FileName = executablePath,
                 UseShellExecute = false,
                 CreateNoWindow = false,
+                WindowStyle = requestedMinimized ? ProcessWindowStyle.Minimized : ProcessWindowStyle.Normal,
                 WorkingDirectory = ResolveWorkingDirectory(application, executablePath),
             };
 
@@ -424,6 +433,8 @@ public sealed class WindowsApplicationLauncher : IApplicationLauncher
             catch (Win32Exception exception) when (exception.NativeErrorCode == ErrorElevationRequired)
             {
                 startInfo.UseShellExecute = true;
+                startInfo.WindowStyle = ProcessWindowStyle.Normal;
+                requestedMinimized = false;
                 started = Process.Start(startInfo);
             }
 
@@ -435,7 +446,7 @@ public sealed class WindowsApplicationLauncher : IApplicationLauncher
 
             var processId = process.Id;
             _ = User32.AllowSetForegroundWindow((uint)processId);
-            return ApplicationLaunchResult.Success(processId);
+            return ApplicationLaunchResult.Success(processId, requestedMinimized);
         }
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or FileNotFoundException or NotSupportedException)
         {

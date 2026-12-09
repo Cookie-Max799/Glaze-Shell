@@ -1,5 +1,9 @@
+using System.Drawing;
 using System.Runtime.InteropServices;
+using GlazeShell.Core.Display;
+using GlazeShell.Windows.Switching;
 using GlazeShell.Windows.Win32;
+using Point = GlazeShell.Windows.Win32.Point;
 
 namespace GlazeShell.Windows.WindowManagement;
 
@@ -29,12 +33,55 @@ public sealed class LayeredDockArtwork : IDisposable
     internal nint Handle => _window;
     public event Action<int, int, uint, int>? PointerMessage;
     public event Action<bool>? FileDragHoverChanged;
+    public Func<int, int, bool>? OwnsInputAt { get; set; }
+    public Func<int, int, bool>? CanDropFile { get; set; }
+    public Func<int, int, IReadOnlyList<string>, bool>? DropFiles { get; set; }
+    public string? FileDropCaption { get; set; }
 
     public bool Present(PixelRect bounds, byte[] premultipliedBgra, byte opacity = 255, bool refreshPixels = true)
     {
         if (bounds.Width <= 0 || bounds.Height <= 0) return false;
         var pixelCount = (long)bounds.Width * bounds.Height;
-        if (pixelCount > premultipliedBgra.Length / 4) return false;
+        if (pixelCount > premultipliedBgra.Length / 4 || !EnsureWindow(bounds)) return false;
+
+        refreshPixels |= _bitmap == 0 || _width != bounds.Width || _height != bounds.Height;
+        if (!EnsureBitmap(bounds.Width, bounds.Height)) return false;
+        if (refreshPixels) Marshal.Copy(premultipliedBgra, 0, _pixels, (int)pixelCount * 4);
+        return PresentBitmap(bounds, opacity);
+    }
+
+    public unsafe bool PresentGenie(RectangleF origin, PointF target, WindowPreviewFrame picture,
+        double progress, byte opacity = 255)
+    {
+        var frame = new WindowGenieMotion.Frame(origin, target, progress);
+        var area = frame.Bounds;
+        if (area.Width <= 0 || area.Height <= 0 || opacity == 0)
+        {
+            Hide();
+            return true;
+        }
+        if ((long)area.Width * area.Height > WindowGenieMotion.MaximumPixels) return false;
+
+        var bounds = new PixelRect(area.X, area.Y, area.Width, area.Height);
+        if (!EnsureWindow(bounds)) return false;
+        if (_bitmap == 0 || _width < area.Width || _height < area.Height)
+        {
+            var width = Math.Max(Math.Max(_width, area.Width), (int)Math.Ceiling(origin.Width));
+            var height = Math.Max(Math.Max(_height, area.Height), (int)Math.Ceiling(origin.Height));
+            if ((long)width * height > WindowGenieMotion.MaximumPixels)
+            {
+                width = area.Width;
+                height = area.Height;
+            }
+            if (!EnsureBitmap(width, height)) return false;
+        }
+        var pixels = new Span<byte>((void*)_pixels, checked(_width * area.Height * 4));
+        if (!frame.RenderTo(pixels, _width, area, picture.Bgra, picture.Width, picture.Height)) return false;
+        return PresentBitmap(bounds, opacity);
+    }
+
+    private bool EnsureWindow(PixelRect bounds)
+    {
         if (_window == 0)
         {
             _window = User32.CreateWindowExW(
@@ -51,17 +98,18 @@ public sealed class LayeredDockArtwork : IDisposable
             }
             if (FileDragHoverChanged is not null)
             {
-                try { _fileDragHover = new NativeFileDragHover(_window, active => FileDragHoverChanged?.Invoke(active)); }
+                try { _fileDragHover = new NativeFileDragHover(_window, active => FileDragHoverChanged?.Invoke(active), CanDropFile, DropFiles, FileDropCaption); }
                 catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
                 {
                     System.Diagnostics.Trace.WriteLine($"GlazeShell.Dock: native drag hover registration failed. {exception}");
                 }
             }
         }
+        return true;
+    }
 
-        refreshPixels |= _bitmap == 0 || _width != bounds.Width || _height != bounds.Height;
-        if (!EnsureBitmap(bounds.Width, bounds.Height)) return false;
-        if (refreshPixels) Marshal.Copy(premultipliedBgra, 0, _pixels, (int)pixelCount * 4);
+    private bool PresentBitmap(PixelRect bounds, byte opacity)
+    {
         var destination = new Point { X = bounds.X, Y = bounds.Y };
         var source = new Point();
         var size = new Point { X = bounds.Width, Y = bounds.Height };
@@ -84,8 +132,27 @@ public sealed class LayeredDockArtwork : IDisposable
         const uint leftDown = 0x0201;
         const uint rightDown = 0x0204;
         if (message == 0x0021) return 3;
-        if (_clickThrough && message == 0x0084) return -1;
-        if (message is leftDown or rightDown or User32.WmLButtonUp or User32.WmRButtonUp or mouseWheel)
+        if (message == 0x0084)
+        {
+            var x = unchecked((short)((long)lParam & 0xFFFF));
+            var y = unchecked((short)(((long)lParam >> 16) & 0xFFFF));
+            // STATIC does not provide predictable client hit testing for a
+            // layered icon. Claim the painted icon explicitly, not the canvas.
+            if (_clickThrough) return -1;
+            if (OwnsInputAt is { } owns) return owns(x, y) ? 1 : -1;
+        }
+        if (message == 0x0020 && !_clickThrough && OwnsInputAt is not null &&
+            ((long)lParam & 0xFFFF) == 1)
+        {
+            // The owned overlay has no class cursor. Set the normal cursor for
+            // this surface without touching any other window or system setting.
+            var arrow = LoadCursorW(0, 32512); // IDC_ARROW
+            if (arrow != 0)
+            {
+                _ = SetCursor(arrow);
+                return 1;
+            }
+        }        if (message is leftDown or rightDown or User32.WmLButtonUp or User32.WmRButtonUp or mouseWheel)
         {
             var x = unchecked((short)((long)lParam & 0xFFFF));
             var y = unchecked((short)(((long)lParam >> 16) & 0xFFFF));
@@ -96,6 +163,11 @@ public sealed class LayeredDockArtwork : IDisposable
             return 0;
         }
         return DefSubclassProc(hwnd, message, wParam, lParam);
+    }
+
+    public void RaiseAboveWindows()
+    {
+        if (_visible) OverlayWindow.RaiseTopMost(_window);
     }
 
     public void Hide()
@@ -170,6 +242,12 @@ public sealed class LayeredDockArtwork : IDisposable
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate nint SubclassProcedure(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint LoadCursorW(nint instance, nint cursor);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint SetCursor(nint cursor);
 
     [DllImport("comctl32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

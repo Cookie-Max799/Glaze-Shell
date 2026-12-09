@@ -57,6 +57,31 @@ public sealed class WindowsUiRestorerTests
     }
 
     [TestMethod]
+    public void DesktopLayerReceivesNativeInputCancellationWithoutChangingItsAppearance()
+    {
+        var window = User32.CreateWindowExW(0, "Static", "Test desktop cancel", 0,
+            0, 0, 100, 100, 0, 0, 0, 0);
+        Assert.AreNotEqual(nint.Zero, window);
+        try
+        {
+            var cancellations = 0;
+            var appearanceChanges = 0;
+            using (new DesktopLayerRegistration(window, () => appearanceChanges++, () => cancellations++))
+            {
+                _ = SendMessage(window, User32.WmCancelMode, 0, 0);
+                Assert.AreEqual(1, cancellations);
+                Assert.AreEqual(0, appearanceChanges);
+            }
+            _ = SendMessage(window, User32.WmCancelMode, 0, 0);
+            Assert.AreEqual(1, cancellations);
+        }
+        finally
+        {
+            _ = User32.DestroyWindow(window);
+        }
+    }
+
+    [TestMethod]
     public void BlankDesktopClickOnlyTargetsMinimizableApplicationWindows()
     {
         const uint overlappedWithMinimize = 0x00CA0000;

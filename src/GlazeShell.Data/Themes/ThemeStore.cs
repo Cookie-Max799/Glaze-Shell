@@ -2,6 +2,7 @@ using System.Text.Json;
 using GlazeShell.Core.Models;
 using GlazeShell.Data.Persistence;
 using GlazeShell.Data.Serialization;
+using GlazeShell.Infrastructure.System;
 
 namespace GlazeShell.Data.Themes;
 
@@ -30,6 +31,7 @@ public sealed class ThemeStore
         CommentHandling = JsonCommentHandling.Disallow
     };
 
+    private readonly string _rootDirectory;
     private readonly string _themesDirectory;
 
     public ThemeStore(string rootDirectory)
@@ -40,7 +42,8 @@ public sealed class ThemeStore
             throw new ArgumentException("The user data directory must be an absolute path.", nameof(rootDirectory));
         }
 
-        _themesDirectory = Path.Combine(Path.GetFullPath(rootDirectory), UserDataFileNames.ThemesDirectory);
+        _rootDirectory = Path.GetFullPath(rootDirectory);
+        _themesDirectory = Path.Combine(_rootDirectory, UserDataFileNames.ThemesDirectory);
     }
 
     /// <summary>
@@ -53,14 +56,12 @@ public sealed class ThemeStore
         var themes = new List<Theme>();
         var knownIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        if (!Directory.Exists(_themesDirectory))
-        {
-            return new ThemeLoadResult(themes, [$"The theme directory '{_themesDirectory}' does not exist, the built-in theme is used."]);
-        }
-
         string[] files;
         try
         {
+            if (!LocalFileGuard.IsRegularDirectory(_rootDirectory) || !LocalFileGuard.IsRegularDirectory(_themesDirectory))
+                return new ThemeLoadResult(themes, [$"The theme directory '{_themesDirectory}' does not exist, the built-in theme is used."]);
+
             files = Directory.GetFiles(_themesDirectory, "*" + UserDataFileNames.ThemeFileExtension, SearchOption.TopDirectoryOnly);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -100,6 +101,7 @@ public sealed class ThemeStore
         string content;
         try
         {
+            if (!LocalFileGuard.IsRegularFile(path)) return false;
             if (!BoundedTextFile.TryRead(path, PersistenceLimits.MaxThemeBytes, out content, out var byteLength))
             {
                 diagnostics.Add($"The theme file '{fileName}' is {byteLength} bytes, the limit is {PersistenceLimits.MaxThemeBytes} bytes; the theme was skipped.");

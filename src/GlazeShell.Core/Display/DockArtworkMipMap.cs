@@ -26,15 +26,34 @@ public sealed class DockArtworkMipMap
 
     public Level SelectLevel(double targetWidth, double targetHeight)
     {
+        return _levels[FindLevel(targetWidth, targetHeight)];
+    }
+
+    /// <summary>Continuously prefilter a moving icon instead of switching raster on an exact size boundary.</summary>
+    public Filter SelectFilter(double targetWidth, double targetHeight)
+    {
+        var index = FindLevel(targetWidth, targetHeight);
+        var fine = _levels[index];
+        if (index + 1 == _levels.Length || targetWidth <= 0 || targetHeight <= 0)
+            return new Filter(fine, fine, 0);
+
+        var coarse = _levels[index + 1];
+        var scale = Math.Min(fine.Width / targetWidth, fine.Height / targetHeight);
+        var step = Math.Min(fine.Width / (double)coarse.Width, fine.Height / (double)coarse.Height);
+        var weight = Math.Clamp(Math.Log2(scale) / Math.Log2(step), 0, 1);
+        return new Filter(fine, coarse, weight);
+    }
+
+    private int FindLevel(double targetWidth, double targetHeight)
+    {
         var index = 0;
         while (index + 1 < _levels.Length &&
             _levels[index + 1].Width >= targetWidth && _levels[index + 1].Height >= targetHeight)
-        {
             index++;
-        }
-        return _levels[index];
+        return index;
     }
 
+    public readonly record struct Filter(Level Fine, Level Coarse, double CoarseWeight);
     private static Level Reduce(Level source)
     {
         var width = (source.Width + 1) / 2;

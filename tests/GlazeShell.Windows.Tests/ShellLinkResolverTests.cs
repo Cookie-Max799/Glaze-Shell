@@ -21,6 +21,16 @@ public sealed class ShellLinkResolverTests
     }
 
     [TestMethod]
+    public void OversizeShortcutReturnsTheSizeRejection()
+    {
+        var path = Path.Combine(_root, "bounded.lnk");
+        using (var file = File.Create(path)) file.SetLength(ShellLinkData.MaximumFileBytes + 1);
+        Assert.IsFalse(ShellLinkResolver.TryResolve(path, out var target, out var error));
+        Assert.IsNull(target);
+        StringAssert.Contains(error!, "size limit");
+    }
+
+    [TestMethod]
     public void ResolvesTargetFromLinkInfo()
     {
         var target = TestShortcutFactory.SelfExecutablePath;
@@ -119,7 +129,7 @@ public sealed class ShellLinkResolverTests
         builder.Name = "Env";
         builder.WriteTo(Path.Combine(_root, "Env.lnk"), "%SystemRoot%\\explorer.exe");
 
-        var data = ShellLinkData.TryRead(Path.Combine(_root, "Env.lnk"));
+        var data = ShellLinkData.TryRead(Path.Combine(_root, "Env.lnk"), out _);
 
         Assert.IsNotNull(data);
         Assert.AreEqual(target, data!.ResolveTargetPath(Path.Combine(_root, "Env.lnk")), ignoreCase: true);
@@ -131,7 +141,7 @@ public sealed class ShellLinkResolverTests
         var path = Path.Combine(_root, "not-a-link.lnk");
         File.WriteAllText(path, "definitely not a binary shell link");
 
-        Assert.IsNull(ShellLinkData.TryRead(path));
+        Assert.IsNull(ShellLinkData.TryRead(path, out _));
     }
 
     [TestMethod]

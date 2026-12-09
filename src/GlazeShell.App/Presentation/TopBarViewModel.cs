@@ -780,7 +780,8 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
                 IconPixels? pixels = null;
                 try
                 {
-                    pixels = ShellIconProvider.TryGetIcon(request.Path, request.Size);
+                    pixels = ShellIconProvider.TryReadExecutableIcon(request.Path, request.Size)
+                        ?? ShellIconProvider.TryGetIcon(request.Path, request.Size);
                 }
                 finally
                 {
@@ -788,7 +789,7 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
                     {
                         _pendingResultIcons.Remove(request);
                         if (!_disposed && ShowAppIcons && request.Size == GetResultIconSize() &&
-                            pixels is not null && IconBitmap.Create(pixels) is { } source)
+                            pixels is not null && IconBitmap.Create(pixels, request.Size) is { } source)
                         {
                             _resultIconCache[request.Path] = source;
                             foreach (var result in Results.Where(result => string.Equals(result.IconPath, request.Path, StringComparison.OrdinalIgnoreCase)))
@@ -983,10 +984,12 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
 
         AppIcon = null;
         var captured = path;
+        var size = AppIconSize;
 
         _ = Task.Run(() =>
         {
-            var pixels = ShellIconProvider.TryGetIcon(captured, AppIconSize);
+            var pixels = ShellIconProvider.TryReadExecutableIcon(captured, size)
+                ?? ShellIconProvider.TryGetIcon(captured, size);
 
             if (pixels is null)
             {
@@ -997,12 +1000,12 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
             {
                 // Пользователь мог уже переключиться на другое окно: устаревший значок
                 // не должен перебивать актуальный.
-                if (!string.Equals(captured, _appIconPath, StringComparison.OrdinalIgnoreCase))
+                if (size != AppIconSize || !string.Equals(captured, _appIconPath, StringComparison.OrdinalIgnoreCase))
                 {
                     return;
                 }
 
-                if (IconBitmap.Create(pixels) is { } source)
+                if (IconBitmap.Create(pixels, size) is { } source)
                 {
                     _iconCache[captured] = source;
                     AppIcon = source;

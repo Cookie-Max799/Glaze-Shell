@@ -29,11 +29,13 @@ public sealed class AppSwitcherController : IDisposable
     private readonly SwitchableApplicationProvider _provider = new();
     private readonly RecentWindowOrder _recent = new();
     private readonly HashSet<SwitchableWindow> _hidden = [];
+    private readonly Dictionary<long, SwitchableWindow> _closingWindows = [];
 
     private readonly AltTabInterceptor _interceptor;
     private readonly DispatcherQueueTimer _showTimer;
     private readonly DispatcherQueueTimer _guardTimer;
     private readonly IDisposable _foregroundSubscription;
+    private readonly IDisposable _windowClosedSubscription;
 
     private GlobalHotkey? _overviewHotkey;
     private bool _persistentOverview;
@@ -106,6 +108,7 @@ public sealed class AppSwitcherController : IDisposable
         _guardTimer.Tick += OnGuardTimerTick;
 
         _foregroundSubscription = _events.Subscribe<ForegroundWindowChanged>(OnForegroundChanged);
+        _windowClosedSubscription = _events.Subscribe<WindowClosed>(OnWindowClosed);
     }
 
     public bool Start(bool replaceAltTab)
@@ -182,6 +185,7 @@ public sealed class AppSwitcherController : IDisposable
         _interceptor.Dispose();
 
         _foregroundSubscription.Dispose();
+        _windowClosedSubscription.Dispose();
 
         EndSession(null);
         _window?.Close();
@@ -381,11 +385,12 @@ public sealed class AppSwitcherController : IDisposable
             if (_panelRevealed)
             {
                 SetOverviewChromeVisible(true);
+                var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window!);
+                KeepPanelsAbove?.Invoke(hwnd);
+                _window.UpdateDesktopPanelLayout();
                 if (_persistentOverview)
                 {
-                    var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window!);
                     TaskViewKeyboardWindowChanged?.Invoke(hwnd);
-                    KeepPanelsAbove?.Invoke(hwnd);
                 }
             }
         }
@@ -699,6 +704,7 @@ public sealed class AppSwitcherController : IDisposable
         _showTimer.Stop();
         _guardTimer.Stop();
         _session = null;
+        _closingWindows.Clear();
         _persistentOverview = false;
         if (wasTaskView) TaskViewKeyboardWindowChanged?.Invoke(0);
         _committingSession = null;
@@ -758,26 +764,39 @@ public sealed class AppSwitcherController : IDisposable
 
     private void CloseSelected()
     {
-        if (_session is not { Selected: { } selected } session)
+        if (_window?.HasDesktopSelection != true && _session?.Selected is { } selected)
+            CloseOverviewWindow(selected);
+    }
+
+    private void CloseOverviewWindow(SwitchableWindow window)
+    {
+        if (!_panelRevealed || _editingDesktop || _desktopSwitch is not null ||
+            _session is not { } session || session == _committingSession || !session.Items.Contains(window))
         {
             return;
         }
 
-        if (!ApplicationActivationService.Close(selected))
-        {
+        if (_hidden.Remove(window)) ApplicationActivationService.Restore(window);
+
+        if (ApplicationActivationService.Close(window))
+            _closingWindows[window.Handle] = window;
+        else
+            _window?.ShowWindowCloseFailure();
+    }
+
+    private void OnWindowClosed(WindowClosed closed)
+    {
+        if (!long.TryParse(closed.Window.Id, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var handle))
             return;
-        }
 
-        if (_hidden.Remove(selected))
+        RunOnUi(() =>
         {
-            ApplicationActivationService.Restore(selected);
-        }
+            if (_session is not { } session || session == _committingSession ||
+                !_closingWindows.Remove(handle, out var window) || !session.Remove(window))
+                return;
 
-        session.RemoveSelected();
-        if (_panelRevealed)
-        {
-            _window?.Refresh(session.Items, session.SelectedIndex);
-        }
+            if (_panelRevealed) _window?.Refresh(session.Items, session.SelectedIndex);
+        });
     }
 
     private void HideSelected() => _ = HideSelectedAsync();
@@ -965,6 +984,8 @@ public sealed class AppSwitcherController : IDisposable
         var window = new AppSwitcherWindow(_themes, () => DockBounds?.Invoke(), _store, _logger);
 
         window.ItemActivated += OnWindowItemActivated;
+        window.ItemCloseRequested += CloseOverviewWindow;
+        window.PersistentCloseRequested += CloseSelected;
         window.PersistentDismissRequested += Cancel;
         window.PersistentSelectRequested += () => Commit(restoreMinimized: true);
         window.PersistentTabRequested = NavigateTaskView;

@@ -41,6 +41,30 @@ public sealed class DockArtworkBlendTests
     }
 
     [TestMethod]
+    public void CachedAndUncachedColumnsProduceIdenticalPixelsAndHitOwners()
+    {
+        const int stride = 340;
+        const int height = 18;
+        var full = new byte[stride * height * 4];
+        var clipped = new byte[full.Length];
+        var fullOwners = new int[stride * height];
+        var clippedOwners = new int[fullOwners.Length];
+        byte[] source = [0, 0, 0, 0, 16, 24, 35, 40, 50, 40, 80, 90, 8, 64, 128, 255];
+        var artwork = new RectangleF(4.35f, 1.1f, 320.55f, 15.8f);
+        var viewport = new Rectangle(37, 0, 200, height);
+        Assert.IsTrue(DockArtworkBlend.Render(full, stride, artwork, new Rectangle(0, 0, stride, height),
+            default, 0, source, 2, 2, 0.91, owners: fullOwners, owner: 3));
+        Assert.IsTrue(DockArtworkBlend.Render(clipped, stride, artwork, viewport,
+            default, 0, source, 2, 2, 0.91, owners: clippedOwners, owner: 3));
+        for (var y = 0; y < height; y++)
+        {
+            var start = y * stride + viewport.Left;
+            Assert.IsTrue(full.AsSpan(start * 4, viewport.Width * 4).SequenceEqual(clipped.AsSpan(start * 4, viewport.Width * 4)));
+            Assert.IsTrue(fullOwners.AsSpan(start, viewport.Width).SequenceEqual(clippedOwners.AsSpan(start, viewport.Width)));
+        }
+    }
+
+    [TestMethod]
     public void WholeArtworkHasNoGlassSeamAndMovesByFractionsOfAPixel()
     {
         var pixels = new byte[8 * 8 * 4];
@@ -55,5 +79,20 @@ public sealed class DockArtworkBlendTests
         Assert.AreEqual((byte)150, pixels[(4 * 8 + 1) * 4 + 3]);
         Assert.AreEqual((byte)50, pixels[(4 * 8 + 5) * 4 + 3]);
         Assert.AreEqual((byte)0, pixels[(4 * 8 + 6) * 4 + 3]);
+    }
+
+    [TestMethod]
+    public void BlendedRasterRespectsPremultipliedAlphaAndPointerOwnership()
+    {
+        byte[] fine = [80, 50, 20, 200];
+        byte[] coarse = [20, 10, 4, 100];
+        var buffer = new byte[4];
+        var owners = new int[1];
+        var box = new Rectangle(0, 0, 1, 1);
+        Assert.IsTrue(DockArtworkBlend.Render(buffer, 1, box, box, default, 0, fine, 1, 1, 1,
+            paintInsideGlass: true, owners: owners, owner: 7,
+            coarse: new DockArtworkMipMap.Level(1, 1, coarse), coarseWeight: .5));
+        CollectionAssert.AreEqual(new byte[] { 50, 30, 12, 150 }, buffer);
+        Assert.AreEqual(7, owners[0]);
     }
 }

@@ -776,7 +776,8 @@ public sealed partial class TopBarWindow : Window
         }
 
         var position = AppWindow.Position;
-        var bar = new PixelRect(position.X, position.Y, _screenWidth, (int)Math.Round(BarHeight * _scale));
+        var bleed = Math.Max(1, (int)Math.Round(2 * _scale));
+        var bar = new PixelRect(position.X, position.Y, _screenWidth, (int)Math.Round(BarHeight * _scale) + bleed);
         if (_taskViewBarVisible || OverviewDesktopPanel.ActualWidth <= 0 || OverviewDesktopPanel.ActualHeight <= 0)
         {
             return [bar];
@@ -784,9 +785,10 @@ public sealed partial class TopBarWindow : Window
 
         var bounds = OverviewDesktopPanel.TransformToVisual(Root)
             .TransformBounds(new Rect(0, 0, OverviewDesktopPanel.ActualWidth, OverviewDesktopPanel.ActualHeight));
-        return [bar, new PixelRect(position.X + (int)Math.Round(bounds.X * _scale),
-            position.Y + (int)Math.Round(OverviewDesktopPanel.Margin.Top * _scale), (int)Math.Round(bounds.Width * _scale),
-            (int)Math.Round(bounds.Height * _scale))];
+        return [bar, new PixelRect(position.X + (int)Math.Round(bounds.X * _scale) - bleed,
+            position.Y + (int)Math.Round(OverviewDesktopPanel.Margin.Top * _scale) - bleed,
+            (int)Math.Round(bounds.Width * _scale) + 2 * bleed,
+            (int)Math.Round(bounds.Height * _scale) + 2 * bleed)];
     }
 
     internal void HighlightOverviewDropTarget(Guid? desktop)
@@ -1179,8 +1181,7 @@ public sealed partial class TopBarWindow : Window
         var foreground = _foregroundHwnd;
         _autoHide = (_ownForeground && _hideInOwnProcess) ||
             (_foreignForeground && (_foregroundHwnd == 0 || ShellForeground.IsTaskSwitchUi(_foregroundHwnd))) ||
-            PanelOcclusion.IntersectsForegroundOrMoving(bounds, _desktopForeground ? 0 : foreground,
-                _movingWindow, _movingBounds);
+            PanelOcclusion.IntersectsWindow(bounds, _movingWindow, _movingBounds);
         var cursorAtEdge = CursorAtTopEdge();
         if (_suppressed && _suppressedEdge.Observe(cursorAtEdge)) _suppressed = false;
         var overHotZone = IsCursorOverHotZone(cursorAtEdge);

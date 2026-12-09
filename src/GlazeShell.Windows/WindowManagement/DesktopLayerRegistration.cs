@@ -11,13 +11,15 @@ public sealed class DesktopLayerRegistration : IDisposable
     private const uint ThemeChanged = 0x031A;
     private readonly nint _window;
     private readonly Action _appearanceChanged;
+    private readonly Action? _inputCanceled;
     private readonly SubclassProcedure _procedure;
     private bool _installed;
 
-    public DesktopLayerRegistration(nint window, Action appearanceChanged)
+    public DesktopLayerRegistration(nint window, Action appearanceChanged, Action? inputCanceled = null)
     {
         _window = window;
         _appearanceChanged = appearanceChanged;
+        _inputCanceled = inputCanceled;
         _procedure = ProcessMessage;
         _installed = SetWindowSubclass(window, _procedure, 1, 0);
         OverlayWindow.MakeDesktopLevelToolWindow(window);
@@ -29,6 +31,8 @@ public sealed class DesktopLayerRegistration : IDisposable
         // marquee, context menus and drag still receive their pointer events.
         // This is also needed when Windows uses active-window mouse tracking.
         if (message == MouseActivate) return MouseNoActivate;
+
+        if (message == User32.WmCancelMode) _inputCanceled?.Invoke();
 
         if (message is User32.WmSettingChange or SystemColorChanged or ThemeChanged)
         {

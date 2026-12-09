@@ -41,6 +41,25 @@ public sealed class WindowManagerTests
     }
 
     [TestMethod]
+    public void OneProcessStillProducesSeparateWindowsAndAnUntitledWindowUsesItsClass()
+    {
+        using var manager = new WindowManager(CreateEvents());
+        using var titledWindow = new Win32TestWindow("  GlazeShell named sibling  ");
+        using var untitledWindow = new Win32TestWindow(string.Empty);
+        var windows = manager.GetWindows();
+
+        var titled = windows.Single(window => window.Id == titledWindow.Id);
+        var untitled = windows.Single(window => window.Id == untitledWindow.Id);
+        Assert.AreEqual("GlazeShell named sibling", titled.Title);
+        Assert.AreEqual(User32.GetWindowClassName(untitledWindow.Handle), untitled.Title);
+        Assert.AreEqual(Environment.ProcessId, titled.ProcessId);
+        Assert.AreEqual(titled.ProcessId, untitled.ProcessId);
+        Assert.AreEqual(titled.ProcessName, untitled.ProcessName);
+        Assert.AreEqual(titled.ExecutablePath, untitled.ExecutablePath);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(titled.ExecutablePath));
+    }
+
+    [TestMethod]
     public void ReadsWindowByIdentifier()
     {
         using var manager = new WindowManager(CreateEvents());

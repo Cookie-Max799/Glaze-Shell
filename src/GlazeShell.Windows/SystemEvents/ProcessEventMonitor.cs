@@ -31,13 +31,13 @@ internal sealed class ProcessEventMonitor : IDisposable
     private readonly IProcessSnapshotSource _source;
     private readonly Action<Exception> _errorHandler;
     private readonly TimeSpan _interval;
-    private readonly Dictionary<int, ProcessEntry> _snapshot = [];
+    private Dictionary<int, ProcessEntry> _snapshot = [];
     private readonly object _sync = new();
     private readonly Timer _timer;
 
     private int _probing;
     private bool _started;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     internal ProcessEventMonitor(IEventManager events, ProcessWatchOptions options, Action<Exception> errorHandler)
         : this(events, options, errorHandler, new SystemProcessSnapshotSource())
@@ -70,7 +70,7 @@ internal sealed class ProcessEventMonitor : IDisposable
 
         try
         {
-            ReplaceSnapshot(ReadSnapshot());
+            _snapshot = ReadSnapshot(_snapshot);
         }
         catch (Exception exception) when (IsRecoverable(exception))
         {
@@ -96,7 +96,7 @@ internal sealed class ProcessEventMonitor : IDisposable
 
         lock (_sync)
         {
-            _snapshot.Clear();
+            _snapshot = [];
         }
     }
 
@@ -132,86 +132,47 @@ internal sealed class ProcessEventMonitor : IDisposable
 
     private void Probe()
     {
-        var current = ReadSnapshot();
-        var exited = new List<ProcessExited>();
-        var started = new List<ProcessStarted>();
-
+        Dictionary<int, ProcessEntry> previous;
         lock (_sync)
         {
-            foreach (var entry in _snapshot)
-            {
-                if (!current.ContainsKey(entry.Key))
-                {
-                    exited.Add(new ProcessExited(entry.Key, entry.Value.Name, entry.Value.ExecutablePath));
-                }
-            }
+            if (_disposed) return;
+            previous = _snapshot;
+        }
 
-            foreach (var entry in current)
-            {
-                if (!_snapshot.ContainsKey(entry.Key))
-                {
-                    started.Add(new ProcessStarted(entry.Key, entry.Value.Name, entry.Value.ExecutablePath));
-                }
-            }
-
-            _snapshot.Clear();
-            foreach (var entry in current)
-            {
-                _snapshot[entry.Key] = entry.Value;
-            }
+        var current = ReadSnapshot(previous);
+        lock (_sync)
+        {
+            if (_disposed) return;
+            _snapshot = current;
         }
 
         // Выход публикуется раньше запуска: перезапуск приложения должен читаться
         // как «закрыто, затем открыто», а не наоборот.
-        foreach (var process in exited)
+        foreach (var (pid, entry) in previous)
         {
-            _events.Publish(process);
+            if (_disposed) return;
+            if (!current.ContainsKey(pid))
+                _events.Publish(new ProcessExited(pid, entry.Name, entry.ExecutablePath));
         }
 
-        foreach (var process in started)
+        foreach (var (pid, entry) in current)
         {
-            _events.Publish(process);
+            if (_disposed) return;
+            if (!previous.ContainsKey(pid))
+                _events.Publish(new ProcessStarted(pid, entry.Name, entry.ExecutablePath));
         }
     }
 
-    private Dictionary<int, ProcessEntry> ReadSnapshot()
+    private Dictionary<int, ProcessEntry> ReadSnapshot(Dictionary<int, ProcessEntry> previous)
     {
-        var current = new Dictionary<int, ProcessEntry>();
-
-        foreach (var entry in _source.Capture())
+        var entries = _source.Capture(pid => !previous.ContainsKey(pid));
+        var current = new Dictionary<int, ProcessEntry>(entries.Count);
+        foreach (var entry in entries)
         {
-            // Кэш избавляет от повторного чтения имени и пути для уже известных процессов,
-            // но не влияет на состав снимка: событие публикуется для любого нового PID.
-            if (TryGetCached(entry.ProcessId, out var cached))
-            {
-                current[entry.ProcessId] = cached;
-                continue;
-            }
-
-            current[entry.ProcessId] = new ProcessEntry(entry.Name, entry.ExecutablePath);
+            current[entry.ProcessId] = previous.TryGetValue(entry.ProcessId, out var cached)
+                ? cached : new ProcessEntry(entry.Name, entry.ExecutablePath);
         }
-
         return current;
-    }
-
-    private bool TryGetCached(int processId, out ProcessEntry entry)
-    {
-        lock (_sync)
-        {
-            return _snapshot.TryGetValue(processId, out entry);
-        }
-    }
-
-    private void ReplaceSnapshot(Dictionary<int, ProcessEntry> snapshot)
-    {
-        lock (_sync)
-        {
-            _snapshot.Clear();
-            foreach (var entry in snapshot)
-            {
-                _snapshot[entry.Key] = entry.Value;
-            }
-        }
     }
 
     private static bool IsRecoverable(Exception exception) =>

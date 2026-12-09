@@ -35,11 +35,22 @@ public sealed class WindowSwitchSession
 
     public void RemoveSelected()
     {
-        if (SelectedIndex >= 0)
-        {
-            _items.RemoveAt(SelectedIndex);
-            SelectedIndex = Math.Min(SelectedIndex, _items.Count - 1);
-        }
+        if (SelectedIndex >= 0) RemoveAt(SelectedIndex);
+    }
+
+    public bool Remove(SwitchableWindow window)
+    {
+        var index = _items.IndexOf(window);
+        if (index < 0) return false;
+        RemoveAt(index);
+        return true;
+    }
+
+    private void RemoveAt(int index)
+    {
+        _items.RemoveAt(index);
+        if (index < SelectedIndex) SelectedIndex--;
+        else SelectedIndex = Math.Min(SelectedIndex, _items.Count - 1);
     }
 
     private int Wrap(int index) => ((index % _items.Count) + _items.Count) % _items.Count;

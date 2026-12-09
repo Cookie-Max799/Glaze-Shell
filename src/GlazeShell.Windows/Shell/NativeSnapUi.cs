@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security;
 using System.Text.Json;
+using GlazeShell.Windows.Lifecycle;
 using GlazeShell.Windows.Win32;
 using Microsoft.Win32;
 
@@ -25,12 +26,16 @@ public sealed class NativeSnapUi(string snapshotPath)
                 using var key = Registry.CurrentUser.OpenSubKey(ExplorerAdvanced, writable: true);
                 if (key is null) return;
 
-                if (!File.Exists(snapshotPath))
+                var saved = RecoveryStateFile.Read<int?[]>(snapshotPath);
+                if (saved is null)
                 {
                     var previous = Capture(key.GetValue);
                     if (previous is null) return;
-                    File.WriteAllText(snapshotPath + ".tmp", JsonSerializer.Serialize(previous));
-                    File.Move(snapshotPath + ".tmp", snapshotPath);
+                    RecoveryStateFile.SaveNew(snapshotPath, previous);
+                }
+                else if (saved.Length != Names.Length)
+                {
+                    return;
                 }
 
                 _suppressed = true;
@@ -53,9 +58,7 @@ public sealed class NativeSnapUi(string snapshotPath)
             else
             {
                 _suppressed = false;
-                if (!File.Exists(snapshotPath)) return;
-
-                var previous = JsonSerializer.Deserialize<int?[]>(File.ReadAllText(snapshotPath));
+                var previous = RecoveryStateFile.Read<int?[]>(snapshotPath);
                 if (previous is null || previous.Length != Names.Length) return;
                 using var key = Registry.CurrentUser.OpenSubKey(ExplorerAdvanced, writable: true);
                 if (key is null) return;
@@ -71,7 +74,7 @@ public sealed class NativeSnapUi(string snapshotPath)
                             key.DeleteValue(name, throwOnMissingValue: false);
                         changed = true;
                     }
-                    File.Delete(snapshotPath);
+                    RecoveryStateFile.Delete(snapshotPath);
                 }
                 finally
                 {

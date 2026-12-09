@@ -1,4 +1,6 @@
 using GlazeShell.Core.Theming;
+using GlazeShell.Infrastructure.System;
+using GlazeShell.Windows.Lifecycle;
 using GlazeShell.Windows.Win32;
 using Microsoft.Win32;
 
@@ -63,10 +65,26 @@ public sealed class GlazeWallpaper
             var (width, height) = ScreenSize();
             var path = Path.Combine(_directory, $"wallpaper-{BuildKey(baseColor, accent, width, height)}.bmp");
 
-            if (!File.Exists(path))
+            if (!LocalFileGuard.IsRegularDirectory(_directory)) Directory.CreateDirectory(_directory);
+            if (!LocalFileGuard.IsRegularFile(path))
             {
-                Directory.CreateDirectory(_directory);
-                WriteGradient(path, width, height, baseColor, accent);
+                var temporary = Path.Combine(_directory, $".wallpaper-{Guid.NewGuid():N}.tmp");
+                var ownsTemporary = false;
+                try
+                {
+                    using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16))
+                    {
+                        ownsTemporary = true;
+                        WriteGradient(stream, width, height, baseColor, accent);
+                        stream.Flush(flushToDisk: true);
+                    }
+                    File.Move(temporary, path, overwrite: false);
+                    ownsTemporary = false;
+                }
+                finally
+                {
+                    if (ownsTemporary) File.Delete(temporary);
+                }
             }
 
             using (var desktop = Registry.CurrentUser.CreateSubKey(DesktopKey, writable: true))
@@ -150,7 +168,7 @@ public sealed class GlazeWallpaper
 
     private void EnsureSnapshot()
     {
-        if (File.Exists(_snapshotPath))
+        if (LoadSnapshot() is not null)
         {
             return;
         }
@@ -166,7 +184,7 @@ public sealed class GlazeWallpaper
             tile = desktop?.GetValue("TileWallpaper")?.ToString();
         }
 
-        SaveSnapshot(new WallpaperSnapshot(path, style, tile));
+        RecoveryStateFile.SaveNew(_snapshotPath, new WallpaperSnapshot(path, style, tile));
     }
 
     private static string? ReadWallpaperPath()
@@ -186,47 +204,13 @@ public sealed class GlazeWallpaper
         return end <= 0 ? string.Empty : new string(buffer, 0, end);
     }
 
-    private WallpaperSnapshot? LoadSnapshot()
-    {
-        try
-        {
-            return File.Exists(_snapshotPath)
-                ? System.Text.Json.JsonSerializer.Deserialize<WallpaperSnapshot>(File.ReadAllText(_snapshotPath))
-                : null;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
-        {
-            return null;
-        }
-    }
-
-    private void SaveSnapshot(WallpaperSnapshot snapshot)
-    {
-        try
-        {
-            var directory = Path.GetDirectoryName(_snapshotPath);
-
-            if (!string.IsNullOrWhiteSpace(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            File.WriteAllText(_snapshotPath, System.Text.Json.JsonSerializer.Serialize(snapshot));
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // Снимок не сохранён: обои применятся, но вернуть исходные будет нельзя.
-        }
-    }
+    private WallpaperSnapshot? LoadSnapshot() => RecoveryStateFile.Read<WallpaperSnapshot>(_snapshotPath);
 
     private void DeleteSnapshot()
     {
         try
         {
-            if (File.Exists(_snapshotPath))
-            {
-                File.Delete(_snapshotPath);
-            }
+            RecoveryStateFile.Delete(_snapshotPath);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -239,12 +223,13 @@ public sealed class GlazeWallpaper
     {
         try
         {
-            if (!Directory.Exists(_directory))
+            if (!LocalFileGuard.IsRegularDirectory(_directory))
             {
                 return;
             }
 
-            foreach (var file in Directory.EnumerateFiles(_directory, "wallpaper-*.bmp"))
+            foreach (var file in Directory.EnumerateFiles(_directory, "wallpaper-*.bmp",
+                new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint }))
             {
                 if (string.Equals(file, CurrentPath, StringComparison.OrdinalIgnoreCase))
                 {
@@ -284,15 +269,14 @@ public sealed class GlazeWallpaper
     /// Рисует вертикальный градиент «основной цвет сверху — акцент снизу» с мягким
     /// диагональным бликом. Блик даёт объём и не мешает значкам рабочего стола.
     /// </summary>
-    private static void WriteGradient(string path, int width, int height, GlazeColor top, GlazeColor bottom)
+    private static void WriteGradient(Stream stream, int width, int height, GlazeColor top, GlazeColor bottom)
     {
         // Строка BMP кратна четырём байтам: иначе изображение поедет по диагонали.
         var rowBytes = ((width * 3) + 3) & ~3;
         var pixelBytes = rowBytes * height;
         var fileSize = 54 + pixelBytes;
 
-        using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16);
-        using var writer = new BinaryWriter(stream);
+        using var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
 
         // Заголовок файла.
         writer.Write((byte)'B');

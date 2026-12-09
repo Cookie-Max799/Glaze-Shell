@@ -7,6 +7,7 @@ namespace GlazeShell.Windows.Shell;
 internal sealed class ShellLinkData
 {
     internal const int HeaderSize = 0x4C;
+    internal const int MaximumFileBytes = 2 * 1024 * 1024;
 
     private static readonly Encoding AnsiEncoding = ResolveAnsiEncoding();
 
@@ -47,22 +48,25 @@ internal sealed class ShellLinkData
 
     internal bool PrefersEnvironmentPath => (LinkFlags & FlagPreferEnvironmentPath) != 0;
 
-    internal static ShellLinkData? TryRead(string path)
+    internal static ShellLinkData? TryRead(string path, out bool exceedsLimit)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-
+        exceedsLimit = false;
         byte[] bytes;
 
         try
         {
-            var info = new FileInfo(path);
-
-            if (!info.Exists || info.Length < HeaderSize)
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            var length = stream.Length;
+            if (length > MaximumFileBytes)
             {
+                exceedsLimit = true;
                 return null;
             }
+            if (length < HeaderSize) return null;
 
-            bytes = File.ReadAllBytes(path);
+            bytes = new byte[(int)length];
+            stream.ReadExactly(bytes);
         }
         catch (IOException)
         {

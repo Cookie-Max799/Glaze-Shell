@@ -35,17 +35,36 @@ public sealed record WindowPreviewFrame(int Width, int Height, byte[] Bgra)
     public static DockTransitionFrame? CaptureForDockTransition(PreviewWindowIdentity window) =>
         Capture(window, true, out var bounds, out var preview) is { } frame ? new(bounds, frame, preview) : null;
 
+    public static WindowPreviewFrame? CaptureMinimizedPreview(PreviewWindowIdentity window) =>
+        Capture(window, false, out _, out _, minimized: true);
+
+    public static DockTransitionFrame? CaptureMinimizedForDockTransition(PreviewWindowIdentity window) =>
+        Capture(window, true, out var bounds, out var preview, minimized: true) is { } frame
+            ? new(bounds, frame, preview) : null;
+
+    /// <summary>Capture the exact hidden window created for a staged Dock launch.</summary>
+    public static DockTransitionFrame? CaptureHiddenForDockTransition(PreviewWindowIdentity window) =>
+        Capture(window, true, out var bounds, out var preview, hidden: true) is { } frame
+            ? new(bounds, frame, preview) : null;
     private static WindowPreviewFrame? Capture(PreviewWindowIdentity window, bool transition,
-        out PixelRect bounds, out WindowPreviewFrame? preview)
+        out PixelRect bounds, out WindowPreviewFrame? preview, bool minimized = false, bool hidden = false)
     {
         bounds = default;
         preview = null;
         if (!window.Exists || !TryGetDisplayAffinity(window.Handle, out var affinity) || affinity != 0 ||
-            !DesktopThumbnail.CanUseLiveSource(window.Handle) ||
-            !User32.GetWindowRect(window.Handle, out var rect))
+            (minimized ? !DesktopThumbnail.IsMinimizedSource(window.Handle) || User32.IsHungAppWindow(window.Handle)
+                : hidden ? !IsStagedHidden(window.Handle) : !DesktopThumbnail.CanUseLiveSource(window.Handle)))
         {
             return null;
         }
+
+        Rect rect;
+        if (minimized)
+        {
+            if (!OverlayWindow.TryGetRestoreBounds(window.Handle, out var restore)) return null;
+            rect = new Rect { Left = restore.X, Top = restore.Y, Right = restore.X + restore.Width, Bottom = restore.Y + restore.Height };
+        }
+        else if (!User32.GetWindowRect(window.Handle, out rect)) return null;
 
         var width = rect.Right - rect.Left;
         var height = rect.Bottom - rect.Top;
@@ -68,18 +87,19 @@ public sealed record WindowPreviewFrame(int Width, int Height, byte[] Bgra)
                 Planes = 1,
                 BitCount = 32,
             };
-            bitmap = CreateDIBSection(dc, in info, Gdi32.DibRgbColors, out var bits, 0, 0);
-            if (bitmap == 0 || bits == 0) return null;
+            bitmap = CreateDIBSection(dc, in info, Gdi32.DibRgbColors, out _, 0, 0);
+            if (bitmap == 0) return null;
             old = Gdi32.SelectObject(dc, bitmap);
             if (old == 0 || old == -1 || !PrintWindow(window.Handle, dc, RenderFullContent) ||
-                !window.Exists || !TryGetDisplayAffinity(window.Handle, out affinity) || affinity != 0)
+                !window.Exists || (hidden && !IsStagedHidden(window.Handle)) ||
+                !TryGetDisplayAffinity(window.Handle, out affinity) || affinity != 0)
             {
                 return null;
             }
 
             if (transition)
             {
-                var clip = ClipToVisibleBounds(window.Handle, rect);
+                var clip = minimized || hidden ? rect : ClipToVisibleBounds(window.Handle, rect);
                 bounds = new PixelRect(clip.Left, clip.Top, clip.Right - clip.Left, clip.Bottom - clip.Top);
                 var local = bounds with { X = clip.Left - rect.Left, Y = clip.Top - rect.Top };
                 var frame = ReadScaledFrame(dc, local, TransitionMaxEdge);
@@ -87,24 +107,7 @@ public sealed record WindowPreviewFrame(int Width, int Height, byte[] Bgra)
                 return frame;
             }
 
-            var (scaledWidth, scaledHeight) = GetFrameSize(width, height);
-            var pixels = new byte[scaledWidth * scaledHeight * 4];
-            var row = new byte[width * 4];
-            for (var y = 0; y < scaledHeight; y++)
-            {
-                Marshal.Copy(bits + ((y * height / scaledHeight) * row.Length), row, 0, row.Length);
-                for (var x = 0; x < scaledWidth; x++)
-                {
-                    var from = x * width / scaledWidth * 4;
-                    var to = (y * scaledWidth + x) * 4;
-                    pixels[to] = row[from];
-                    pixels[to + 1] = row[from + 1];
-                    pixels[to + 2] = row[from + 2];
-                    pixels[to + 3] = 255;
-                }
-            }
-
-            return HasImage(pixels) ? new WindowPreviewFrame(scaledWidth, scaledHeight, pixels) : null;
+            return ReadScaledFrame(dc, new PixelRect(0, 0, width, height), MaxEdge);
         }
         finally
         {
@@ -114,6 +117,9 @@ public sealed record WindowPreviewFrame(int Width, int Height, byte[] Bgra)
         }
     }
 
+    private static bool IsStagedHidden(nint hwnd) =>
+        !User32.IsWindowVisible(hwnd) && !User32.IsIconic(hwnd) && !User32.IsHungAppWindow(hwnd) &&
+        Dwmapi.DwmGetWindowAttribute(hwnd, Dwmapi.DwmwaCloaked, out var cloak, sizeof(int)) >= 0 && cloak == 0;
     private static Rect ClipToVisibleBounds(nint hwnd, Rect source)
     {
         if (Dwmapi.DwmGetWindowFrame(hwnd, Dwmapi.DwmwaExtendedFrameBounds, out var visible, Marshal.SizeOf<Rect>()) < 0)
@@ -127,7 +133,7 @@ public sealed record WindowPreviewFrame(int Width, int Height, byte[] Bgra)
             : source;
     }
 
-    private static WindowPreviewFrame? ReadScaledFrame(nint source, PixelRect area, int maxEdge)
+    internal static WindowPreviewFrame? ReadScaledFrame(nint source, PixelRect area, int maxEdge)
     {
         const int halftone = 4;
         var (width, height) = GetFrameSize(area.Width, area.Height, maxEdge);

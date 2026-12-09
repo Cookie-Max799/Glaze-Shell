@@ -230,6 +230,7 @@ public sealed partial class DockWindow : Window
         InitializeFileDragHover();
         _settingsChanged = events.Subscribe<SettingsChanged>(OnSettingsChanged);
         _displayChanged = events.Subscribe<DisplayChanged>(OnDisplayChanged);
+        SubscribeNativeDockMinimize(events);
 
         _cursorWatch.Tick += OnCursorWatchTick;
 
@@ -241,7 +242,10 @@ public sealed partial class DockWindow : Window
         {
             _closed = true;
             _cursorWatch.Stop();
+            DisposeRecycleHint();
+            StopRecycleMotion();
             DisposeDockMinimizeMotion();
+            StopNativeCloseMotion();
             DisposeWindowPreviews();
             _cursorWatch.Tick -= OnCursorWatchTick;
             _hoverMotion.Stop();
@@ -257,6 +261,7 @@ public sealed partial class DockWindow : Window
             Tiles.LayoutUpdated -= OnTilesLayoutUpdated;
             _settingsChanged.Dispose();
             _displayChanged.Dispose();
+            DetachNativeDockMinimize();
             (SystemBackdrop as PanelBackdrop)?.Dispose();
             ViewModel.Dispose();
         };
@@ -745,9 +750,15 @@ public sealed partial class DockWindow : Window
             translateTransform.Y = 0;
             _enteringKeys.Remove(key);
             _centersDirty = true;
+            QueueIdleArtworkRefresh();
         };
 
         storyboard.Begin();
+        if (!_hoverMotion.IsRunning)
+        {
+            _hoverFrameAt = Stopwatch.GetTimestamp();
+            _hoverMotion.Start();
+        }
     }
 
     internal bool IsPointerOverStartTile()
@@ -970,8 +981,7 @@ public sealed partial class DockWindow : Window
         var foreground = _foregroundHwnd;
         var autoHide = (_ownForeground && _hideInOwnProcess) ||
             (_foreignForeground && (_foregroundHwnd == 0 || ShellForeground.IsTaskSwitchUi(_foregroundHwnd))) ||
-            PanelOcclusion.IntersectsForegroundOrMoving(bounds, _desktopForeground ? 0 : foreground,
-                _movingWindow, _movingBounds);
+            PanelOcclusion.IntersectsWindow(bounds, _movingWindow, _movingBounds);
 
         if (_windowSwitch.ShouldStayHidden(cursorAtEdge, autoHide || _movingWindow != 0 ? 0 : foreground))
         {
@@ -1183,9 +1193,11 @@ public sealed partial class DockWindow : Window
         UpdateForegroundState();
         UpdateReveal();
 
-        var inside = OverlayWindow.TryGetCursorScreenPosition(out var screenX, out var screenY) &&
-            DockContainsScreenPoint(screenX, screenY);
+        var cursorAvailable = OverlayWindow.TryGetCursorScreenPosition(out var screenX, out var screenY);
+        UpdateFileDragHoverState(screenX, screenY, cursorAvailable);
+        var inside = cursorAvailable && DockContainsScreenPoint(screenX, screenY);
 
+        if (cursorAvailable) WarmNativeDockMinimizeAtCursor(screenX, screenY);
         ObserveFileDragHover(screenX, screenY, inside);
         var previewHovered = ObserveWindowPreviews(screenX, screenY, inside);
         SampleDockContrast(inside);
@@ -1391,14 +1403,7 @@ public sealed partial class DockWindow : Window
         var y = _appliedPlacement.Y + (int)Math.Round(point.Position.Y * _deviceScale);
         if (change is PointerUpdateKind.LeftButtonPressed or PointerUpdateKind.RightButtonPressed)
         {
-            Border? hit = null;
-            for (var source = e.OriginalSource as DependencyObject; source is not null; source = VisualTreeHelper.GetParent(source))
-            {
-                if (source is not Border { Name: "TileBorder", DataContext: DockItemViewModel } tile) continue;
-                hit = tile;
-                break;
-            }
-            PressDockTile(route, hit, x, y);
+            PressDockTile(route, HitDockTileAt(x, y), x, y);
         }
         else
         {
@@ -1418,12 +1423,13 @@ public sealed partial class DockWindow : Window
         await ActivateTileAsync(tile, item);
     }
 
-    private async Task ActivateTileAsync(Border tile, DockItemViewModel item)
+    private async Task ActivateTileAsync(Border tile, DockItemViewModel item, bool toggleForeground = true)
     {
+        _previewBlockedTile = item.Key;
         DismissWindowPreviews(immediate: true);
         try
         {
-            PlayPress(tile);
+            PlayPress(tile, launching: item.IsFolder);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -1433,9 +1439,14 @@ public sealed partial class DockWindow : Window
         try
         {
             await ViewModel.ActivateItemAsync(item, PrepareFocusRetry,
+                toggleForeground: toggleForeground,
                 animateMinimize: !_themes.ReduceMotion && !_overviewVisible
                     ? (window, minimize) => AnimateDockMinimizeAsync(tile, window, minimize)
-                    : null);
+                    : null,
+                animateRestore: CanAnimateDockGenie
+                    ? window => TryAnimateDockOpenAsync(tile, window)
+                    : null,
+                animateColdLaunch: CanAnimateDockGenie ? launch => LaunchWithDockMotionAsync(tile, launch) : null);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
@@ -1465,27 +1476,31 @@ public sealed partial class DockWindow : Window
             ViewModel.CloseWindows(all ? windows : [windows[0]]);
         }
     }
-    private void PlayPress(Border tile)
+    private void PlayPress(Border tile, bool launching = false)
     {
         if (_themes.ReduceMotion)
         {
             return;
         }
 
-        _bounce?.Stop();
         _ = EnsureTransforms(tile);
         var transforms = (TransformGroup)tile.RenderTransform;
         if (transforms.Children.Count < 3)
             transforms.Children.Add(new TranslateTransform());
         var translate = (TranslateTransform)transforms.Children[2];
+        var initialOffset = launching && ReferenceEquals(_bouncingTile, tile) ? translate.Y : 0;
+        _bounce?.Stop();
         var animation = new DoubleAnimationUsingKeyFrames { EnableDependentAnimation = true };
         // Собственный слой отклика: клик не обнуляет подъём и не прерывает перебор значков.
-        foreach (var (time, offset) in new[] { (0, 0.0), (48, 2.0), (128, -2.0), (203, 0.6), (265, 0.0) })
+        var frames = launching
+            ? new[] { (0, 0.0), (65, 1.0), (180, -6.0), (320, 0.0) }
+            : new[] { (0, 0.0), (48, 2.0), (128, -2.0), (203, 0.6), (265, 0.0) };
+        foreach (var (time, offset) in frames)
         {
             animation.KeyFrames.Add(new EasingDoubleKeyFrame
             {
                 KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(time)),
-                Value = offset * _layoutScale,
+                Value = time == 0 ? initialOffset : offset * _layoutScale,
                 EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
             });
         }
@@ -1601,7 +1616,7 @@ public sealed partial class DockWindow : Window
         else if (item.IsFolder || item.IsTrash)
         {
             var open = new MenuFlyoutItem { Text = "Открыть" };
-            open.Click += async (_, _) => await ViewModel.ActivateItemAsync(item, PrepareFocusRetry);
+            open.Click += async (_, _) => await ActivateTileAsync(tile, item, toggleForeground: false);
             flyout.Items.Add(open);
         }
         else if (item.ApplicationId is not null)
@@ -1619,7 +1634,7 @@ public sealed partial class DockWindow : Window
             else
             {
                 var open = new MenuFlyoutItem { Text = "Открыть" };
-                open.Click += async (_, _) => await ViewModel.ActivateItemAsync(item, PrepareFocusRetry);
+                open.Click += async (_, _) => await ActivateTileAsync(tile, item, toggleForeground: false);
                 flyout.Items.Add(open);
             }
 
@@ -1809,7 +1824,7 @@ public sealed partial class DockWindow : Window
             _hoverTiles.Remove(tile);
         _settledHoverTiles.Clear();
         RefreshDockRegion();
-        if (_hoverTiles.Count == 0 && _bouncingTile is null)
+        if (_hoverTiles.Count == 0 && _bouncingTile is null && _enteringKeys.Count == 0)
             _hoverMotion.Stop();
     }
 

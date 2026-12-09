@@ -31,6 +31,8 @@
 
   <ItemGroup>
     <Content Include="Assets\SystemIcons\*.svg" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\docs\assets\logo-tile.png" Link="Assets\glaze-logo.png"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

@@ -107,7 +107,7 @@ public static class DesktopActions
         {
             Process.Start(new ProcessStartInfo
             {
-                FileName = "explorer.exe",
+                FileName = FileExplorer.ExecutablePath,
                 Arguments = TaskViewTarget,
                 UseShellExecute = true,
             });

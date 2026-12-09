@@ -2,6 +2,12 @@ namespace GlazeShell.Core.Display;
 
 public static class IconRasterScale
 {
+    public static int DesktopSourceEdge(double iconDips, double monitorScale)
+    {
+        var target = iconDips * monitorScale * 1.25;
+        return target <= 96 ? 96 : target <= 128 ? 128 : target <= 192 ? 192 : 256;
+    }
+
     public static (int Width, int Height, byte[] Pixels) Enlarge(byte[] source, int width, int height, int requestedEdge)
     {
         var edge = Math.Max(width, height);

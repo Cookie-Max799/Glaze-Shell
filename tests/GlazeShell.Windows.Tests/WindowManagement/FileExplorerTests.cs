@@ -35,4 +35,13 @@ public sealed class FileExplorerTests
         Assert.IsTrue(request.UseShellExecute);
         Assert.AreEqual("shell:MyComputerFolder", request.FileName);
     }
+    [TestMethod]
+    [DataRow("shell:Downloads", true)]
+    [DataRow("file:///D:/Redirected%20Folders/Downloads/", true)]
+    [DataRow("file:///d:/redirected%20folders/downloads", true)]
+    [DataRow("file:///D:/Redirected%20Folders/Downloads/Archive", false)]
+    [DataRow("file:///C:/Users/Test/Downloads", false)]
+    [DataRow("https://example.test/Downloads", false)]
+    public void DownloadsUsesTheActualKnownFolderLocation(string location, bool expected) =>
+        Assert.AreEqual(expected, FileExplorer.IsDownloadsLocation(location, @"D:\Redirected Folders\Downloads"));
 }

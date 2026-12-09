@@ -1,5 +1,5 @@
-using System.Text.Json;
 using GlazeShell.Core.Theming;
+using GlazeShell.Windows.Lifecycle;
 using GlazeShell.Windows.Win32;
 using Microsoft.Win32;
 
@@ -166,8 +166,9 @@ public sealed class SystemAppearance
             return;
         }
 
-        _snapshot = ReadSnapshot();
-        SaveSnapshot(_snapshot);
+        var snapshot = ReadSnapshot();
+        RecoveryStateFile.SaveNew(_snapshotPath, snapshot);
+        _snapshot = snapshot;
     }
 
     private bool Write(GlazeColor accent, bool light, bool applyColorMode, bool transparency)
@@ -372,50 +373,13 @@ public sealed class SystemAppearance
             out _);
     }
 
-    private SystemAppearanceSnapshot? LoadSnapshot()
-    {
-        try
-        {
-            if (!File.Exists(_snapshotPath))
-            {
-                return null;
-            }
-
-            return JsonSerializer.Deserialize<SystemAppearanceSnapshot>(File.ReadAllText(_snapshotPath));
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
-        {
-            return null;
-        }
-    }
-
-    private void SaveSnapshot(SystemAppearanceSnapshot snapshot)
-    {
-        try
-        {
-            var directory = Path.GetDirectoryName(_snapshotPath);
-
-            if (!string.IsNullOrWhiteSpace(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            File.WriteAllText(_snapshotPath, JsonSerializer.Serialize(snapshot));
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // Снимок не сохранён: восстановление будет недоступно, но оформление применится.
-        }
-    }
+    private SystemAppearanceSnapshot? LoadSnapshot() => RecoveryStateFile.Read<SystemAppearanceSnapshot>(_snapshotPath);
 
     private void DeleteSnapshot()
     {
         try
         {
-            if (File.Exists(_snapshotPath))
-            {
-                File.Delete(_snapshotPath);
-            }
+            RecoveryStateFile.Delete(_snapshotPath);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

@@ -22,6 +22,33 @@ public sealed class RoundedThumbnailMaskTests
     }
 
     [TestMethod]
+    [DataRow(12)]
+    [DataRow(64)]
+    [DataRow(65)]
+    public void ArcMatchesOriginalEightByEightSampling(int radius)
+    {
+        var bounds = new PixelRect(14, 21, 136, 136);
+        var pixels = new byte[bounds.Width * bounds.Height * 4];
+        RoundedThumbnailMask.Paint(bounds, [bounds], radius, 0x7f5ea2, pixels);
+        var repeated = new byte[pixels.Length];
+        RoundedThumbnailMask.Paint(bounds, [bounds], radius, 0x7f5ea2, repeated);
+        CollectionAssert.AreEqual(pixels, repeated);
+        for (var y = 0; y < radius; y++)
+        for (var x = 0; x < radius; x++)
+        {
+            var outside = 0;
+            for (var sy = 0; sy < 8; sy++)
+            for (var sx = 0; sx < 8; sx++)
+            {
+                var dx = radius - x - (sx + 0.5) / 8;
+                var dy = radius - y - (sy + 0.5) / 8;
+                if (dx * dx + dy * dy > radius * radius) outside++;
+            }
+            Assert.AreEqual((byte)((outside * 255 + 32) / 64), pixels[(y * bounds.Width + x) * 4 + 3]);
+        }
+    }
+
+    [TestMethod]
     public void OcclusionAndZeroRadiusDoNotPaintOverOtherSurfaces()
     {
         var bounds = new PixelRect(20, 30, 50, 40);

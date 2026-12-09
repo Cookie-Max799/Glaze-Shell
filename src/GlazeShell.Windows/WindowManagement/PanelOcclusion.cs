@@ -49,18 +49,6 @@ public static class PanelOcclusion
         return false;
     }
 
-    /// <summary>Measures the actual foreground (not hidden background windows) against a fixed panel footprint.</summary>
-    public static bool IntersectsForegroundOrMoving(PixelRect panel, nint foreground, nint movingWindow = 0, PixelRect? liveBounds = null)
-    {
-        if (panel.Width <= 0 || panel.Height <= 0) return false;
-        var measured = foreground != 0 && (foreground != movingWindow || liveBounds is null) &&
-            TryGetOccludingWindowBounds(foreground, out var actual) ? actual : (PixelRect?)null;
-        return IntersectsMeasured(panel, measured, movingWindow != 0 ? liveBounds : null);
-    }
-
-    internal static bool IntersectsMeasured(PixelRect panel, PixelRect? foreground, PixelRect? moving) =>
-        (foreground is { } active && Intersects(panel, active)) || (moving is { } live && Intersects(panel, live));
-
     public static void RefreshOnNextCheck() => _refreshAt = 0;
 
     public static bool IntersectsWindow(nint hwnd, PixelRect panel) =>

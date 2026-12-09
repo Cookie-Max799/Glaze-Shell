@@ -62,20 +62,17 @@ public sealed class GlanceSearchCatalog
     }
 
     /// <summary>Собирает полный список кандидатов для ранжирования.</summary>
-    public IReadOnlyList<GlanceResult> BuildCandidates()
+    public IEnumerable<GlanceResult> BuildCandidates()
     {
-        var candidates = new List<GlanceResult>();
-
-        if (_applicationResults is { } applications)
+        var applications = _applicationResults;
+        var windows = GetWindowSnapshot();
+        if (applications is not null)
         {
-            candidates.AddRange(applications);
+            for (var index = 0; index < applications.Count; index++) yield return applications[index];
         }
-
-        candidates.AddRange(GetWindowSnapshot());
-        candidates.AddRange(Settings);
-        candidates.AddRange(Commands);
-
-        return candidates;
+        for (var index = 0; index < windows.Count; index++) yield return windows[index];
+        foreach (var setting in Settings) yield return setting;
+        foreach (var command in Commands) yield return command;
     }
 
     private IReadOnlyList<GlanceResult> GetWindowSnapshot()

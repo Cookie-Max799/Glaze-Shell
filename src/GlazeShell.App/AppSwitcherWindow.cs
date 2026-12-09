@@ -38,10 +38,13 @@ internal sealed partial class AppSwitcherWindow : Window
     private const double CompactTopBarHeight = 30;
     private bool _desktopDetailsVisible;
     private double _overviewHeaderSpace;
+    private int _previewBarBottom;
     private Rect? _desktopPanelFootprint;
     private double CardTop => !_desktopDetailsVisible ? 0 : _persistentOverview ? TaskDesktopStripHeight : DesktopStripHeight;
     private const double DesktopTopPadding = 44;
     private const double ResizeGripSize = 28;
+    private const double CloseButtonSize = 26;
+    private const double CloseButtonInset = 4;
     private const double StatusHeight = 26;
     private const int MaxColumns = 4;
     private const double TabRowTolerance = 60;
@@ -82,6 +85,7 @@ internal sealed partial class AppSwitcherWindow : Window
     private DesktopHoverCard? _pointedDesktop;
     private PreviewTile? _pointedTile;
     private readonly SolidColorBrush _overviewHoverFill = new();
+    private readonly SolidColorBrush _overviewActionPressedFill = new();
     private sealed record DesktopHoverCard(FrameworkElement HitArea, Border Caption, Brush RestFill,
         Brush HoverFill, Border? Frame, Brush? RestOutline, Brush HoverOutline);
     private int? _tabReturnIndex;
@@ -112,9 +116,9 @@ internal sealed partial class AppSwitcherWindow : Window
     private int _page = -1;
     private bool _leftDown;
     private readonly List<(Button Button, Action Invoke)> _desktopActions = [];
-    private Button? _desktopActionPressed;
-    private Button? _lastDesktopAction;
-    private long _lastDesktopActionAt;
+    private Button? _actionPressed;
+    private Button? _lastAction;
+    private long _lastActionAt;
     private PreviewTile? _pressed;
     private Point _pressPoint;
     private Rect _pressBounds;
@@ -264,6 +268,8 @@ internal sealed partial class AppSwitcherWindow : Window
     internal event Action? PersistentSelectRequested;
     internal event Action<int, bool>? PersistentMoveRequested;
     public event Action<int>? ItemActivated;
+    internal event Action<SwitchableWindow>? ItemCloseRequested;
+    internal event Action? PersistentCloseRequested;
     internal event Action? PreviewInteractionCompleted;
     internal Action<nint>? KeepPanelsAbove { get; set; }
     internal bool HasPressedPreview => _pressed is not null;
@@ -329,7 +335,7 @@ internal sealed partial class AppSwitcherWindow : Window
         _appearAt = _themes.ReduceMotion ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
         OverlayWindow.ShowWithoutActivation(_hwnd);
         OverlayWindow.RaiseTopMost(_hwnd);
-        _desktopActionPressed = null;
+        _actionPressed = null;
         _leftDown = OverlayWindow.IsLeftButtonDown();
         if (persistent)
         {
@@ -442,6 +448,10 @@ internal sealed partial class AppSwitcherWindow : Window
         }
         switch (args.Key)
         {
+            case global::Windows.System.VirtualKey.Q or global::Windows.System.VirtualKey.Delete
+                when !control && !IsOverviewKeyDown(global::Windows.System.VirtualKey.Menu):
+                if (!args.KeyStatus.WasKeyDown) PersistentCloseRequested?.Invoke();
+                break;
             case global::Windows.System.VirtualKey.R when !control && !IsOverviewKeyDown(global::Windows.System.VirtualKey.Menu):
                 ResetLayout(_selectedIndex);
                 break;
@@ -496,6 +506,7 @@ internal sealed partial class AppSwitcherWindow : Window
     {
         _windows = windows;
         _page = -1;
+        UpdatePreviewBarClip();
         _desktopPanelFootprint = ReadDesktopPanelFootprint();
         _overviewHeaderSpace = _desktopDetailsVisible ? 0 :
             OverviewHeaderReservation.Grow(_overviewHeaderSpace, CompactTopBarHeight, _desktopPanelFootprint?.Bottom, Gap);
@@ -755,6 +766,9 @@ internal sealed partial class AppSwitcherWindow : Window
     internal void ShowDesktopSwitchFailure() =>
         _status.Text = "Не удалось переключить рабочий стол.";
 
+    internal void ShowWindowCloseFailure() =>
+        _status.Text = "Не удалось отправить запрос на закрытие окна.";
+
     internal async Task AnimateDesktopSwitchAsync(CancellationToken cancellation)
     {
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -781,7 +795,7 @@ internal sealed partial class AppSwitcherWindow : Window
         ClearDropFeedback();
         _pointerTimer.Stop();
         _previewRetry.Stop();
-        _desktopActionPressed = null;
+        _actionPressed = null;
         _pressed = null;
         _desktopScroll.Visibility = Visibility.Collapsed;
         _taskDesktopZoomLoop?.Stop();
@@ -890,7 +904,7 @@ internal sealed partial class AppSwitcherWindow : Window
         SavePlacements();
         _pointerTimer.Stop();
         _pressed = null;
-        _desktopActionPressed = null;
+        _actionPressed = null;
         _dragging = _resizing = false;
         OverlayWindow.HideWithoutActivation(_hwnd);
 
@@ -970,6 +984,8 @@ internal sealed partial class AppSwitcherWindow : Window
         _overviewPrimary.Color = ToPlatform(OverviewContrast.PanelCaptionText(fill, ToCore(palette.Primary)));
         _overviewSecondary.Color = ToPlatform(secondary);
         var accent = ToCore(palette.Accent);
+        _overviewActionPressedFill.Color = ToPlatform(OverviewContrast.ButtonState(fill,
+            ToCore(_overviewPrimary.Color), accent, 0.24));
         var light = fill.RelativeLuminance >= 0.30;
         _overviewBase.Color = GlazePalette.WithAlpha(palette.Fill, byte.MaxValue);
         _overviewShade.Color = GlazePalette.WithAlpha(palette.Fill, highContrast ? (byte)255 : light ? (byte)38 : (byte)85);
@@ -1361,15 +1377,17 @@ internal sealed partial class AppSwitcherWindow : Window
             return _wallpaper.Source;
         }
 
-        if (!_desktopWallpapers.TryGetValue(path, out var image))
+        var width = _persistentOverview ? TaskDesktopPreviewWidth * 1.06 : 160;
+        var decodeWidth = Math.Clamp((int)Math.Ceiling(width * _scale * 1.25 / 120) * 120, 360, 1440);
+        if (!_desktopWallpapers.TryGetValue(path, out var image) || image.DecodePixelWidth < decodeWidth)
         {
             if (_desktopWallpapers.Count >= 32)
             {
                 _desktopWallpapers.Clear();
             }
 
-            image = new BitmapImage(uri) { DecodePixelWidth = 360 };
-            _desktopWallpapers.Add(path, image);
+            image = new BitmapImage { DecodePixelWidth = decodeWidth, UriSource = uri };
+            _desktopWallpapers[path] = image;
         }
 
         return image;
@@ -1400,17 +1418,18 @@ internal sealed partial class AppSwitcherWindow : Window
                     _desktopIconRequests.Clear();
                 }
 
-                request = Task.Run(() => ShellIconProvider.TryGetIcon(path, sizePixels));
+                request = Task.Run(() => ShellIconProvider.TryReadExecutableIcon(path, sizePixels)
+                    ?? ShellIconProvider.TryGetIcon(path, sizePixels));
                 _desktopIconRequests.Add(cacheKey, request);
             }
 
-            _ = ApplyDesktopIconAsync(request, image, glyph);
+            _ = ApplyDesktopIconAsync(request, image, glyph, sizePixels);
         }
 
         return content;
     }
 
-    private async Task ApplyDesktopIconAsync(Task<IconPixels?> request, Image image, FontIcon glyph)
+    private async Task ApplyDesktopIconAsync(Task<IconPixels?> request, Image image, FontIcon glyph, int sizePixels)
     {
         try
         {
@@ -1419,7 +1438,7 @@ internal sealed partial class AppSwitcherWindow : Window
             {
                 _ = DispatcherQueue.TryEnqueue(() =>
                 {
-                    if (IconBitmap.Create(pixels) is { } icon)
+                    if (IconBitmap.Create(pixels, sizePixels) is { } icon)
                     {
                         image.Source = icon;
                         glyph.Visibility = Visibility.Collapsed;
@@ -1435,7 +1454,14 @@ internal sealed partial class AppSwitcherWindow : Window
 
     private Button CreateDesktopAction(string label, Action action, Brush foreground, string glyph = "\uE710")
     {
-        var button = new Button
+        var button = CreateOverviewAction(foreground, glyph);
+        BindDesktopAction(button, label, action);
+        return button;
+    }
+
+    private static Button CreateOverviewAction(Brush foreground, string glyph)
+    {
+        return new Button
         {
             Width = 25,
             Height = 24,
@@ -1449,30 +1475,33 @@ internal sealed partial class AppSwitcherWindow : Window
                 Foreground = foreground,
             },
         };
-        BindDesktopAction(button, label, action);
-        return button;
     }
 
     private void BindDesktopAction(Button button, string label, Action action)
+    {
+        BindOverviewAction(button, label, action);
+        _desktopActions.Add((button, action));
+    }
+
+    private void BindOverviewAction(Button button, string label, Action action)
     {
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
         ToolTipService.SetToolTip(button, label);
         button.IsTabStop = false;
         button.AllowFocusOnInteraction = false;
-        button.Click += (_, _) => InvokeDesktopAction(button, action);
-        _desktopActions.Add((button, action));
+        button.Click += (_, _) => InvokeOverviewAction(button, action);
     }
 
-    private void InvokeDesktopAction(Button button, Action action)
+    private void InvokeOverviewAction(Button button, Action action)
     {
         var now = Environment.TickCount64;
-        if (button == _lastDesktopAction && now - _lastDesktopActionAt < 250)
+        if (button == _lastAction && now - _lastActionAt < 250)
         {
             return;
         }
 
-        _lastDesktopAction = button;
-        _lastDesktopActionAt = now;
+        _lastAction = button;
+        _lastActionAt = now;
         action();
     }
 
@@ -1742,6 +1771,21 @@ internal sealed partial class AppSwitcherWindow : Window
         return default;
     }
 
+    private (Button? Button, Action? Invoke) FindOverviewAction(double x, double y)
+    {
+        if (_editingDesktop) return default;
+        if (y < CardTop) return FindDesktopAction(x, y);
+
+        var point = new Point(x, y - CardTop);
+        if (HitTile(point) is not { } tile || TopBarObstacles().Any(rect => rect.Contains(point)))
+            return default;
+
+        var button = tile.CloseButton;
+        var bounds = button.TransformToVisual((UIElement)Content)
+            .TransformBounds(new Rect(0, 0, button.ActualWidth, button.ActualHeight));
+        return bounds.Contains(new Point(x, y)) ? (button, tile.CloseAction) : default;
+    }
+
     private void BuildPage()
     {
         SetTileHover(null);
@@ -1851,6 +1895,43 @@ internal sealed partial class AppSwitcherWindow : Window
         };
         ToolTipService.SetToolTip(grip, "Изменить размер. Перетащите угол или нажмите + / −");
         caption.Children.Add(grip);
+        var closeGlyph = new GeometryGroup();
+        closeGlyph.Children.Add(new LineGeometry { StartPoint = new Point(1.5, 1.5), EndPoint = new Point(8.5, 8.5) });
+        closeGlyph.Children.Add(new LineGeometry { StartPoint = new Point(8.5, 1.5), EndPoint = new Point(1.5, 8.5) });
+        var closeButton = new Button
+        {
+            Width = CloseButtonSize,
+            Height = CloseButtonSize,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(0),
+            Margin = new Thickness(0, CloseButtonInset, CloseButtonInset, 0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(_themes.HighContrast ? 2 : 1),
+            BorderBrush = _overviewOutline,
+            Background = _overviewBase,
+            Content = new Microsoft.UI.Xaml.Shapes.Path
+            {
+                Width = 10,
+                Height = 10,
+                Data = closeGlyph,
+                Stroke = _overviewPrimary,
+                StrokeThickness = 1.5,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                IsHitTestVisible = false,
+            },
+        };
+        closeButton.Resources["ButtonBackgroundPointerOver"] = _overviewHoverFill;
+        closeButton.Resources["ButtonBorderBrushPointerOver"] = _overviewOutline;
+        closeButton.Resources["ButtonBackgroundPressed"] = _overviewActionPressedFill;
+        closeButton.Resources["ButtonBorderBrushPressed"] = _overviewOutline;
+        Action close = () => ItemCloseRequested?.Invoke(window);
+        BindOverviewAction(closeButton, "Закрыть окно (Q или Delete)", close);
         content.Children.Add(caption);
 
         var image = new Image
@@ -1870,7 +1951,9 @@ internal sealed partial class AppSwitcherWindow : Window
             Visibility = Visibility.Collapsed,
         };
         content.Children.Add(hoverOutline);
-        var tile = new PreviewTile(index, window.Handle, card, bounds, image, window.PreviewAspectRatio, captionFill, marker, label, grip, hoverOutline);
+        content.Children.Add(closeButton);
+        var tile = new PreviewTile(index, window.Handle, card, bounds, image, window.PreviewAspectRatio,
+            captionFill, marker, label, grip, hoverOutline, closeButton, close);
         tile.ZIndex = _previewOrder.GetValueOrDefault((window.Handle, window.ProcessId));
         Canvas.SetZIndex(card, tile.ZIndex);
         _tiles.Add(tile);
@@ -1968,19 +2051,19 @@ internal sealed partial class AppSwitcherWindow : Window
         UpdatePointerHighlight(clientX, clientY, down || _pressed is not null);
         if (down != wasDown)
         {
-            var (button, action) = FindDesktopAction(clientX, clientY);
+            var (button, action) = FindOverviewAction(clientX, clientY);
             if (down && HasDesktopSelection) SelectDesktopChoice(-1);
             if (down)
             {
-                _desktopActionPressed = button;
+                _actionPressed = button;
                 if (button is not null) return;
             }
-            else if (_desktopActionPressed is { } pressedButton)
+            else if (_actionPressed is { } pressedButton)
             {
-                _desktopActionPressed = null;
+                _actionPressed = null;
                 if (button == pressedButton && action is not null)
                 {
-                    InvokeDesktopAction(button, action);
+                    InvokeOverviewAction(button, action);
                 }
 
                 return;
@@ -2309,7 +2392,9 @@ internal sealed partial class AppSwitcherWindow : Window
 
     internal void UpdateDesktopPanelLayout()
     {
-        if (!_presenting || _pressed is not null) return;
+        if (!_presenting) return;
+        if (UpdatePreviewBarClip()) RefreshPreviewLayers();
+        if (_pressed is not null) return;
         if (GetAttachedBarPalette?.Invoke(_monitorId) is { } current && current != _attachedPanelPalette)
         {
             _attachedPanelPalette = current;
@@ -2322,6 +2407,48 @@ internal sealed partial class AppSwitcherWindow : Window
             _desktopPanelFootprint?.Bottom, Gap);
         if (!_desktopDetailsVisible && needed > _overviewHeaderSpace)
             Refresh(_windows, _selectedIndex);
+    }
+
+    private bool UpdatePreviewBarClip()
+    {
+        var bottom = 0;
+        if (GetOverviewBarBounds?.Invoke() is { } bounds)
+        {
+            foreach (var bar in bounds)
+            {
+                if (bar.X >= _screen.X + _screen.Width || bar.X + bar.Width <= _screen.X ||
+                    bar.Y >= _screen.Y + _screen.Height)
+                    continue;
+
+                bottom = Math.Max(bottom, bar.Y + bar.Height - _screen.Y);
+            }
+        }
+
+        var changed = _previewBarBottom != bottom;
+        _previewBarBottom = bottom;
+        var clipBottom = bottom / _scale;
+        SetPreviewClip(_cards, Math.Max(0, clipBottom - CardTop), CanvasHeight);
+        SetPreviewClip(_desktopScroll, clipBottom, CardTop);
+        return changed;
+    }
+
+    private void SetPreviewClip(UIElement target, double top, double height)
+    {
+        if (top <= 0)
+        {
+            target.Clip = null;
+            return;
+        }
+
+        var bounds = new Rect(0, top, _width, Math.Max(0, height - top));
+        if (target.Clip is RectangleGeometry geometry)
+        {
+            if (geometry.Rect != bounds) geometry.Rect = bounds;
+        }
+        else
+        {
+            target.Clip = new RectangleGeometry { Rect = bounds };
+        }
     }
 
     private Rect? ReadDesktopPanelFootprint()
@@ -2492,6 +2619,7 @@ internal sealed partial class AppSwitcherWindow : Window
     {
         if (!_presenting || _commitHandoff || _commitAt != 0) return;
 
+        UpdatePreviewBarClip();
         RefreshTaskViewThumbnails(resample: true);
         var now = Environment.TickCount64;
         if (_frameCapture is { IsCompleted: true } capture)
@@ -2621,6 +2749,11 @@ internal sealed partial class AppSwitcherWindow : Window
         var fragments = tile.VisibleFragments;
         fragments.Clear();
         fragments.Add(full);
+        ClipThumbnailsToOverviewBar(fragments);
+
+        var closeCorner = CloseButtonInset + CloseButtonSize + tile.Border.BorderThickness.Right + 1;
+        SubtractThumbnailCover(fragments, PixelFromTaskRect(bounds.Right - closeCorner,
+            CardTop + bounds.Top, closeCorner, closeCorner));
 
         // DWM thumbnails are drawn above XAML. Cut out the entire higher card so its
         // title and fallback content stay visible as well as its live preview.
@@ -2644,6 +2777,12 @@ internal sealed partial class AppSwitcherWindow : Window
         }
 
         ApplyThumbnailFragments(tile, ThumbnailOpacity);
+    }
+
+    private void ClipThumbnailsToOverviewBar(List<PixelRect> fragments)
+    {
+        if (_previewBarBottom > 0)
+            SubtractThumbnailCover(fragments, new PixelRect(0, 0, _screen.Width, _previewBarBottom));
     }
 
     private void ApplyThumbnailFragments(PreviewTile tile, byte opacity)
@@ -2837,7 +2976,8 @@ internal sealed partial class AppSwitcherWindow : Window
     }
 
     private sealed class PreviewTile(int index, long handle, Border border, Rect bounds, Image snapshot,
-        double previewAspect, SolidColorBrush captionFill, FontIcon marker, TextBlock label, TextBlock grip, Border hoverOutline)
+        double previewAspect, SolidColorBrush captionFill, FontIcon marker, TextBlock label, TextBlock grip,
+        Border hoverOutline, Button closeButton, Action closeAction)
     {
         public int Index { get; } = index;
         public SolidColorBrush CaptionFill { get; } = captionFill;
@@ -2845,6 +2985,8 @@ internal sealed partial class AppSwitcherWindow : Window
         public FontIcon Marker { get; } = marker;
         public TextBlock Label { get; } = label;
         public TextBlock Grip { get; } = grip;
+        public Button CloseButton { get; } = closeButton;
+        public Action CloseAction { get; } = closeAction;
         public bool IsSelected { get; set; }
         public long Handle { get; } = handle;
         public Border Border { get; } = border;

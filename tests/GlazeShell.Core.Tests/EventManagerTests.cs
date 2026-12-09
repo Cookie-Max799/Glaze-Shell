@@ -58,6 +58,27 @@ public sealed class EventManagerTests
     }
 
     [TestMethod]
+    public void NewSubscriberOnlyReceivesSubsequentPublications()
+    {
+        var manager = new EventManager();
+        var value = new SettingsChanged(UserSettings.CreateDefault());
+        IDisposable? late = null;
+        var count = 0;
+        using var early = manager.Subscribe<SettingsChanged>(_ => late ??= manager.Subscribe<SettingsChanged>(_ => count++));
+        try
+        {
+            manager.Publish(value);
+            Assert.AreEqual(0, count);
+            manager.Publish(value);
+            Assert.AreEqual(1, count);
+        }
+        finally
+        {
+            late?.Dispose();
+        }
+    }
+
+    [TestMethod]
     public void HasSubscribersIsTrueWhenSubscriberExists()
     {
         var manager = new EventManager(_ => { });

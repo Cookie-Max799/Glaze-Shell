@@ -44,6 +44,7 @@ public sealed class AltTabInterceptor : IDisposable
     // интерфейса (после активации кликом), поэтому _switching объявлен volatile.
     private volatile bool _switching;
     private bool _altDown;
+    private int _closeKey;
 
     public AltTabInterceptor()
     {
@@ -229,6 +230,12 @@ public sealed class AltTabInterceptor : IDisposable
             return User32.CallNextHookEx(_hook, 0, wParam, lParam);
         }
 
+        if (key == _closeKey)
+        {
+            if (isUp) _closeKey = 0;
+            return User32.LlhcBlocked;
+        }
+
         if (!isDown)
         {
             // Отпускание служебных клавиш режима не должно доходить до активного окна,
@@ -289,7 +296,12 @@ public sealed class AltTabInterceptor : IDisposable
                 break;
 
             case User32.VkQ:
-                Raise(CloseRequested);
+            case User32.VkDelete:
+                if (_closeKey == 0)
+                {
+                    _closeKey = key;
+                    Raise(CloseRequested);
+                }
                 break;
 
             case User32.VkH:

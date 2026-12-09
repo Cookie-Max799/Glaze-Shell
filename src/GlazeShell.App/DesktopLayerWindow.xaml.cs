@@ -271,7 +271,10 @@ public sealed partial class DesktopLayerWindow : Window
 
         // Tool window + уровень рабочего стола: слой не появляется в Alt+Tab и остаётся
         // под всеми обычными окнами. Кнопки панели задач у слоя нет.
-        var nativeRegistration = new DesktopLayerRegistration(_hwnd, QueueWallpaperRefresh);
+        var nativeRegistration = new DesktopLayerRegistration(_hwnd, QueueWallpaperRefresh, () =>
+        {
+            if (!_closed && !_nativeFileDrag) CancelGridInteraction();
+        });
         Closed += (_, _) => nativeRegistration.Dispose();
         AppWindow.Changed += (sender, change) =>
         {
@@ -303,6 +306,7 @@ public sealed partial class DesktopLayerWindow : Window
             return;
         }
 
+        ViewModel.SetIconScale(_grid.IconSize, monitor.ScaleFactor);
         var bounds = monitor.Bounds;
         AppWindow.MoveAndResize(new RectInt32(bounds.X, bounds.Y, bounds.Width, bounds.Height));
         QueueWallpaperRefresh();
@@ -437,7 +441,7 @@ public sealed partial class DesktopLayerWindow : Window
         {
             AddMenuItem(menu, "Настройки Glaze Shell", "", openSettings);
         }
-        ShowDesktopMenu(menu, Root, e);
+        ShowBackgroundMenu(menu, e);
     }
 
     private void OnIconRightTapped(object sender, RightTappedRoutedEventArgs e)
@@ -457,32 +461,57 @@ public sealed partial class DesktopLayerWindow : Window
 
     private MenuFlyout CreateDesktopMenu() => new() { MenuFlyoutPresenterStyle = (Style)Root.Resources["DesktopMenuStyle"] };
 
+    private void ShowBackgroundMenu(MenuFlyout menu, RightTappedRoutedEventArgs e)
+    {
+        // Keep native MenuFlyout keyboard and submenu behavior; only constrain its presenter.
+        var desiredHeight = 16 + menu.Items.Sum(item => item is MenuFlyoutSeparator ? 12 : 44);
+        var position = PlaceDesktopMenu(e, 310, desiredHeight);
+        var style = new Style(typeof(MenuFlyoutPresenter)) { BasedOn = menu.MenuFlyoutPresenterStyle };
+        style.Setters.Add(new Setter(FrameworkElement.WidthProperty, position.Width));
+        style.Setters.Add(new Setter(FrameworkElement.MaxHeightProperty, Math.Max(1, position.MaximumHeight - 2)));
+        style.Setters.Add(new Setter(ScrollViewer.VerticalScrollBarVisibilityProperty, ScrollBarVisibility.Auto));
+        menu.MenuFlyoutPresenterStyle = style;
+        ShowDesktopMenuAt(menu, e, position.X, position.Y);
+    }
+
     private void ShowItemMenu(DesktopIconViewModel icon, RightTappedRoutedEventArgs e)
     {
-        const double edgeGap = 12;
         var menu = CreateItemMenu(icon);
         var content = (ScrollViewer)menu.Content;
-        var click = e.GetPosition(Root);
-        var top = IconsHost.Margin.Top + edgeGap;
-        var bottom = Root.ActualHeight - edgeGap;
         content.Padding = new Thickness(6);
-        content.MaxWidth = Math.Max(1, Root.ActualWidth - edgeGap * 2);
+        content.MaxWidth = Math.Max(1, Root.ActualWidth - 26);
         content.Measure(new global::Windows.Foundation.Size(content.MaxWidth, double.PositiveInfinity));
-        var x = Math.Clamp(click.X, edgeGap, Math.Max(edgeGap, Root.ActualWidth - edgeGap - content.DesiredSize.Width));
-        var dock = DockExclusion();
-        if (dock.Width > 0 && x < dock.Right + IconsHost.Margin.Left &&
-            x + content.DesiredSize.Width > dock.Left + IconsHost.Margin.Left)
-            bottom = dock.Top + IconsHost.Margin.Top - edgeGap;
+        var position = PlaceDesktopMenu(e, content.DesiredSize.Width + 2, content.DesiredSize.Height + 2);
+        content.MaxWidth = Math.Max(1, position.Width - 2);
+        content.MaxHeight = Math.Max(1, position.MaximumHeight - 2);
+        ShowDesktopMenuAt(menu, e, position.X, position.Y);
+    }
 
-        content.MaxHeight = Math.Max(1, bottom - top);
-        var height = Math.Min(content.DesiredSize.Height, content.MaxHeight);
-        var y = click.Y + height > bottom && click.Y - height >= top ? click.Y - height : click.Y;
+    private (double X, double Y, double Width, double Height, double MaximumHeight) PlaceDesktopMenu(
+        RightTappedRoutedEventArgs e, double width, double height)
+    {
+        var click = e.GetPosition(Root);
+        var dock = default(DesktopMenuObstacle);
+        if (_dockBounds is { } reserved && OverlayWindow.TryGetWindowBounds(_hwnd, out var desktop))
+        {
+            var scale = Root.XamlRoot?.RasterizationScale ?? 1;
+            // Keep the fully revealed Dock footprint reserved even when it is currently away.
+            dock = new DesktopMenuObstacle((reserved.X - desktop.X) / scale, (reserved.Y - desktop.Y) / scale,
+                reserved.Width / scale, reserved.Height / scale);
+        }
+        return DesktopMenuPlacement.Place(Math.Max(1, Root.ActualWidth), Math.Max(1, Root.ActualHeight),
+            _topInset, dock, click.X, click.Y, width, height);
+    }
+
+    private void ShowDesktopMenuAt(FlyoutBase menu, RightTappedRoutedEventArgs e, double x, double y)
+    {
         Canvas.SetLeft(ItemMenuAnchor, x);
-        Canvas.SetTop(ItemMenuAnchor, Math.Clamp(y, top, Math.Max(top, bottom - height)));
+        Canvas.SetTop(ItemMenuAnchor, y);
         InteractionOverlay.UpdateLayout();
         ShowDesktopMenu(menu, ItemMenuAnchor, e,
             new FlyoutShowOptions { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft });
     }
+
 
     private void AddMenuItem(MenuFlyout menu, string label, string glyph, Action action)
     {

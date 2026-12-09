@@ -203,6 +203,7 @@ internal static class User32
     internal const uint AsfwAny = 0xFFFF_FFFF;
 
     internal const int SwHide = 0;
+    internal const uint WpfRestoreToMaximized = 2;
     internal const int SwShow = 5;
     internal const int SwShowNoActivate = 4;
     internal const int SwMinimize = 6;
@@ -311,6 +312,8 @@ internal static class User32
     internal const uint EventObjectDestroy = 0x8001;
     internal const uint EventObjectShow = 0x8002;
     internal const uint EventObjectHide = 0x8003;
+    internal const uint EventObjectLocationChange = 0x800B;
+    internal const uint EventObjectNameChange = 0x800C;
     internal const uint EventSystemMinimizestart = 0x0016;
     internal const uint EventSystemMinimizeend = 0x0017;
     internal const uint EventObjectCloaked = 0x8017;
@@ -818,6 +821,7 @@ internal static class User32
 
     internal const uint LlkhfAltDown = 0x20;
     internal const int VkReturn = 0x0D;
+    internal const int VkDelete = 0x2E;
     internal const int VkR = 0x52;
 
     internal const uint WmCancelMode = 0x001F;
