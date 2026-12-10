@@ -258,6 +258,7 @@ public sealed class ThemeApplicator
                 SetLocalBrush(root, TopBarGlassKey, ToColor(palette.Background));
                 pillBrush.Color = ToColor(palette.Background);
                 SetBarText(root, ToColor(palette.Foreground), ToColor(palette.Foreground));
+                SetBarTooltip(root, ToColor(palette.Background), ToColor(palette.Foreground));
                 SetLocalBrush(root, "GlazeBarCardFillBrush", ToColor(palette.Surface));
                 ApplyBarCardStates(root, ToCore(ToColor(palette.Surface)), ToCore(ToColor(palette.Foreground)),
                     ToCore(ToColor(palette.Highlight)), highContrast: true);
@@ -338,6 +339,8 @@ public sealed class ThemeApplicator
                 pillBrush.Color = ToColor(pillPaint.Theme.Glass.WithAlpha(pillPaint.Opacity));
                 var pillText = GlazePalette.FromCore(pillPaint.Theme);
                 SetBarText(root, pillText.TextPrimary, pillText.TextSecondary);
+                var tooltip = CorePalette.ResolveReadingSurface(pillBase, byte.MaxValue, luminance, compactPopup: true).Theme;
+                SetBarTooltip(root, ToColor(tooltip.Glass), ToColor(tooltip.TextPrimary));
                 SetLocalBrush(root, "GlazeBarCardFillBrush", pillText.Glass);
                 ApplyBarCardStates(root, pillPaint.Theme.Glass, ToCore(pillText.TextSecondary),
                     ToCore(pillText.AccentForeground), highContrast: false);
@@ -597,6 +600,33 @@ public sealed class ThemeApplicator
     {
         SetLocalBrush(root, "GlazeBarTextPrimaryBrush", primary);
         SetLocalBrush(root, "GlazeBarTextSecondaryBrush", secondary);
+    }
+
+    internal (Color Fill, Color Text, Color Border) GetTooltipColors(GlassBackdrop? screen)
+    {
+        var settings = _settings.GetSettings();
+        var system = SystemAccessibilityProvider.GetInfo();
+        if (AccessibilityResolver.Resolve(settings, system.HighContrast, system.AnimationsEnabled).HighContrast)
+        {
+            var background = ToColor(system.Palette.Background);
+            var foreground = ToColor(system.Palette.Foreground);
+            return (background, foreground, foreground);
+        }
+
+        var light = ThemeModeResolver.Resolve(settings.ThemeMode, SystemUsesLightTheme()) == ThemeMode.Light;
+        var theme = CorePalette.Create(light, settings.BaseColorId, settings.AccentId, 0);
+        var backdrop = settings.TransparencyEnabled ? screen : null;
+        var opacity = Math.Max((byte)64, GlazePalette.SurfaceAlphaFor(settings.TopBarTransparency));
+        var (colors, alpha) = TooltipContrast.Resolve(theme, settings.BaseColorId, settings.AccentId, backdrop, opacity);
+        return (ToColor(colors.Glass.WithAlpha(alpha)), ToColor(colors.TextPrimary),
+            ToColor(OverviewContrast.Separator(colors.Glass, colors.TextPrimary)));
+    }
+
+    private static void SetBarTooltip(FrameworkElement root, Color fill, Color text)
+    {
+        SetLocalBrush(root, "GlazeBarTooltipFillBrush", fill);
+        SetLocalBrush(root, "GlazeBarTooltipTextBrush", text);
+        SetLocalBrush(root, "GlazeBarTooltipBorderBrush", ToColor(OverviewContrast.Separator(ToCore(fill), ToCore(text))));
     }
 
     internal sealed record ReadingMaterial(GlazeTheme Colors, byte Opacity);

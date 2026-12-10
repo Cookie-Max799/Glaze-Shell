@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window x:Class="GlazeShell.App.ClockToolsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid x:Name="Root" Padding="18" UseLayoutRounding="True"
+          Background="{StaticResource GlazeTopBarGlassBrush}"
+          KeyDown="OnRootKeyDown">
+        <Grid.Resources>
+            <SolidColorBrush x:Key="GlazePopoverPrimary" Color="#191D2D" />
+            <SolidColorBrush x:Key="GlazePopoverSecondary" Color="#414759" />
+            <SolidColorBrush x:Key="GlazePopoverAccent" Color="#4C35AC" />
+            <SolidColorBrush x:Key="GlazePopoverCard" Color="#ECEFF7" />
+            <SolidColorBrush x:Key="GlazePopoverElevated" Color="#E2E7F5" />
+            <SolidColorBrush x:Key="GlazePopoverBorder" Color="#703C4F76" />
+            <SolidColorBrush x:Key="GlazePopoverSelected" Color="#D8DFF3" />
+            <SolidColorBrush x:Key="GlazePopoverTrack" Color="#75414C65" />
+        </Grid.Resources>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="AdaptiveContent" VerticalAlignment="Top">
+
+
+        <Grid Margin="0,0,0,12">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <FontIcon Glyph="&#xE823;" FontSize="18" Foreground="{StaticResource GlazePopoverAccent}" />
+                <TextBlock Text="Часы" FontSize="19" FontWeight="SemiBold" Foreground="{StaticResource GlazePopoverPrimary}" />
+            </StackPanel>
+            <Button HorizontalAlignment="Right" FontFamily="Segoe Fluent Icons" Content="&#xE711;"
+                    AutomationProperties.Name="Закрыть часы" Background="Transparent"
+                    Foreground="{StaticResource GlazePopoverPrimary}" Click="OnClose" />
+        </Grid>
+
+        <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,0,12">
+            <Button x:Name="TimerTab" Content="Таймер" Click="OnTimerTab" Foreground="{StaticResource GlazePopoverPrimary}" />
+            <Button x:Name="AlarmTab" Content="Будильники" Click="OnAlarmTab" Foreground="{StaticResource GlazePopoverPrimary}" />
+            <Button x:Name="StopwatchTab" Content="Секундомер" Click="OnStopwatchTab" Foreground="{StaticResource GlazePopoverPrimary}" />
+        </StackPanel>
+            <Grid>
+                <StackPanel x:Name="TimerPage" Spacing="10">
+                    <Border Background="{StaticResource GlazePopoverCard}" CornerRadius="12" Padding="12">
+                        <TextBlock x:Name="TimerDisplay" HorizontalAlignment="Center" FontFamily="Consolas"
+                                   FontSize="32" Text="00:00:00" Foreground="{StaticResource GlazePopoverPrimary}" />
+                    </Border>
+                    <TextBox x:Name="TimerInput" Text="05:00" MaxLength="8" Header="Длительность (мм:сс или чч:мм:сс)"
+                             Background="{StaticResource GlazePopoverCard}" Foreground="{StaticResource GlazePopoverPrimary}" />
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Button x:Name="TimerAction" Content="Запустить" Click="OnTimerAction"
+                                Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}" />
+                        <Button x:Name="TimerReset" Content="Сбросить" Click="OnTimerReset"
+                                Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}" />
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel x:Name="AlarmPage" Visibility="Collapsed" Spacing="8">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="80" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="AlarmTime" Header="Время" PlaceholderText="07:30" MaxLength="5"
+                                 Background="{StaticResource GlazePopoverCard}" Foreground="{StaticResource GlazePopoverPrimary}" />
+                        <TextBox x:Name="AlarmName" Grid.Column="1" Header="Название" PlaceholderText="Будильник" MaxLength="48"
+                                 Background="{StaticResource GlazePopoverCard}" Foreground="{StaticResource GlazePopoverPrimary}" />
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <CheckBox x:Name="AlarmRepeat" Content="Ежедневно" Foreground="{StaticResource GlazePopoverPrimary}" />
+                        <Button x:Name="AlarmAdd" Content="Добавить" Click="OnAlarmAdd"
+                                Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}" />
+                    </StackPanel>
+                    <StackPanel x:Name="AlarmList" Spacing="6" />
+                </StackPanel>
+
+                <StackPanel x:Name="StopwatchPage" Visibility="Collapsed" Spacing="10">
+                    <Border Background="{StaticResource GlazePopoverCard}" CornerRadius="12" Padding="12">
+                        <TextBlock x:Name="StopwatchDisplay" HorizontalAlignment="Center" FontFamily="Consolas"
+                                   FontSize="32" Text="00:00:00.0" Foreground="{StaticResource GlazePopoverPrimary}" />
+                    </Border>
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Button x:Name="StopwatchAction" Content="Старт" Click="OnStopwatchAction"
+                                Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}" />
+                        <Button x:Name="StopwatchLap" Content="Круг" Click="OnStopwatchLap"
+                                Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}" />
+                        <Button Content="Сбросить" Click="OnStopwatchReset"
+                                Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}" />
+                    </StackPanel>
+                    <StackPanel x:Name="LapList" Spacing="5" />
+                </StackPanel>
+            </Grid>
+
+        <StackPanel Margin="0,10,0,0" Spacing="4">
+            <TextBlock x:Name="StatusText" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"
+                       Foreground="{StaticResource GlazePopoverPrimary}" />
+            <TextBlock Text="Сигналы работают, пока Glaze Shell запущен."
+                       TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource GlazePopoverSecondary}" />
+        </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Window>

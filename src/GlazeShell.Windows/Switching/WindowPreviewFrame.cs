@@ -29,6 +29,26 @@ public sealed record WindowPreviewFrame(int Width, int Height, byte[] Bgra)
     private const int TransitionMaxEdge = 1440;
     private const uint RenderFullContent = 2;
 
+    public bool HasTransitionContent()
+    {
+        if (Width <= 0 || Height <= 0 || (long)Width * Height > Bgra.Length / 4) return false;
+        var black = 0;
+        var white = 0;
+        for (var y = 1; y <= 8; y++)
+        for (var x = 1; x <= 8; x++)
+        {
+            var sampleX = (int)(Width * (long)x / 9);
+            var sampleY = (int)(Height * (long)y / 9);
+            var offset = (sampleY * Width + sampleX) * 4;
+            var blue = Bgra[offset];
+            var green = Bgra[offset + 1];
+            var red = Bgra[offset + 2];
+            if (blue <= 6 && green <= 6 && red <= 6) black++;
+            if (blue >= 249 && green >= 249 && red >= 249) white++;
+        }
+        return black < 61 && white < 61;
+    }
+
     public static WindowPreviewFrame? Capture(PreviewWindowIdentity window) =>
         Capture(window, false, out _, out _);
 

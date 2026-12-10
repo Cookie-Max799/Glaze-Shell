@@ -193,7 +193,7 @@ internal sealed class VolumeToastWindow : Window
     /// Верх плашки в DIP от края монитора: под открытой панелью верхней полосы,
     /// чтобы плашка не оказывалась за её окном.
     /// </param>
-    public void ShowVolume(int percent, bool muted, MonitorInfo monitor, double topOffsetDips)
+    public void ShowVolume(int percent, bool muted, string glyph, MonitorInfo monitor, double topOffsetDips)
     {
         if (_closed)
         {
@@ -208,7 +208,6 @@ internal sealed class VolumeToastWindow : Window
             _value.Text = value;
         }
 
-        var glyph = muted ? "\uE74F" : "\uE767";
         if (!string.Equals(_icon.Glyph, glyph, StringComparison.Ordinal))
         {
             _icon.Glyph = glyph;
@@ -382,8 +381,9 @@ internal sealed class VolumeToastWindow : Window
         }
     }
 
-    private void Hide()
+    internal void Hide()
     {
+        if (_closed || !_visible) return;
         _timer.Stop();
         _visible = false;
         _root.Opacity = 0;

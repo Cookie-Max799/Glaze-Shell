@@ -416,7 +416,8 @@ public sealed class DockViewModel : IDisposable
     internal async Task ActivateItemAsync(DockItemViewModel item, Action? prepareFocusRetry = null,
         bool toggleForeground = true, Func<WindowInfo, Func<bool, bool>, Task>? animateMinimize = null,
         Func<WindowInfo, Task<bool>>? animateRestore = null,
-        Func<Func<Task<ApplicationLaunchResult>>, Task<ApplicationLaunchResult>>? animateColdLaunch = null)
+        Func<Func<Task<ApplicationLaunchResult>>, Task<ApplicationLaunchResult>>? animateColdLaunch = null,
+        Func<WindowInfo, Task<bool>>? animateNewDownloads = null)
     {
         ArgumentNullException.ThrowIfNull(item);
 
@@ -428,7 +429,8 @@ public sealed class DockViewModel : IDisposable
 
         if (item.IsFolder)
         {
-            await ActivateDownloadsAsync(prepareFocusRetry, toggleForeground, animateMinimize, animateRestore);
+            await ActivateDownloadsAsync(prepareFocusRetry, toggleForeground, animateMinimize, animateRestore,
+                animateColdLaunch, animateNewDownloads);
             return;
         }
 
@@ -485,6 +487,8 @@ public sealed class DockViewModel : IDisposable
                 if (attempt == 0 && animateRestore is not null &&
                     await animateRestore(target)) return false;
 
+                if (_windows.GetWindow(target.Id) is not { } current || current.ProcessId != target.ProcessId)
+                    return false;
                 if (_windows.FocusWindow(selected.Id))
                 {
                     return false;
@@ -494,7 +498,7 @@ public sealed class DockViewModel : IDisposable
                 if (attempt < 2) await Task.Delay(35);
             }
 
-            if (GetWindows(item).Count != 0) return false;
+            return false;
         }
 
         if (!_activationGate.CanLaunch(applicationId, Environment.TickCount64)) return false;
@@ -557,7 +561,9 @@ public sealed class DockViewModel : IDisposable
     }
 
     private async Task ActivateDownloadsAsync(Action? prepareFocusRetry, bool toggleForeground,
-        Func<WindowInfo, Func<bool, bool>, Task>? animateMinimize, Func<WindowInfo, Task<bool>>? animateRestore)
+        Func<WindowInfo, Func<bool, bool>, Task>? animateMinimize, Func<WindowInfo, Task<bool>>? animateRestore,
+        Func<Func<Task<ApplicationLaunchResult>>, Task<ApplicationLaunchResult>>? animateColdLaunch,
+        Func<WindowInfo, Task<bool>>? animateNewDownloads)
     {
         var target = FileExplorer.DownloadsTarget;
         if (!_activationGate.TryBegin(target, Environment.TickCount64)) return;
@@ -582,6 +588,8 @@ public sealed class DockViewModel : IDisposable
                 }
                 if (animateRestore is not null && await animateRestore(current))
                     return;
+                if (_windows.GetWindow(current.Id) is not { } remaining || remaining.ProcessId != current.ProcessId)
+                    return;
                 if (!_windows.FocusWindow(current.Id))
                 {
                     prepareFocusRetry?.Invoke();
@@ -591,19 +599,52 @@ public sealed class DockViewModel : IDisposable
             }
 
             if (refreshed is null || !_activationGate.CanLaunch(target, Environment.TickCount64)) return;
-            FileExplorer.OpenDownloads();
-            opened = true;
-            _ = ObserveDownloadsLaunchAsync();
+            _ = OverlayWindow.TryGetForegroundWindow(out var foreground, out var foregroundPid);
+            opened = await OpenDockTargetAsync(() => FileExplorer.OpenDownloads(animateNewDownloads is not null),
+                animateColdLaunch);
+            if (opened) _ = ObserveDownloadsLaunchAsync(animateNewDownloads, foreground, foregroundPid);
         }
         finally { _activationGate.Complete(target, opened, Environment.TickCount64, launchGraceMilliseconds: 2500); }
     }
 
-    private async Task ObserveDownloadsLaunchAsync()
+    private async Task ObserveDownloadsLaunchAsync(Func<WindowInfo, Task<bool>>? animateNewDownloads,
+        nint foreground, uint foregroundPid)
     {
-        for (var attempt = 0; _initialized && attempt < 8; attempt++)
+        bool OriginUnchanged()
         {
-            if (await RefreshDownloadsAsync() is { Count: > 0 }) break;
-            await Task.Delay(200);
+            _ = OverlayWindow.TryGetForegroundWindow(out var current, out var pid);
+            return current == foreground && pid == foregroundPid;
+        }
+
+        try
+        {
+            for (var attempt = 0; attempt < 24 && (_initialized || animateNewDownloads is not null); attempt++)
+            {
+                var windows = _initialized ? await RefreshDownloadsAsync() : await FileExplorer.FindDownloadsWindowsAsync();
+                if (windows is { Count: > 0 })
+                {
+                    if (animateNewDownloads is null ||
+                        DockActivationTarget.Resolve(windows, null) is not { State: WindowState.Minimized } window ||
+                        !long.TryParse(window.Id, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var raw)) return;
+                    var identity = PreviewWindowIdentity.Read((nint)raw);
+                    if (identity.ProcessId != window.ProcessId) return;
+                    var revealed = false;
+                    try
+                    {
+                        if (_initialized && OriginUnchanged()) revealed = await animateNewDownloads(window);
+                    }
+                    finally
+                    {
+                        if (!revealed) _ = NativeWindowMotion.ShowLaunchWindow(identity, OriginUnchanged());
+                    }
+                    return;
+                }
+                await Task.Delay(90);
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            Trace.WriteLine($"GlazeShell.Dock: first Downloads window handoff failed. {exception.GetType().Name}");
         }
     }
 

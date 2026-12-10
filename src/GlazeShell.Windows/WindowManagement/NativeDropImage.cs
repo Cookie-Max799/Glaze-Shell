@@ -19,6 +19,7 @@ internal sealed class NativeDropImage : IDisposable
             instance = Activator.CreateInstance(Type.GetTypeFromCLSID(ClassId, throwOnError: true)!);
             if (instance is not IDropTargetHelper helper || helper.DragEnter(window, data, ref position, effect) < 0)
                 return null;
+            _ = helper.Show(false);
             instance = null;
             return new NativeDropImage(helper);
         }
@@ -35,8 +36,22 @@ internal sealed class NativeDropImage : IDisposable
 
     internal void Update(NativeFileDragHover.ScreenPoint position, uint effect)
     {
-        try { _ = _helper?.DragOver(ref position, effect); }
+        try
+        {
+            _ = _helper?.DragOver(ref position, effect);
+            _ = _helper?.Show(false);
+        }
         catch (COMException) { }
+    }
+
+    internal void Complete(IDataObject data, NativeFileDragHover.ScreenPoint position)
+    {
+        var helper = _helper;
+        _helper = null;
+        if (helper is null) return;
+        try { _ = helper.Drop(data, ref position, 0); }
+        catch (COMException) { }
+        finally { _ = Marshal.ReleaseComObject(helper); }
     }
 
     public void Dispose()
@@ -44,7 +59,11 @@ internal sealed class NativeDropImage : IDisposable
         var helper = _helper;
         _helper = null;
         if (helper is null) return;
-        try { _ = helper.DragLeave(); }
+        try
+        {
+            _ = helper.Show(true);
+            _ = helper.DragLeave();
+        }
         catch (COMException) { }
         finally { _ = Marshal.ReleaseComObject(helper); }
     }
@@ -57,5 +76,8 @@ internal sealed class NativeDropImage : IDisposable
             ref NativeFileDragHover.ScreenPoint position, uint effect);
         [PreserveSig] int DragLeave();
         [PreserveSig] int DragOver(ref NativeFileDragHover.ScreenPoint position, uint effect);
+        [PreserveSig] int Drop([MarshalAs(UnmanagedType.Interface)] IDataObject data,
+            ref NativeFileDragHover.ScreenPoint position, uint effect);
+        [PreserveSig] int Show([MarshalAs(UnmanagedType.Bool)] bool show);
     }
 }

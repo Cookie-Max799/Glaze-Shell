@@ -80,6 +80,34 @@ public sealed class FileLoggerTests
     }
 
     [TestMethod]
+    public void RotatesArchivesFromNewestToOldest()
+    {
+        var logger = new FileLogger(_logFilePath, maxFileSizeBytes: 300, maxFileCount: 3);
+
+        for (var index = 0; index < 4; index++)
+        {
+            logger.Write(GlazeLogLevel.Information, "App", $"Entry {index} {new string('x', 160)}");
+        }
+
+        StringAssert.Contains(File.ReadAllText(_logFilePath), "Entry 3");
+        StringAssert.Contains(File.ReadAllText(_logFilePath + ".1"), "Entry 2");
+        StringAssert.Contains(File.ReadAllText(_logFilePath + ".2"), "Entry 1");
+        Assert.IsFalse(File.Exists(_logFilePath + ".3"));
+    }
+
+    [TestMethod]
+    public void RetainsNoArchiveWhenOnlyActiveFileIsConfigured()
+    {
+        var logger = new FileLogger(_logFilePath, maxFileSizeBytes: 300, maxFileCount: 1);
+
+        logger.Write(GlazeLogLevel.Information, "App", $"Old {new string('x', 160)}");
+        logger.Write(GlazeLogLevel.Information, "App", $"New {new string('x', 160)}");
+
+        StringAssert.Contains(File.ReadAllText(_logFilePath), "New");
+        Assert.IsFalse(File.Exists(_logFilePath + ".1"));
+    }
+
+    [TestMethod]
     public void RejectsInvalidRetentionSettings()
     {
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new FileLogger(_logFilePath, maxFileCount: 0));

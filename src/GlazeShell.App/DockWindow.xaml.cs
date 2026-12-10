@@ -1249,7 +1249,8 @@ public sealed partial class DockWindow : Window
             _targetLifts[index] = 0.0;
             var center = _tileCenters[index];
 
-            if (double.IsNaN(center) || ViewModel.Items[index].IsSeparator)
+            if (double.IsNaN(center) || ViewModel.Items[index].IsSeparator ||
+                DesktopFileDrag.IsActive && ViewModel.Items[index].IsTrash)
             {
                 continue;
             }
@@ -1423,7 +1424,29 @@ public sealed partial class DockWindow : Window
         await ActivateTileAsync(tile, item);
     }
 
+    private readonly Dictionary<string, TaskCompletionSource> _tileActivations = new(StringComparer.Ordinal);
+
     private async Task ActivateTileAsync(Border tile, DockItemViewModel item, bool toggleForeground = true)
+    {
+        if (_tileActivations.TryGetValue(item.Key, out var previous))
+        {
+            if (ReferenceEquals(_dockGenieTile, tile) && _interruptDockGenie?.Invoke() == true)
+                return;
+            await previous.Task;
+            if (_closed || !tile.IsLoaded || _tileActivations.ContainsKey(item.Key)) return;
+        }
+
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _tileActivations.Add(item.Key, completion);
+        try { await ActivateTileCoreAsync(tile, item, toggleForeground); }
+        finally
+        {
+            _tileActivations.Remove(item.Key);
+            completion.TrySetResult();
+        }
+    }
+
+    private async Task ActivateTileCoreAsync(Border tile, DockItemViewModel item, bool toggleForeground)
     {
         _previewBlockedTile = item.Key;
         DismissWindowPreviews(immediate: true);
@@ -1446,7 +1469,10 @@ public sealed partial class DockWindow : Window
                 animateRestore: CanAnimateDockGenie
                     ? window => TryAnimateDockOpenAsync(tile, window)
                     : null,
-                animateColdLaunch: CanAnimateDockGenie ? launch => LaunchWithDockMotionAsync(tile, launch) : null);
+                animateColdLaunch: CanAnimateDockGenie ? launch => LaunchWithDockMotionAsync(tile, launch) : null,
+                animateNewDownloads: CanAnimateDockGenie && item.IsFolder
+                    ? window => TryAnimateNewDownloadsAsync(tile, window)
+                    : null);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {

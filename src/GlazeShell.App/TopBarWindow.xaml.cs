@@ -159,6 +159,7 @@ public sealed partial class TopBarWindow : Window
         ViewModel.DeviceRowLimit = settings.GetSettings().TopBarDeviceRowLimit;
 
         InitializeComponent();
+        InitializeUtilityPanels(applications, launcher, windows, calendarDataDirectory);
         PlannerPane.Configure(calendarDataDirectory);
         PlannerPane.PrefersReducedMotion = () => _themes.ReduceMotion;
         _revealMotion = new UiFrameLoop(DispatcherQueue, RenderReveal);
@@ -201,6 +202,7 @@ public sealed partial class TopBarWindow : Window
             PrepareSystemPanels();
         };
         AppPill.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
+        RunningAppsPill.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
         if (SearchHit is not null)
         {
             SearchHit.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
@@ -233,6 +235,7 @@ public sealed partial class TopBarWindow : Window
         Closed += (_, _) =>
         {
             _revealMotion.Stop();
+            _inlineHeightLoop?.Stop();
             _closed = true;
             _desktopToast?.Close();
             _desktopToast = null;
@@ -246,6 +249,7 @@ public sealed partial class TopBarWindow : Window
             _bluetoothPanel = null;
             _networkPanel?.Close();
             _networkPanel = null;
+            CloseUtilityWindows();
             _revealWatch.Stop();
             _revealWatch.Tick -= OnRevealWatchTick;
             ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
@@ -564,6 +568,7 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
+        CloseExternalPanels();
         ViewModel.ClearSearch();
         RefreshOverviewDesktops();
         QueueOverlayBoundsUpdate();
@@ -1003,11 +1008,9 @@ public sealed partial class TopBarWindow : Window
             presenter.IsAlwaysOnTop = true;
         }
 
-        ApplyBackdrop();
-
         AppWindow.IsShownInSwitchers = false;
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        OverlayWindow.MakeTopMostToolWindow(_hwnd);
+        OverlayWindow.MakeTopMostToolWindow(_hwnd, useRedirectionBitmap: true);
         AppWindow.Changed += (_, change) =>
         {
             if (!_closed && (change.DidVisibilityChange || change.DidPresenterChange))
@@ -1015,6 +1018,7 @@ public sealed partial class TopBarWindow : Window
         };
         OverlayWindow.SetNonActivating(_hwnd, true);
 
+        ApplyBackdrop();
         UpdateOverlayBounds();
         OverlayWindow.ShowWithoutActivation(_hwnd);
         StartRevealWatch();
@@ -1119,6 +1123,7 @@ public sealed partial class TopBarWindow : Window
             {
                 _networkPanel?.ShiftBy(shift);
                 _bluetoothPanel?.ShiftBy(shift);
+                ShiftUtilityPanels(shift);
                 _languageToast?.ShiftBy(shift);
                 _volumeToast?.ShiftBy(shift);
                 foreach (var toast in _deviceToasts.Values) toast.ShiftBy(shift);
@@ -1415,10 +1420,6 @@ public sealed partial class TopBarWindow : Window
 
         _lastStatusHoverPoint = point;
         _nextStatusHoverRefresh = now + 125;
-        if (IsCursorOverElement(VolumeIndicator, x, y))
-        {
-            ShowVolumeToast();
-        }
         UpdateDeviceHover(x, y);
     }
 
@@ -1533,7 +1534,7 @@ public sealed partial class TopBarWindow : Window
         var quickSettings = ViewModel.QuickSettings.IsOpen;
         var quickSettingsHoldsBar = quickSettings && !_topBarHidesWithQuickSettings;
 
-        return (ViewModel.HasQuery || ViewModel.HasResults || ViewModel.Calendar.IsOpen || quickSettingsHoldsBar) ||
+        return (ViewModel.HasQuery || ViewModel.HasResults || ViewModel.Calendar.IsOpen || quickSettingsHoldsBar || UtilityPanelOpen || _runningAppMenu is not null) ||
             (_inputEnabled && !(quickSettings && _topBarHidesWithQuickSettings));
     }
 
@@ -1774,6 +1775,7 @@ public sealed partial class TopBarWindow : Window
     /// </summary>
     private void EnableInput()
     {
+        CloseUtilityPanels();
         _networkPanel?.ClosePanel(immediate: true);
         _bluetoothPanel?.ClosePanel(immediate: true);
         if (_hwnd == 0)
@@ -1809,7 +1811,7 @@ public sealed partial class TopBarWindow : Window
         }
         if (_hwnd == 0 || _searchFocusPending || ViewModel.HasQuery ||
             ViewModel.QuickSettings.IsOpen || ViewModel.Calendar.IsOpen ||
-            _networkPanel?.IsOpenOrOpening == true || _bluetoothPanel?.IsOpenOrOpening == true)
+            UtilityPanelOpen || _runningAppMenu is not null || _networkPanel?.IsOpenOrOpening == true || _bluetoothPanel?.IsOpenOrOpening == true)
         {
             return;
         }
@@ -1840,7 +1842,9 @@ public sealed partial class TopBarWindow : Window
 
     private void OnBluetoothClick(object sender, RoutedEventArgs e) => ToggleBluetoothPanel();
 
-    private void OnVolumeClick(object sender, RoutedEventArgs e) => ToggleQuickSettingsFromAnchor();
+    private void OnVolumeClick(object sender, RoutedEventArgs e) => OnMixerClick();
+
+    private void OnControlCenterClick(object sender, RoutedEventArgs e) => ToggleQuickSettingsFromAnchor();
 
     private void ToggleQuickSettingsFromAnchor()
     {
@@ -1896,6 +1900,7 @@ public sealed partial class TopBarWindow : Window
 
     private void ShowVolumeToast()
     {
+        if (_audioMixer.IsOpenOrOpening) return;
         if (_closed || _monitorTarget.Target is not { } monitor)
         {
             return;
@@ -1905,6 +1910,7 @@ public sealed partial class TopBarWindow : Window
         _volumeToast.ShowVolume(
             (int)Math.Round(ViewModel.QuickSettings.VolumePercent),
             ViewModel.QuickSettings.IsMuted,
+            ViewModel.QuickSettings.VolumeGlyph,
             monitor,
             ToastTopDips(_volumeToast.PopupBounds));
     }
@@ -1927,7 +1933,8 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
-        if (IsWithin(e.OriginalSource as DependencyObject, VolumeButton))
+        if (IsWithin(e.OriginalSource as DependencyObject, VolumeButton) ||
+            IsWithin(e.OriginalSource as DependencyObject, ControlCenterButton))
         {
             return;
         }
@@ -1943,7 +1950,8 @@ public sealed partial class TopBarWindow : Window
     {
         if (IsWithin(e.OriginalSource as DependencyObject, NetworkButton) ||
             IsWithin(e.OriginalSource as DependencyObject, BluetoothButton) ||
-            IsWithin(e.OriginalSource as DependencyObject, VolumeButton))
+            IsWithin(e.OriginalSource as DependencyObject, VolumeButton) ||
+            IsWithin(e.OriginalSource as DependencyObject, ControlCenterButton))
         {
             return;
         }
@@ -2042,6 +2050,7 @@ public sealed partial class TopBarWindow : Window
     /// <summary>Окно панели Wi-Fi, созданное при старте и готовое к показу.</summary>
     private void CloseInlineStatusPanels()
     {
+        CloseUtilityPanels();
         CancelSearchFocus();
         ViewModel.CloseQuickSettings();
         ViewModel.CloseCalendar();
@@ -2105,6 +2114,7 @@ public sealed partial class TopBarWindow : Window
 
         _ = EnsureNetworkPanel().PrepareAsync(_scale);
         _ = EnsureBluetoothPanel().PrepareAsync(_scale);
+        PrepareUtilityPanels();
 
         // Плашки громкости и раскладки прогреваются так же: Acrylic подключается
         // до первого показа, и появление начинается со стекла, а не с плотного кадра.
@@ -2140,7 +2150,7 @@ public sealed partial class TopBarWindow : Window
     {
         if (_popupOrder.Count != 0 || _overviewVisible || _moveZonesVisible || ViewModel.HasResults ||
             ViewModel.QuickSettings.IsOpen || ViewModel.Calendar.IsOpen ||
-            _networkPanel?.IsPresented == true || _bluetoothPanel?.IsPresented == true ||
+            UtilityPanelPresented || _networkPanel?.IsPresented == true || _bluetoothPanel?.IsPresented == true ||
             _volumeToast?.PopupBounds is not null || _languageToast?.PopupBounds is not null)
         {
             return true;
@@ -2162,7 +2172,7 @@ public sealed partial class TopBarWindow : Window
         return (closing != CalendarPanel && ViewModel.Calendar.IsOpen) ||
                (closing != QuickSettingsPanel && ViewModel.QuickSettings.IsOpen) ||
                (closing != ResultsPanel && ViewModel.HasQuery) ||
-               _networkPanel?.IsOpenOrOpening == true || _bluetoothPanel?.IsOpenOrOpening == true;
+               UtilityPanelOpen || _networkPanel?.IsOpenOrOpening == true || _bluetoothPanel?.IsOpenOrOpening == true;
     }
 
     private double LayoutPopupStack()
@@ -2176,6 +2186,7 @@ public sealed partial class TopBarWindow : Window
         if (ViewModel.Calendar.IsOpen) active.Add(CalendarPanel);
         if (_networkPanel is { IsPresented: true, IsOpenOrOpening: true } network) active.Add(network);
         if (_bluetoothPanel is { IsPresented: true, IsOpenOrOpening: true } bluetooth) active.Add(bluetooth);
+        AppendUtilityPanels(active);
         if (_volumeToast is { PopupBounds: not null } volume) active.Add(volume);
         if (_languageToast is { PopupBounds: not null } language) active.Add(language);
         foreach (var toast in _deviceToasts.Values)
@@ -2201,6 +2212,7 @@ public sealed partial class TopBarWindow : Window
                         _closingInlinePanels.Remove(inline);
                         _popupOrder.Remove(inline);
                         inline.Visibility = Visibility.Collapsed;
+                        ForgetInlineHeight(inline);
                         if (inline == OverviewDesktopPanel)
                         {
                             SetSharedDesktopSurface(_taskViewBarVisible);
@@ -2219,6 +2231,7 @@ public sealed partial class TopBarWindow : Window
             {
                 if (_closingInlinePanels.Remove(hidden)) CollapseOverviewElement(hidden);
                 else hidden.Visibility = Visibility.Collapsed;
+                ForgetInlineHeight(hidden);
             }
             if (ReferenceEquals(popup, OverviewDesktopPanel)) SetSharedDesktopSurface(_taskViewBarVisible);
             _popupOrder.RemoveAt(i);
@@ -2263,7 +2276,11 @@ public sealed partial class TopBarWindow : Window
         }
 
         var search = ResolveSearchPopupPlacement();
-        if (SearchPill.Width != search.Width) SearchPill.Width = search.Width;
+        var searchWidth = Math.Min(search.Width, Math.Max(0, Layout.ActualWidth - 2 * (Math.Max(OverviewLeftGroup.ActualWidth, OverviewRightGroup.ActualWidth) + 10)));
+        if (SearchHit.Width != searchWidth) SearchHit.Width = searchWidth;
+        if (SearchPill.Width != searchWidth) SearchPill.Width = searchWidth;
+        SearchHit.Opacity = searchWidth < 100 ? 0 : 1;
+        SearchHit.IsHitTestVisible = searchWidth >= 100;
         if (ViewModel.Calendar.IsOpen && _popupOrder.Remove(CalendarPanel)) _popupOrder.Insert(0, CalendarPanel);
         if (_networkPanel is { IsPresented: true, IsOpenOrOpening: true } shownNetwork && _popupOrder.Remove(shownNetwork))
             _popupOrder.Insert(0, shownNetwork);
@@ -2287,9 +2304,10 @@ public sealed partial class TopBarWindow : Window
                 if (panel == ResultsPanel)
                 {
                     if (panel.Width != search.Width) panel.Width = search.Width;
-                    if (panel.Height != search.Height) panel.Height = search.Height;
+                    var resultHeight = ApplyAnimatedInlineHeight(panel, search.Height,
+                        Math.Max(1, (_monitorTarget.Target?.Bounds.Height ?? DisplayArea.Primary.OuterBounds.Height) / _scale - search.Top - 12));
                     if (panel.Margin.Top != search.Top) panel.Margin = new Thickness(0, search.Top, 0, 0);
-                    inlineBottom = Math.Max(inlineBottom, search.Top + search.Height);
+                    inlineBottom = Math.Max(inlineBottom, search.Top + resultHeight);
                     continue;
                 }
 
@@ -2336,6 +2354,17 @@ public sealed partial class TopBarWindow : Window
                     }
                     if (panel.Width != width) panel.Width = width;
                 }
+                if (panel is Border frame && (panel == QuickSettingsPanel || panel == OverviewDesktopPanel))
+                {
+                    var screenHeight = _monitorTarget.Target?.Bounds.Height ?? DisplayArea.Primary.OuterBounds.Height;
+                    var maximum = Math.Max(1, screenHeight / _scale - panelTop - 12);
+                    if (panel == QuickSettingsPanel) maximum = Math.Min(maximum, panel.MaxHeight);
+                    var contentHeight = ApplyAnimatedInlineHeight(panel, MeasureInlineContent(frame, width), maximum);
+                    inlineBottom = Math.Max(inlineBottom, panelTop + contentHeight);
+                    top = Math.Max(top, panelTop + contentHeight + PopupGap);
+                    continue;
+                }
+
                 if (!_popupMeasurements.TryGetValue(panel, out var measurement) || measurement.Width != width)
                 {
                     var availableWidth = panel == QuickSettingsPanel ? width + right : width;
@@ -2377,6 +2406,9 @@ public sealed partial class TopBarWindow : Window
                 BluetoothPanelWindow window => Place(new RectInt32(window.AppWindow.Position.X, window.AppWindow.Position.Y,
                     window.AppWindow.Size.Width, window.AppWindow.Size.Height), window.PopupAnchorX, window.ShiftBy),
                 VolumeToastWindow window when window.PopupBounds is { } bounds => Place(bounds, window.PopupAnchorX, window.ShiftBy),
+                QuickAccessWindow window => Place(UtilityBounds(window), window.PopupAnchorX, window.ShiftBy),
+                ClockToolsWindow window => Place(UtilityBounds(window), window.PopupAnchorX, window.ShiftBy),
+                AudioMixerWindow window => Place(UtilityBounds(window), window.PopupAnchorX, window.ShiftBy),
                 LanguageToastWindow window when window.PopupBounds is { } bounds => Place(bounds, window.PopupAnchorX, window.ShiftBy),
                 DeviceToastWindow window when window.PopupBounds is { } bounds => Place(bounds, window.PopupAnchorX, window.ShiftBy),
                 _ => top,
@@ -2682,7 +2714,7 @@ public sealed partial class TopBarWindow : Window
         OverlayWindow.SetNonActivating(_hwnd, true);
 
         if (OverlayWindow.TryGetForegroundWindow(out var active, out _) &&
-            (active == (_networkPanel is { IsPresented: true } network ? WinRT.Interop.WindowNative.GetWindowHandle(network) : 0) ||
+            (UtilityPanelHasFocus(active) || active == (_networkPanel is { IsPresented: true } network ? WinRT.Interop.WindowNative.GetWindowHandle(network) : 0) ||
              active == (_bluetoothPanel is { IsPresented: true } bluetooth ? WinRT.Interop.WindowNative.GetWindowHandle(bluetooth) : 0)))
         {
             return;
@@ -2721,6 +2753,7 @@ public sealed partial class TopBarWindow : Window
         ApplyBackdrop();
         _networkPanel?.RefreshBackdrop();
         _bluetoothPanel?.RefreshBackdrop();
+        RefreshUtilityPanels();
         _hideInOwnProcess = changed.Settings.HidePanelsInGlazeShell;
         _topBarHidesWithQuickSettings = changed.Settings.TopBarHidesWithQuickSettings;
         ViewModel.ShowVolumeCount = changed.Settings.TopBarVolumePercent;

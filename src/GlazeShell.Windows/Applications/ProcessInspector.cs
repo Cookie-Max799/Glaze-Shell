@@ -64,6 +64,34 @@ public sealed class ProcessInspector : IProcessInspector
         return matches;
     }
 
+    public static IReadOnlySet<string> RunningCatalogPaths(IEnumerable<string> executablePaths)
+    {
+        var paths = executablePaths.Where(path => !string.IsNullOrWhiteSpace(path)).Select(NormalizePath)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var names = paths.Select(path => Path.GetFileNameWithoutExtension(path))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var running = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (paths.Count == 0) return running;
+        using var owner = Process.GetCurrentProcess();
+        var session = owner.SessionId;
+        foreach (var process in Process.GetProcesses())
+        {
+            using (process)
+            {
+                try
+                {
+                    if (process.Id == owner.Id || process.SessionId != session || !names.Contains(process.ProcessName)) continue;
+                    var path = SafePath(process);
+                    if (paths.Contains(path)) running.Add(path);
+                }
+                catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+                {
+                }
+            }
+        }
+        return running;
+    }
+
     private static void Collect(List<int> matches, Func<string, bool> predicate, CancellationToken cancellationToken)
     {
         foreach (var process in Process.GetProcesses())

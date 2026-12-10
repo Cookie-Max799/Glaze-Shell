@@ -37,6 +37,31 @@ internal static class IconBitmap
         }
     }
 
+    internal static WriteableBitmap? CreateCompactMonochrome(IconPixels pixels, int edge, global::Windows.UI.Color ink)
+    {
+        try
+        {
+            var frame = MonochromeIcon.Compact(pixels.Bgra, pixels.Width, pixels.Height, edge, ink.R, ink.G, ink.B);
+            var hasVisiblePixels = false;
+            for (var index = 3; index < frame.Pixels.Length; index += 4)
+            {
+                if (frame.Pixels[index] < 64) continue;
+                hasVisiblePixels = true;
+                break;
+            }
+            if (!hasVisiblePixels) return null;
+            var bitmap = new WriteableBitmap(frame.Width, frame.Height);
+            using (var stream = bitmap.PixelBuffer.AsStream())
+                stream.Write(frame.Pixels, 0, frame.Pixels.Length);
+            bitmap.Invalidate();
+            return bitmap;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// Переводит пиксели из straight alpha в premultiplied: <c>WriteableBitmap</c> в WinUI
     /// ожидает BGRA с уже умноженным на альфу цветом, а <c>IShellItemImageFactory</c>

@@ -18,6 +18,8 @@ public sealed partial class DockWindow
     private UiFrameLoop? _dockGenieFrames;
     private TaskCompletionSource? _dockGenieCompletion;
     private PreviewWindowIdentity _dockGenieIdentity;
+    private Border? _dockGenieTile;
+    private Func<bool>? _interruptDockGenie;
     private Task<DockTransitionFrame?>? _visibleGenieCapture;
     private sealed record WarmGenieCapture(PreviewWindowIdentity Identity, PixelRect Bounds, long At,
         Task<DockTransitionFrame?> Frame);
@@ -70,7 +72,7 @@ public sealed partial class DockWindow
                 if (!minimize(true)) return false;
                 IgnoreDockInitiatedMinimize(window);
                 return true;
-            }, prepaintMinimize: hasCurrentFrame, isolatedMinimize: true, usesSnapshot: hasCurrentFrame);
+            }, prepaintMinimize: hasCurrentFrame, isolatedMinimize: true, usesSnapshot: hasCurrentFrame, inputTile: tile);
         }
         finally
         {
@@ -80,7 +82,13 @@ public sealed partial class DockWindow
 
     private async Task<bool> TryAnimateDockRestoreAsync(Border tile, WindowInfo window)
     {
-        if (!CanAnimateDockGenie || _dockMinimizeAnimating || !TryReadGenieIdentity(window, out var identity) ||
+        if (!TryReadGenieIdentity(window, out var identity)) return false;
+        return await TryAnimateDockRestoreAsync(tile, identity);
+    }
+
+    private async Task<bool> TryAnimateDockRestoreAsync(Border tile, PreviewWindowIdentity identity)
+    {
+        if (!CanAnimateDockGenie || _dockMinimizeAnimating ||
             !DesktopThumbnail.IsMinimizedSource(identity.Handle) || !TryGetDockGenieTarget(tile, out var target))
             return false;
         DockTransitionFrame? frame = null;
@@ -112,7 +120,7 @@ public sealed partial class DockWindow
             if (frame is null || !CanAnimateDockGenie || !OriginUnchanged()) return false;
             if (hasRealFrame) RememberGenieFrame(identity, frame);
             return await PlayDockGenieAsync(identity, frame, target, restoring: true,
-                originUnchanged: OriginUnchanged, usesSnapshot: hasRealFrame);
+                originUnchanged: OriginUnchanged, usesSnapshot: hasRealFrame, inputTile: tile);
         }
         finally
         {
@@ -144,7 +152,7 @@ public sealed partial class DockWindow
                     SameGeniePlacement(frame.Bounds, finalBounds) &&
                     NativeWindowMotion.FocusRestoredWindow(identity, OriginUnchanged),
                 originUnchanged: OriginUnchanged,
-                restoreSourceReady: () => DesktopThumbnail.CanUseLiveSource(identity.Handle));
+                restoreSourceReady: () => DesktopThumbnail.CanUseLiveSource(identity.Handle), inputTile: tile);
         }
         finally { _dockMinimizeAnimating = false; }
 
@@ -193,8 +201,10 @@ public sealed partial class DockWindow
 
     private bool TryGetNativeGenieTarget(WindowInfo window, out DrawingPointF target)
     {
-        target = default;
-        return FindGenieTile(window) is { } tile && TryGetDockGenieTarget(tile, out target);
+        if (FindGenieTile(window) is { } tile && TryGetDockGenieTarget(tile, out target)) return true;
+        var glass = DockGlassRect;
+        target = new DrawingPointF(_dockLeft + glass.X + glass.Width / 2f, _dockTop + glass.Y + glass.Height / 2f);
+        return glass.Width > 0 && glass.Height > 0;
     }
 
     private Border? FindGenieTile(WindowInfo window)
@@ -214,9 +224,8 @@ public sealed partial class DockWindow
             now - old.At < 1150) return;
         if (_nativeGenieCapture is { } previous && previous.Identity != identity)
             Volatile.Write(ref _previousNativeGenieCapture, previous);
-        var task = _nativeGenieCaptureTask is { IsCompleted: false } || _visibleGenieCapture is { IsCompleted: false }
-            ? Task.FromResult<DockTransitionFrame?>(null)
-            : _nativeGenieCaptureTask = Task.Run(() => CaptureVisibleGenieFrame(identity));
+        if (_nativeGenieCaptureTask is { IsCompleted: false } || _visibleGenieCapture is { IsCompleted: false }) return;
+        var task = _nativeGenieCaptureTask = Task.Run(() => CaptureVisibleGenieFrame(identity));
         Volatile.Write(ref _nativeGenieCapture, new WarmGenieCapture(identity, bounds, now, task));
     }
 
@@ -226,7 +235,7 @@ public sealed partial class DockWindow
 
     private DockTransitionFrame? ReadWarmGenieFrame(PreviewWindowIdentity identity, PixelRect? bounds = null) =>
         identity.AllowsSnapshot && FindWarmGenieCapture(identity.Handle) is { } capture && capture.Identity == identity &&
-        (bounds is null || capture.Bounds == bounds) && Environment.TickCount64 - capture.At < 4500 &&
+        (bounds is null || SameGeniePlacement(capture.Bounds, bounds.Value)) && Environment.TickCount64 - capture.At < 4500 &&
         capture.Frame.IsCompletedSuccessfully ? capture.Frame.Result : null;
 
     private static bool SameGeniePlacement(PixelRect source, PixelRect actual) =>
@@ -264,7 +273,7 @@ public sealed partial class DockWindow
     private async Task<bool> PlayDockGenieAsync(PreviewWindowIdentity identity, DockTransitionFrame frame,
         DrawingPointF target, bool restoring, Func<bool>? nativeAction = null, Func<bool>? originUnchanged = null,
         bool isolatedMinimize = false, bool prepaintMinimize = false, uint? nativeEventTime = null,
-        Func<bool>? restoreSourceReady = null, bool usesSnapshot = true)
+        Func<bool>? restoreSourceReady = null, bool usesSnapshot = true, Border? inputTile = null)
     {
         var source = frame.Bounds;
         if (source.Width <= 0 || source.Height <= 0 ||
@@ -277,7 +286,7 @@ public sealed partial class DockWindow
                 source.Y + source.Height - 1);
         }
         var origin = new DrawingRectF(source.X, source.Y, source.Width, source.Height);
-        var layer = _dockGenieLayer = new LayeredDockArtwork(_hwnd, clickThrough: true);
+        var layer = _dockGenieLayer = new LayeredDockArtwork(0, clickThrough: true);
         _dockGenieIdentity = identity;
         var end = _dockGenieCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var nativeAnimation = !restoring && !isolatedMinimize && NativeWindowMotion.MinimizeAndRestoreEnabled();
@@ -285,6 +294,7 @@ public sealed partial class DockWindow
         var startedAt = restoring ? requestedAt : 0L;
         var landingAt = 0L;
         var restored = false;
+        var interrupted = false;
         var firstRealFrameAt = 0L;
         var sawTargetForeground = false;
         var requestedFocus = false;
@@ -292,6 +302,13 @@ public sealed partial class DockWindow
         bool StillOurRestore() => restoring && originUnchanged?.Invoke() != false && identity.Exists &&
             (restoreSourceReady?.Invoke() ?? DesktopThumbnail.IsMinimizedSource(identity.Handle));
 
+        _dockGenieTile = inputTile;
+        _interruptDockGenie = () =>
+        {
+            interrupted = true;
+            DisposeDockMinimizeMotion();
+            return restoring && !restored;
+        };
         try
         {
             if (prepaintMinimize && !layer.PresentGenie(origin, target, frame.Frame, 0)) return false;
@@ -300,7 +317,7 @@ public sealed partial class DockWindow
             _dockGenieFrames.Start();
             Render();
             await end.Task;
-            return restoring ? restored || !StillOurRestore() : true;
+            return !restoring || restored || interrupted || !StillOurRestore();
         }
         finally
         {
@@ -357,6 +374,11 @@ public sealed partial class DockWindow
                         {
                             if (!sawTargetForeground) layer.RaiseAboveWindows();
                             sawTargetForeground = true;
+                            if (OverlayWindow.IsLeftButtonDown())
+                            {
+                                DisposeDockMinimizeMotion();
+                                return;
+                            }
                             if (!SameGeniePlacement(source, actual))
                             {
                                 firstRealFrameAt = 0;
@@ -432,7 +454,11 @@ public sealed partial class DockWindow
 
     private static DockTransitionFrame? CaptureVisibleGenieFrame(PreviewWindowIdentity identity)
     {
-        try { return WindowPreviewFrame.CaptureForDockTransition(identity); }
+        try
+        {
+            var frame = WindowPreviewFrame.CaptureForDockTransition(identity);
+            return frame?.Frame.HasTransitionContent() == true ? frame : null;
+        }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException) { return null; }
     }
 
@@ -443,6 +469,8 @@ public sealed partial class DockWindow
         _dockGenieLayer?.Dispose();
         _dockGenieLayer = null;
         _dockGenieIdentity = default;
+        _dockGenieTile = null;
+        _interruptDockGenie = null;
         _dockGenieCompletion?.TrySetResult();
         _dockGenieCompletion = null;
     }

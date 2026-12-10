@@ -13,6 +13,7 @@ public sealed partial class DockWindow
     private IDisposable? _nativeMinimizeSubscription;
     private IDisposable? _nativeMinimizeForegroundSubscription;
     private IDisposable? _nativeDestroySubscription;
+    private DispatcherQueueTimer? _nativeGenieWarmTimer;
     private WindowInfo? _nativeMinimizeForeground;
     private long _nativeMinimizePrewarmAt;
     private readonly DockNativeMinimizeGate _nativeMinimizeGate = new();
@@ -20,12 +21,25 @@ public sealed partial class DockWindow
 
     private void SubscribeNativeDockMinimize(IEventManager events)
     {
+        var warmTimer = _nativeGenieWarmTimer = DispatcherQueue.CreateTimer();
+        warmTimer.Interval = TimeSpan.FromMilliseconds(900);
+        warmTimer.IsRepeating = false;
+        warmTimer.Tick += (_, _) =>
+        {
+            if (_nativeMinimizeForeground is { } foreground && MayAnimateNativeMinimize() &&
+                !OverlayWindow.IsLeftButtonDown()) WarmNativeDockGenie(foreground);
+        };
         _nativeMinimizeSubscription = events.Subscribe<WindowMinimizeStarted>(started =>
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.High, () => OnNativeMinimizeStarted(started)));
         _nativeDestroySubscription = events.Subscribe<WindowDestroyed>(destroyed =>
         {
-            if (destroyed.LastVisibleBounds is { } bounds)
-                DispatcherQueue.TryEnqueue(DispatcherQueuePriority.High, () => PlayNativeCloseAsync(destroyed, bounds));
+            if (destroyed.LastVisibleBounds is null && Volatile.Read(ref _dockGenieCompletion) is null) return;
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.High, () =>
+            {
+                if (_dockGenieIdentity.Handle == destroyed.Handle && _dockGenieIdentity.ThreadId == destroyed.ThreadId)
+                    DisposeDockMinimizeMotion();
+                if (destroyed.LastVisibleBounds is { } bounds) PlayNativeCloseAsync(destroyed, bounds);
+            });
         });
         _nativeMinimizeForegroundSubscription = events.Subscribe<ForegroundWindowChanged>(changed =>
             DispatcherQueue.TryEnqueue(() =>
@@ -34,6 +48,8 @@ public sealed partial class DockWindow
                 _nativeMinimizeForeground = changed.Window is { Type: WindowType.Application, ProcessId: > 0 } candidate &&
                     candidate.State != WindowState.Minimized ? candidate : null;
                 _nativeMinimizePrewarmAt = Environment.TickCount64 + 750;
+                warmTimer.Stop();
+                if (_nativeMinimizeForeground is not null && MayAnimateNativeMinimize()) warmTimer.Start();
             }));
     }
 
@@ -42,6 +58,8 @@ public sealed partial class DockWindow
         _nativeMinimizeSubscription?.Dispose();
         _nativeMinimizeForegroundSubscription?.Dispose();
         _nativeDestroySubscription?.Dispose();
+        _nativeGenieWarmTimer?.Stop();
+        _nativeGenieWarmTimer = null;
         _nativeMinimizeForeground = null;
         _nativeMinimizeEpoch++;
     }
@@ -65,7 +83,8 @@ public sealed partial class DockWindow
             return;
 
         var epoch = ++_nativeMinimizeEpoch;
-        var visibleBounds = OverlayWindow.TryGetWindowBounds(identity.Handle, out var bounds) ? bounds : (PixelRect?)null;
+        var visibleBounds = OverlayWindow.TryGetWindowBounds(identity.Handle, out var bounds) ? bounds :
+            started.LastVisibleBounds is { } last ? new PixelRect(last.X, last.Y, last.Width, last.Height) : (PixelRect?)null;
         try
         {
             if (!TryGetNativeGenieTarget(window, out var target)) return;
@@ -93,7 +112,7 @@ public sealed partial class DockWindow
     {
         var now = Environment.TickCount64;
         if (now < _nativeMinimizePrewarmAt || _nativeMinimizeForeground is not { } active ||
-            !MayAnimateNativeMinimize() || _minimizedGenieCapture is { IsCompleted: false } ||
+            !MayAnimateNativeMinimize() ||
             OverlayWindow.IsLeftButtonDown() ||
             !OverlayWindow.TryGetForegroundWindow(out var window, out var processId) ||
             processId != active.ProcessId ||
@@ -106,10 +125,12 @@ public sealed partial class DockWindow
         var buttons = (int)Math.Ceiling(180 * scale);
         var nearCaption = y >= bounds.Y && y < bounds.Y + caption &&
             x >= bounds.X + Math.Max(0, bounds.Width - buttons) && x < bounds.X + bounds.Width;
+        var overDock = _reveal >= .9 && x >= _dockLeft && x < _dockLeft + _dockWidth &&
+            y >= _dockTop && y < _dockTop + _dockHeight;
         // Maximizing or going full screen can change the rectangle without changing focus.
         // Refresh on geometry changes even when there is no visible caption.
-        if (!nearCaption && _nativeGenieCapture is { } capture &&
-            capture.Identity.Handle == window && bounds == capture.Bounds) return;
+        if (_nativeGenieCapture is { } capture && capture.Identity.Handle == window && bounds == capture.Bounds &&
+            (!nearCaption && !overDock || now - capture.At < 4000)) return;
 
         _nativeMinimizePrewarmAt = now + 750;
         WarmNativeDockGenie(active);

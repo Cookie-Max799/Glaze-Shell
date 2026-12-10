@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Window
     x:Class="GlazeShell.App.NetworkPanelWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -25,22 +25,19 @@
             <SolidColorBrush x:Key="GlazePopoverSelected" Color="#D8DFF3" />
             <SolidColorBrush x:Key="GlazePopoverTrack" Color="#75414C65" />
         </Grid.Resources>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="AdaptiveContent" VerticalAlignment="Top">
 
-        <TextBlock
-            Grid.Row="0"
-            Margin="0,0,0,10"
-            FontSize="18"
-            FontWeight="SemiBold"
-            Foreground="{StaticResource GlazePopoverPrimary}"
-            Text="Wi-Fi" />
 
-        <StackPanel Grid.Row="1" Spacing="3" Margin="0,0,0,14">
+        <Grid Margin="0,0,0,10">
+            <TextBlock Text="Wi-Fi" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"
+                Foreground="{StaticResource GlazePopoverPrimary}" />
+            <Button x:Name="RefreshButton" HorizontalAlignment="Right" Content="Обновить"
+                Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}"
+                Click="OnRefreshNetworks" />
+        </Grid>
+
+        <StackPanel Spacing="3" Margin="0,0,0,14">
             <TextBlock
                 x:Name="StatusText"
                 FontSize="13"
@@ -52,18 +49,14 @@
                 Foreground="{StaticResource GlazePopoverSecondary}" />
         </StackPanel>
 
-        <Grid Grid.Row="2">
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <Grid>
                 <ItemsControl x:Name="NetworksList" Margin="0,0,0,12">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Border
-                                Padding="12,10"
-                                Margin="0,0,0,6"
-                                Background="{StaticResource GlazePopoverCard}"
-                                BorderBrush="{StaticResource GlazePopoverBorder}"
-                                BorderThickness="1"
-                                CornerRadius="10">
+                            <Button Tag="{Binding}" Click="OnNetworkSelected" AutomationProperties.Name="{Binding AccessibleName}"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                Padding="12,8" Margin="0,0,0,5" Background="{StaticResource GlazePopoverCard}"
+                                BorderBrush="{StaticResource GlazePopoverBorder}" BorderThickness="1" CornerRadius="10">
                                 <StackPanel Spacing="3">
                                     <TextBlock
                                         FontSize="13"
@@ -76,11 +69,10 @@
                                         Foreground="{StaticResource GlazePopoverSecondary}"
                                         Text="{Binding Status}" />
                                 </StackPanel>
-                            </Border>
+                            </Button>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
-            </ScrollViewer>
 
             <TextBlock
                 x:Name="EmptyText"
@@ -93,8 +85,30 @@
                 Visibility="Collapsed" />
         </Grid>
 
+        <StackPanel Spacing="8">
+        <Border x:Name="ConnectionEditor" CornerRadius="10" Background="{StaticResource GlazePopoverCard}"
+            BorderBrush="{StaticResource GlazePopoverBorder}" BorderThickness="1" Padding="10" Visibility="Collapsed">
+            <StackPanel Spacing="7">
+                <TextBlock x:Name="SelectionText" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                    Foreground="{StaticResource GlazePopoverPrimary}" />
+                <PasswordBox x:Name="NetworkPassword" PlaceholderText="Пароль Wi-Fi" MaxLength="64"
+                    AutomationProperties.Name="Пароль Wi-Fi" PasswordRevealMode="Hidden"
+                    Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}"
+                    BorderBrush="{StaticResource GlazePopoverBorder}" />
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button x:Name="ConnectionButton" Content="Подключить" Click="OnApplyConnection"
+                        Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}" />
+                    <Button x:Name="OtherPasswordButton" Content="Другой пароль" Click="OnOtherPassword"
+                        Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}" />
+                    <Button Content="×" Click="OnCancelSelection" AutomationProperties.Name="Отмена"
+                        Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+        <TextBlock x:Name="ActionText" TextWrapping="Wrap" FontSize="12"
+            AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"
+            Foreground="{StaticResource GlazePopoverSecondary}" />
         <Button
-            Grid.Row="3"
             HorizontalAlignment="Stretch"
             HorizontalContentAlignment="Center"
             Background="{StaticResource GlazePopoverElevated}"
@@ -105,5 +119,8 @@
                 <TextBlock Foreground="{StaticResource GlazePopoverPrimary}" FontSize="12" Text="Параметры сети" />
             </StackPanel>
         </Button>
+        </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
     </Grid>
 </Window>

@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Window
     x:Class="GlazeShell.App.BluetoothPanelWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -25,22 +25,19 @@
             <SolidColorBrush x:Key="GlazePopoverSelected" Color="#D8DFF3" />
             <SolidColorBrush x:Key="GlazePopoverTrack" Color="#75414C65" />
         </Grid.Resources>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="AdaptiveContent" VerticalAlignment="Top">
 
-        <TextBlock
-            Grid.Row="0"
-            Margin="0,0,0,10"
-            FontSize="18"
-            FontWeight="SemiBold"
-            Foreground="{StaticResource GlazePopoverPrimary}"
-            Text="Bluetooth" />
 
-        <StackPanel Grid.Row="1" Spacing="3" Margin="0,0,0,14">
+        <Grid Margin="0,0,0,10">
+            <TextBlock Text="Bluetooth" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"
+                Foreground="{StaticResource GlazePopoverPrimary}" />
+            <Button x:Name="RadioButton" HorizontalAlignment="Right" Content="Включить" IsEnabled="False"
+                Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}"
+                Click="OnToggleRadio" />
+        </Grid>
+
+        <StackPanel Spacing="3" Margin="0,0,0,14">
             <TextBlock
                 x:Name="StatusText"
                 FontSize="13"
@@ -52,18 +49,14 @@
                 Foreground="{StaticResource GlazePopoverSecondary}" />
         </StackPanel>
 
-        <Grid Grid.Row="2">
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <Grid>
                 <ItemsControl x:Name="DevicesList" Margin="0,0,0,12">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Border
-                                Padding="12,10"
-                                Margin="0,0,0,6"
-                                Background="{StaticResource GlazePopoverCard}"
-                                BorderBrush="{StaticResource GlazePopoverBorder}"
-                                BorderThickness="1"
-                                CornerRadius="10">
+                            <Button Tag="{Binding}" Click="OnDeviceSelected" AutomationProperties.Name="{Binding AccessibleName}"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                Padding="12,8" Margin="0,0,0,5" Background="{StaticResource GlazePopoverCard}"
+                                BorderBrush="{StaticResource GlazePopoverBorder}" BorderThickness="1" CornerRadius="10">
                                 <StackPanel Spacing="3">
                                     <TextBlock
                                         FontSize="13"
@@ -76,11 +69,10 @@
                                         Foreground="{StaticResource GlazePopoverSecondary}"
                                         Text="{Binding Status}" />
                                 </StackPanel>
-                            </Border>
+                            </Button>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
-            </ScrollViewer>
 
             <TextBlock
                 x:Name="EmptyText"
@@ -93,8 +85,14 @@
                 Visibility="Collapsed" />
         </Grid>
 
+        <StackPanel Spacing="8">
+        <TextBlock x:Name="ActionText" TextWrapping="Wrap" FontSize="12"
+            AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"
+            Foreground="{StaticResource GlazePopoverSecondary}" />
+        <Button x:Name="DiscoverButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+            Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}"
+            Content="Поиск устройств" Click="OnDiscover" IsEnabled="False" />
         <Button
-            Grid.Row="3"
             HorizontalAlignment="Stretch"
             HorizontalContentAlignment="Center"
             Background="{StaticResource GlazePopoverElevated}"
@@ -105,5 +103,8 @@
                 <TextBlock Foreground="{StaticResource GlazePopoverPrimary}" FontSize="12" Text="Настройки Bluetooth" />
             </StackPanel>
         </Button>
+        </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
     </Grid>
 </Window>

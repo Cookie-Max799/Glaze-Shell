@@ -154,8 +154,11 @@ public sealed class WindowManagerTests
         });
         using var closedSubscription = events.Subscribe<WindowClosed>(window =>
         {
-            seen.Enqueue($"C:{window.Window.Title}");
-            if (string.Equals(window.Window.Title, title, StringComparison.Ordinal))
+            seen.Enqueue($"C:{window.Window.Id}:{window.Window.Title}");
+            // Windows can already have discarded the title during destruction. The
+            // identity carried by WindowClosed, not a mutable caption, is the contract.
+            if (opened.Task.IsCompletedSuccessfully &&
+                string.Equals(window.Window.Id, opened.Task.Result, StringComparison.Ordinal))
             {
                 closed.TrySetResult(window.Window.Id);
             }
@@ -171,6 +174,7 @@ public sealed class WindowManagerTests
         {
             var done = await Task.WhenAny(opened.Task, Task.Delay(EventTimeoutMilliseconds));
             Assert.AreEqual(opened.Task, done, $"The WindowOpened event was not raised in time. Seen: {string.Join(" | ", seen)}");
+            Assert.AreEqual(window.Id, await opened.Task);
         }
 
         var closedDone = await Task.WhenAny(closed.Task, Task.Delay(EventTimeoutMilliseconds));

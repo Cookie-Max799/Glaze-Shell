@@ -20,7 +20,11 @@ namespace GlazeShell.App;
 public sealed partial class NetworkPanelWindow : Window
 {
     private const int WidthDips = 340;
-    private const int HeightDips = 380;
+    private const int HeightDips = 438;
+    private long _openVersion;
+    private bool _operationInProgress;
+    private bool _loading;
+    private WiFiNetworkInfo? _selectedNetwork;
 
     /// <summary>
     /// Позиция прогрева: окно показывается далеко за пределами рабочего стола, чтобы
@@ -37,6 +41,7 @@ public sealed partial class NetworkPanelWindow : Window
     private const int PreloadMilliseconds = 320;
 
     private readonly ThemeApplicator _themes;
+    private readonly AdaptivePopupHeight _adaptiveHeight;
     private bool _closed;
     private bool _presented;
     private GlazeShell.Core.Theming.GlassBackdrop? _backdropSample;
@@ -60,6 +65,7 @@ public sealed partial class NetworkPanelWindow : Window
     {
         _themes = themes ?? throw new ArgumentNullException(nameof(themes));
         InitializeComponent();
+        _adaptiveHeight = new AdaptivePopupHeight(this, AdaptiveContent, Root.Padding, () => _themes.ReduceMotion);
         AppWindow.IsShownInSwitchers = false;
 
         if (AppWindow.Presenter is OverlappedPresenter presenter)
@@ -90,6 +96,7 @@ public sealed partial class NetworkPanelWindow : Window
         {
             _closed = true;
             _dismissTimer?.Stop();
+            HideConnectionEditor();
         };
     }
 
@@ -144,10 +151,13 @@ public sealed partial class NetworkPanelWindow : Window
     public void ClosePanel(bool immediate = false)
     {
         if (_closed) return;
+        _adaptiveHeight.Stop();
         var version = _anchor.BeginClose();
         if (version is null && (!immediate || !_presented)) return;
 
         _dismissTimer?.Stop();
+        HideConnectionEditor();
+        SetMessage(null);
         if (!_presented)
         {
             return;
@@ -180,6 +190,7 @@ public sealed partial class NetworkPanelWindow : Window
 
         var bounds = AppWindow.Position;
         AppWindow.Move(new PointInt32(bounds.X + deltaX, bounds.Y + deltaPx));
+        _adaptiveHeight.RequestMeasure();
     }
 
     private void DismissIfDeactivated()
@@ -231,9 +242,9 @@ public sealed partial class NetworkPanelWindow : Window
             _returnFocus = foreground;
 
         var width = (int)Math.Round(WidthDips * scale);
-        var height = (int)Math.Round(HeightDips * scale);
         var margin = (int)Math.Round(8 * scale);
         var x = Math.Clamp(iconX - (width / 2), screenLeft + margin, screenLeft + screenWidth - width - margin);
+        var height = _adaptiveHeight.InitialHeight(width, x, popupTop, scale);
         if (!_presented && _themes.TransparencyEnabled && !_themes.HighContrast)
             _backdropSample = GlazeShell.Windows.SystemStatus.ScreenLuminance.Sample(x, popupTop, width, height);
         PopupAnchorX = x;
@@ -242,6 +253,7 @@ public sealed partial class NetworkPanelWindow : Window
         _preparedHeight = Math.Max(1, height);
         Root.IsHitTestVisible = true;
         _presented = true;
+        _adaptiveHeight.Start();
         TopBarPopupMotion.Show(Root, _themes.ReduceMotion);
         _shownAtTick = Environment.TickCount64;
         Activate();
@@ -249,6 +261,7 @@ public sealed partial class NetworkPanelWindow : Window
         _dismissTimer?.Start();
         _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
 
+        _openVersion = version;
         await RefreshAsync(version);
         if (!_closed && _anchor.IsCurrent(version))
         {
@@ -256,40 +269,155 @@ public sealed partial class NetworkPanelWindow : Window
         }
     }
 
-    private async Task RefreshAsync(long version)
+    private async Task RefreshAsync(long version, bool scan = false)
     {
+        if (_closed || !_anchor.IsCurrent(version)) return;
+        _loading = true;
+        RefreshControls();
         StatusText.Text = "Проверка состояния…";
         SubtitleText.Text = string.Empty;
 
-        var state = await WiFiStatusProvider.GetStateAsync();
+        var state = await WiFiStatusProvider.GetStateAsync(scan: scan);
         if (_closed || !_anchor.IsCurrent(version)) return;
 
-        if (state.IsConnected)
-        {
-            StatusText.Text = $"Подключено: {state.ConnectedName}";
-            SubtitleText.Text = state.HasAdapter
-                ? "Доступные сети Wi-Fi"
-                : "Список сетей недоступен без разрешения Windows";
-        }
-        else
-        {
-            StatusText.Text = "Нет подключения";
-            SubtitleText.Text = state.HasAdapter
-                ? "Доступные сети Wi-Fi"
-                : "Список сетей недоступен без разрешения Windows";
-        }
+        StatusText.Text = state.IsConnected ? $"Подключено: {state.ConnectedName}" : "Нет подключения";
+        SubtitleText.Text = state.Error is not null ? "Доступ к Wi-Fi ограничен" : state.HasAdapter
+            ? "Выберите сеть для подключения или отключения"
+            : "Адаптер Wi-Fi не найден";
+        if (state.Error is not null && ActionText.Visibility == Visibility.Collapsed) SetMessage(state.Error);
 
-        NetworksList.ItemsSource = state.Networks
-            .Select(network => new
-            {
-                network.Name,
-                Status = network.IsConnected
-                    ? $"Подключено · сигнал {network.SignalPercent} %"
-                    : $"Сигнал {network.SignalPercent} %",
-            })
-            .ToList();
+        NetworksList.ItemsSource = state.Networks.Select(network =>
+            new NetworkRow(network, network.Name, Describe(network))).ToList();
 
         EmptyText.Visibility = state.Networks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        _loading = false;
+        RefreshControls();
+        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
+    }
+
+    private sealed record NetworkRow(WiFiNetworkInfo Network, string Name, string Status)
+    {
+        public string AccessibleName => $"{Name}, {Status}";
+    }
+
+    private static string Describe(WiFiNetworkInfo network)
+    {
+        var security = !network.IsSecure ? "Открытая" : network.Authentication switch
+        {
+            9 => "WPA3",
+            7 => "WPA2",
+            _ => "Защищённая",
+        };
+        var connection = network.IsConnected ? "Подключено · " : network.ProfileName is not null ? "Сохранена · " : "";
+        return $"{connection}{security} · сигнал {network.SignalPercent} %";
+    }
+
+    private async void OnRefreshNetworks(object sender, RoutedEventArgs e)
+    {
+        if (_operationInProgress || _loading) return;
+        HideConnectionEditor();
+        SetMessage(null);
+        await RefreshAsync(_openVersion, scan: true);
+    }
+
+    private void OnNetworkSelected(object sender, RoutedEventArgs e)
+    {
+        if (_operationInProgress || _loading || sender is not Button { Tag: NetworkRow row }) return;
+        HideConnectionEditor();
+        SetMessage(null);
+        _selectedNetwork = row.Network;
+        var network = row.Network;
+        SelectionText.Text = network.Name;
+        ConnectionEditor.Visibility = Visibility.Visible;
+        ConnectionButton.Content = network.IsConnected ? "Отключить" : "Подключить";
+        ConnectionButton.IsEnabled = network.IsConnected || network.CanConnect;
+        var showPassword = !network.IsConnected && network.CanEnterPassword && network.ProfileName is null;
+        NetworkPassword.Visibility = showPassword ? Visibility.Visible : Visibility.Collapsed;
+        OtherPasswordButton.Visibility = !network.IsConnected && network.CanEnterPassword && network.ProfileName is not null
+            ? Visibility.Visible : Visibility.Collapsed;
+        if (showPassword) NetworkPassword.Focus(FocusState.Programmatic);
+        else ConnectionEditor.StartBringIntoView();
+        if (!network.IsConnected && !network.CanConnect)
+            SetMessage("Эта сеть требует профиль или корпоративные данные. Откройте параметры сети Windows.");
+    }
+
+    private void OnOtherPassword(object sender, RoutedEventArgs e)
+    {
+        if (_operationInProgress) return;
+        NetworkPassword.Visibility = Visibility.Visible;
+        OtherPasswordButton.Visibility = Visibility.Collapsed;
+        NetworkPassword.Focus(FocusState.Programmatic);
+    }
+
+    private void OnCancelSelection(object sender, RoutedEventArgs e)
+    {
+        if (_operationInProgress) return;
+        HideConnectionEditor();
+        SetMessage(null);
+    }
+
+    private async void OnApplyConnection(object sender, RoutedEventArgs e)
+    {
+        if (_selectedNetwork is not { } network || _operationInProgress || _loading) return;
+        var askPassword = NetworkPassword.Visibility == Visibility.Visible;
+        string? password = askPassword ? NetworkPassword.Password : null;
+        if (askPassword && password is not { Length: > 0 })
+        {
+            SetMessage("Введите пароль Wi-Fi.");
+            NetworkPassword.Focus(FocusState.Programmatic);
+            return;
+        }
+
+        NetworkPassword.Password = string.Empty;
+        var version = _openVersion;
+        _operationInProgress = true;
+        RefreshControls();
+        SetMessage(network.IsConnected ? "Отключение…" : "Подключение…");
+        string? error;
+        try
+        {
+            var operation = network.IsConnected
+                ? WiFiStatusProvider.DisconnectAsync(network, CancellationToken.None)
+                : WiFiStatusProvider.ConnectAsync(network, password, CancellationToken.None);
+            password = null;
+            error = await operation;
+        }
+        finally
+        {
+            _operationInProgress = false;
+            if (!_closed) RefreshControls();
+        }
+
+        if (_closed || !_anchor.WantsOpen) return;
+        if (_anchor.IsCurrent(version))
+        {
+            SetMessage(error ?? (network.IsConnected ? "Сеть отключена." : "Сеть подключена."));
+            if (error is null) HideConnectionEditor();
+        }
+        await RefreshAsync(_openVersion);
+    }
+
+    private void HideConnectionEditor()
+    {
+        NetworkPassword.Password = string.Empty;
+        ConnectionEditor.Visibility = Visibility.Collapsed;
+        _selectedNetwork = null;
+    }
+
+    private void SetMessage(string? text)
+    {
+        ActionText.Text = text ?? string.Empty;
+        ActionText.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void RefreshControls()
+    {
+        var idle = !_operationInProgress && !_loading;
+        RefreshButton.IsEnabled = idle;
+        NetworksList.IsHitTestVisible = idle;
+        ConnectionEditor.IsHitTestVisible = idle;
+        if (_selectedNetwork is { } network)
+            ConnectionButton.IsEnabled = idle && (network.IsConnected || network.CanConnect);
     }
 
     private void OnOpenSettings(object sender, RoutedEventArgs e)

@@ -41,6 +41,28 @@ public sealed class LayeredDockArtworkTests
     }
 
     [TestMethod]
+    public void DesktopDragMakesPaintedArtworkPassThroughToTheDockUntilTheDragEnds()
+    {
+        const int transparentInputStyle = 0x20;
+        using var owner = new Win32TestWindow("Glaze layered drop test owner");
+        using var artwork = new LayeredDockArtwork(owner.Handle);
+        artwork.OwnsInputAt = (_, _) => true;
+        artwork.SetInputTransparent(true);
+        Assert.IsTrue(artwork.Present(new PixelRect(10, 20, 1, 1), [255, 255, 255, 255]));
+        var point = Position(10, 20);
+        Assert.AreEqual((nint)(-1), SendMessageW(artwork.Handle, 0x0084, 0, point));
+        Assert.AreNotEqual(nint.Zero, User32.GetWindowLongPtr(artwork.Handle, User32.GwlExStyle) & transparentInputStyle);
+
+        artwork.SetInputTransparent(false);
+        Assert.AreEqual((nint)1, SendMessageW(artwork.Handle, 0x0084, 0, point));
+        Assert.AreEqual(nint.Zero, User32.GetWindowLongPtr(artwork.Handle, User32.GwlExStyle) & transparentInputStyle);
+
+        artwork.SetInputTransparent(true);
+        Assert.AreEqual((nint)(-1), SendMessageW(artwork.Handle, 0x0084, 0, point));
+        Assert.AreNotEqual(nint.Zero, User32.GetWindowLongPtr(artwork.Handle, User32.GwlExStyle) & transparentInputStyle);
+    }
+
+    [TestMethod]
     public void GeniePresentsTheCroppedFrameAtItsScreenPosition()
     {
         using var owner = new Win32TestWindow("Glaze cropped Genie test");

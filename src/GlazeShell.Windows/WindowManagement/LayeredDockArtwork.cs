@@ -9,11 +9,13 @@ namespace GlazeShell.Windows.WindowManagement;
 
 public sealed class LayeredDockArtwork : IDisposable
 {
+    private const int TransparentInputStyle = 0x20;
     private readonly nint _owner;
     private readonly bool _clickThrough;
     private readonly SubclassProcedure _procedure;
     private nint _window;
     private NativeFileDragHover? _fileDragHover;
+    private bool _inputTransparent;
     private nint _dc;
     private nint _bitmap;
     private nint _original;
@@ -37,6 +39,16 @@ public sealed class LayeredDockArtwork : IDisposable
     public Func<int, int, bool>? CanDropFile { get; set; }
     public Func<int, int, IReadOnlyList<string>, bool>? DropFiles { get; set; }
     public string? FileDropCaption { get; set; }
+
+    public void SetInputTransparent(bool transparent)
+    {
+        if (_clickThrough || _inputTransparent == transparent) return;
+        _inputTransparent = transparent;
+        if (_window == 0) return;
+        var style = User32.GetWindowLongPtr(_window, User32.GwlExStyle);
+        var updated = transparent ? style | TransparentInputStyle : style & ~TransparentInputStyle;
+        _ = User32.SetWindowLongPtr(_window, User32.GwlExStyle, updated);
+    }
 
     public bool Present(PixelRect bounds, byte[] premultipliedBgra, byte opacity = 255, bool refreshPixels = true)
     {
@@ -86,10 +98,19 @@ public sealed class LayeredDockArtwork : IDisposable
         {
             _window = User32.CreateWindowExW(
                 (uint)(User32.WsExToolWindow | User32.WsExTopmost | User32.WsExNoActivate) | 0x0008_0000u |
-                (_clickThrough ? 0x20u : 0),
+                (_clickThrough || _inputTransparent ? TransparentInputStyle : 0u),
                 "STATIC", string.Empty, 0x8000_0100, bounds.X, bounds.Y,
                 bounds.Width, bounds.Height, _owner, 0, 0, 0);
             if (_window == 0) return false;
+            if (_clickThrough)
+            {
+                var noFrame = Dwmapi.DwmNcrpDisabled;
+                var noTransitions = 1;
+                var noBorder = Dwmapi.DwmColorNone;
+                _ = Dwmapi.DwmSetWindowAttribute(_window, Dwmapi.DwmwaNcRenderingPolicy, ref noFrame, sizeof(int));
+                _ = Dwmapi.DwmSetWindowAttribute(_window, Dwmapi.DwmwaTransitionsForceDisabled, ref noTransitions, sizeof(int));
+                _ = Dwmapi.DwmSetWindowAttribute(_window, Dwmapi.DwmwaBorderColor, ref noBorder, sizeof(int));
+            }
             if (!SetWindowSubclass(_window, _procedure, 1, 0))
             {
                 _ = User32.DestroyWindow(_window);
@@ -138,7 +159,7 @@ public sealed class LayeredDockArtwork : IDisposable
             var y = unchecked((short)(((long)lParam >> 16) & 0xFFFF));
             // STATIC does not provide predictable client hit testing for a
             // layered icon. Claim the painted icon explicitly, not the canvas.
-            if (_clickThrough) return -1;
+            if (_clickThrough || _inputTransparent) return -1;
             if (OwnsInputAt is { } owns) return owns(x, y) ? 1 : -1;
         }
         if (message == 0x0020 && !_clickThrough && OwnsInputAt is not null &&

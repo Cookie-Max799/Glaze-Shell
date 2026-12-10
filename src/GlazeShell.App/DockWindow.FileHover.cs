@@ -39,6 +39,7 @@ public sealed partial class DockWindow
 
     private void InitializeFileDragHover()
     {
+        DesktopFileDrag.ActiveChanged += OnDesktopFileDragChanged;
         Root.AllowDrop = true;
         Root.AddHandler(UIElement.DragEnterEvent, new DragEventHandler(OnFileDragOverDock), true);
         Root.AddHandler(UIElement.DragOverEvent, new DragEventHandler(OnFileDragOverDock), true);
@@ -51,6 +52,13 @@ public sealed partial class DockWindow
             SetRecycleDropCaption(e, show: false);
         };
         Root.AddHandler(UIElement.DropEvent, new DragEventHandler(OnFileDropOnDock), true);
+    }
+
+    private void OnDesktopFileDragChanged(bool active)
+    {
+        _dockArtwork?.SetInputTransparent(active);
+        _lastCursorX = null;
+        if (!active) HideRecycleHint();
     }
 
     private void OnFileDragOverDock(object sender, DragEventArgs e)
@@ -70,7 +78,6 @@ public sealed partial class DockWindow
     {
         if (show)
         {
-            e.DragUIOverride.Caption = RecycleDropCaption;
             e.DragUIOverride.IsCaptionVisible = false;
             e.DragUIOverride.IsGlyphVisible = false;
             _recycleCaptionVisible = true;
@@ -395,6 +402,7 @@ public sealed partial class DockWindow
 
     private void DisposeFileDragSelector()
     {
+        DesktopFileDrag.ActiveChanged -= OnDesktopFileDragChanged;
         ResetFileDragHover();
         _fileSelector?.Close();
         _fileSelector = null;

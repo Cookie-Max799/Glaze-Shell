@@ -1,80 +1,45 @@
 using System.Runtime.InteropServices;
-using Windows.Devices.WiFi;
 using Windows.Networking.Connectivity;
 
 namespace GlazeShell.Windows.SystemStatus;
 
-/// <summary>Доступная Wi-Fi-сеть: имя (SSID) и уровень сигнала в процентах.</summary>
-public readonly record struct WiFiNetworkInfo(string Name, int SignalPercent, bool IsConnected);
+public readonly record struct WiFiNetworkInfo(
+    string Name, int SignalPercent, bool IsConnected, Guid AdapterId,
+    string SsidHex, string? ProfileName, uint Authentication, uint Cipher, bool IsSecure, bool IsConnectable)
+{
+    public bool CanEnterPassword => IsConnectable && IsSecure && (Authentication is 7 or 9) && Cipher == 4;
+    public bool CanConnect => IsConnectable && (ProfileName is not null || !IsSecure || CanEnterPassword);
+}
 
-/// <summary>Состояние Wi-Fi: подключение и список видимых сетей.</summary>
-public readonly record struct WiFiState(bool HasAdapter, bool IsConnected, string? ConnectedName, IReadOnlyList<WiFiNetworkInfo> Networks);
+public readonly record struct WiFiState(
+    bool HasAdapter, bool IsConnected, string? ConnectedName, IReadOnlyList<WiFiNetworkInfo> Networks,
+    string? Error = null);
 
-/// <summary>
-/// Читает состояние Wi-Fi и список доступных сетей. Список берётся из Windows.Devices.WiFi
-/// с явным запросом доступа: без разрешения Windows возвращает только состояние текущего
-/// подключения, а панель показывает его и предлагает системные настройки.
-/// </summary>
 public static class WiFiStatusProvider
 {
-    /// <summary>Состояние Wi-Fi и доступные сети. Ошибки Windows не пробрасываются наружу.</summary>
-    public static async Task<WiFiState> GetStateAsync(CancellationToken cancellationToken = default)
-    {
-        var (connected, connectedName) = GetCurrentConnection();
+    public static Task<WiFiState> GetStateAsync(bool scan = false, CancellationToken cancellationToken = default) =>
+        Task.Run(() => NativeWiFi.GetState(scan, cancellationToken), cancellationToken);
 
-        try
-        {
-            if (await WiFiAdapter.RequestAccessAsync() != WiFiAccessStatus.Allowed)
-            {
-                return new WiFiState(false, connected, connectedName, []);
-            }
+    public static Task<string?> ConnectAsync(WiFiNetworkInfo network, string? password, CancellationToken token) =>
+        Task.Run(() => NativeWiFi.ConnectAsync(network, password, token), token);
 
-            var adapters = await WiFiAdapter.FindAllAdaptersAsync();
-            var adapter = adapters.Count > 0 ? adapters[0] : null;
+    public static Task<string?> DisconnectAsync(WiFiNetworkInfo network, CancellationToken token) =>
+        Task.Run(() => NativeWiFi.DisconnectAsync(network, token), token);
 
-            if (adapter is null)
-            {
-                return new WiFiState(false, connected, connectedName, []);
-            }
-
-            await adapter.ScanAsync();
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var networks = adapter.NetworkReport.AvailableNetworks
-                .GroupBy(network => network.Ssid)
-                .Where(group => !string.IsNullOrWhiteSpace(group.Key))
-                .Select(group => group.OrderByDescending(network => network.SignalBars).First())
-                .Select(network => new WiFiNetworkInfo(
-                    network.Ssid,
-                    Math.Clamp((int)network.SignalBars * 25, 0, 100),
-                    string.Equals(network.Ssid, connectedName, StringComparison.Ordinal)))
-                .OrderByDescending(network => network.IsConnected)
-                .ThenByDescending(network => network.SignalPercent)
-                .ThenBy(network => network.Name, StringComparer.CurrentCulture)
-                .ToList();
-
-            return new WiFiState(true, connected, connectedName, networks);
-        }
-        catch (Exception exception) when (exception is COMException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            return new WiFiState(false, connected, connectedName, []);
-        }
-    }
-
-    /// <summary>Текущее Wi-Fi-подключение: есть ли оно и имя сети.</summary>
     public static (bool Connected, string? Name) GetCurrentConnection()
     {
         try
         {
             var profile = NetworkInformation.GetInternetConnectionProfile();
-
             if (profile is null || !profile.IsWlanConnectionProfile)
-            {
-                return (false, null);
-            }
+                profile = NetworkInformation.GetConnectionProfiles()
+                    .FirstOrDefault(p => p.IsWlanConnectionProfile &&
+                        p.GetNetworkConnectivityLevel() is not NetworkConnectivityLevel.None);
+            if (profile is null) return (false, null);
 
-            var connected = profile.GetNetworkConnectivityLevel() is not NetworkConnectivityLevel.None;
-            return (connected, profile.ProfileName);
+            // A profile name need not be the same as the SSID.
+            var name = profile.WlanConnectionProfileDetails?.GetConnectedSsid() ?? profile.ProfileName;
+            return (profile.GetNetworkConnectivityLevel() is not NetworkConnectivityLevel.None, name);
         }
         catch (Exception exception) when (exception is COMException or UnauthorizedAccessException or InvalidOperationException)
         {

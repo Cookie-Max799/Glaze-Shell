@@ -130,6 +130,22 @@ public sealed class NativeFileDragHoverTests
         Assert.AreEqual(0, data.Reads);
     }
 
+    [TestMethod]
+    public void AcceptedRecycleDropKeepsNativeCaptionSuppressedUntilTheDragEnds()
+    {
+        var data = new FileDropData([@"C:\temp\file.txt"]);
+        var target = new NativeFileDragHover.DropTarget(_ => { }, (_, _) => true,
+            (_, _, _) => true, "Переместить в корзину");
+        uint effect = 1u;
+
+        target.DragEnter(data, 0, default, ref effect);
+        target.Drop(data, 0, default, ref effect);
+
+        Assert.AreEqual(1u, effect);
+        Assert.HasCount(1, data.Captions);
+        Assert.AreEqual((8, string.Empty), data.Captions[0]);
+    }
+
     private sealed class FileDropData(string[] paths) : IDataObject
     {
         public int Reads { get; private set; }

@@ -41,7 +41,7 @@ public sealed class WindowEventMonitorTests
     [TestMethod]
     public void NativeMinimizePublishesTimestampAndExactWindowWithoutConsumingTheEvent()
     {
-        using var fixture = new Win32TestWindow("Native minimize event fixture");
+        const string title = "Native minimize event fixture";
         var events = CreateEvents();
         using var monitor = new WindowEventMonitor(events, skipOwnProcess: false);
         if (!monitor.Start())
@@ -50,6 +50,13 @@ public sealed class WindowEventMonitorTests
             return;
         }
 
+        var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var subscribedOpen = events.Subscribe<WindowOpened>(value =>
+        {
+            if (value.Window.Title == title) shown.TrySetResult();
+        });
+        using var fixture = new Win32TestWindow(title);
+        Assert.IsTrue(shown.Task.Wait(TimeSpan.FromSeconds(4)), "No native window-open signal was delivered.");
         var started = new TaskCompletionSource<WindowMinimizeStarted>(TaskCreationOptions.RunContinuationsAsynchronously);
         var state = new TaskCompletionSource<WindowStateChanged>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var subscribed = events.Subscribe<WindowMinimizeStarted>(value =>
@@ -65,6 +72,7 @@ public sealed class WindowEventMonitorTests
         Assert.IsTrue(started.Task.Wait(TimeSpan.FromSeconds(4)), "No native minimize-start signal was delivered.");
         Assert.IsTrue(state.Task.Wait(TimeSpan.FromSeconds(4)), "The existing window-state event must still be delivered.");
         Assert.AreEqual(Environment.ProcessId, started.Task.Result.Window.ProcessId);
+        Assert.IsTrue(started.Task.Result.LastVisibleBounds is { Width: > 0, Height: > 0 });
         Assert.IsLessThan(4000u, unchecked((uint)Environment.TickCount - started.Task.Result.EventTime));
         Assert.IsTrue(User32.IsIconic(fixture.Handle));
     }

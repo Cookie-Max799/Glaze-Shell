@@ -227,8 +227,10 @@ internal sealed class WindowEventMonitor : IDisposable
                 break;
 
             case User32.EventSystemMinimizestart:
-                if (childId == 0) _closeCandidates.Remove(hwnd);
-                PublishState(hwnd, WindowState.Minimized, childId == 0 ? eventTime : null);
+                Rectangle? minimizedBounds = null;
+                if (childId == 0 && _closeCandidates.Remove(hwnd, out var minimized) && minimized.ThreadId == eventThread)
+                    minimizedBounds = minimized.Bounds;
+                PublishState(hwnd, WindowState.Minimized, childId == 0 ? eventTime : null, minimizedBounds);
                 break;
 
             case User32.EventSystemMinimizeend:
@@ -280,7 +282,7 @@ internal sealed class WindowEventMonitor : IDisposable
         }
     }
 
-    private void PublishState(nint hwnd, WindowState state, uint? minimizeTime = null)
+    private void PublishState(nint hwnd, WindowState state, uint? minimizeTime = null, Rectangle? minimizeBounds = null)
     {
         var window = NativeWindowEnumerator.Read(hwnd, includeProcess: false) ?? _known.GetValueOrDefault(hwnd);
 
@@ -303,7 +305,7 @@ internal sealed class WindowEventMonitor : IDisposable
             window.MonitorId);
 
         _known[hwnd] = window;
-        if (minimizeTime is { } time) Publish(new WindowMinimizeStarted(window, time));
+        if (minimizeTime is { } time) Publish(new WindowMinimizeStarted(window, time, minimizeBounds));
         Publish(new WindowStateChanged(window));
     }
 

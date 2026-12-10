@@ -47,9 +47,11 @@ public static class FileExplorer
         using var request = Process.Start(CreateOpenRequest());
     }
 
-    public static void OpenDownloads()
+    public static void OpenDownloads(bool requestMinimized = false)
     {
-        using var request = Process.Start(CreateOpenRequest(DownloadsTarget));
+        var startInfo = CreateOpenRequest(DownloadsTarget);
+        if (requestMinimized) startInfo.WindowStyle = ProcessWindowStyle.Minimized;
+        using var request = Process.Start(startInfo);
     }
 
     public static Task<IReadOnlyList<WindowInfo>?> FindDownloadsWindowsAsync() => Task.Run(() =>

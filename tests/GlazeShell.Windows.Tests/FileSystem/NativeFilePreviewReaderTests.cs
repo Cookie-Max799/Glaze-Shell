@@ -34,7 +34,14 @@ public sealed class NativeFilePreviewReaderTests
 
         try
         {
-            Directory.CreateDirectory(Path.Combine(path, "inner"));
+            var inner = Directory.CreateDirectory(Path.Combine(path, "inner"));
+            File.WriteAllText(Path.Combine(inner.FullName, "nested.txt"), "nested");
+            var hidden = Path.Combine(path, "hidden.txt");
+            File.WriteAllText(hidden, "hidden");
+            File.SetAttributes(hidden, FileAttributes.Hidden);
+            var system = Path.Combine(path, "system.txt");
+            File.WriteAllText(system, "system");
+            File.SetAttributes(system, FileAttributes.System);
             File.WriteAllText(Path.Combine(path, "a.txt"), "a");
             File.WriteAllText(Path.Combine(path, "b.txt"), "b");
 
@@ -94,6 +101,12 @@ public sealed class NativeFilePreviewReaderTests
 
             Assert.AreEqual("привет", reader.Read(utf8)?.Content);
             Assert.AreEqual("мир", reader.Read(utf16)?.Content);
+            var utf16Be = Path.Combine(path, "utf16-be.txt");
+            File.WriteAllBytes(utf16Be, [.. Encoding.BigEndianUnicode.GetPreamble(), .. Encoding.BigEndianUnicode.GetBytes("世界")]);
+            Assert.AreEqual("世界", reader.Read(utf16Be)?.Content);
+            var empty = Path.Combine(path, "empty.txt");
+            File.WriteAllText(empty, string.Empty);
+            Assert.AreEqual(string.Empty, reader.Read(empty)?.Content);
         }
         finally
         {

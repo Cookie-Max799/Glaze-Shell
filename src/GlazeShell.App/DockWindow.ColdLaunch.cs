@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using GlazeShell.Core.Discovery;
 using GlazeShell.Core.Display;
+using GlazeShell.Core.Models;
 using GlazeShell.Windows.Switching;
 using GlazeShell.Windows.WindowManagement;
 using Microsoft.UI.Xaml.Controls;
@@ -10,6 +11,9 @@ namespace GlazeShell.App;
 public sealed partial class DockWindow
 {
     private Task<DockTransitionFrame?>? _minimizedGenieCapture;
+
+    private Task<bool> TryAnimateNewDownloadsAsync(Border tile, WindowInfo window) =>
+        TryAnimateDockRestoreAsync(FindGenieTile(window) ?? tile, window);
 
     private Task<ApplicationLaunchResult> LaunchWithDockMotionAsync(Border tile, Func<Task<ApplicationLaunchResult>> launch)
     {
@@ -38,7 +42,11 @@ public sealed partial class DockWindow
         if (_minimizedGenieCapture is { IsCompleted: false }) return null;
         var capture = _minimizedGenieCapture = Task.Run(() =>
         {
-            try { return WindowPreviewFrame.CaptureMinimizedForDockTransition(window); }
+            try
+            {
+                var frame = WindowPreviewFrame.CaptureMinimizedForDockTransition(window);
+                return frame?.Frame.HasTransitionContent() == true ? frame : null;
+            }
             catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
             {
                 return null;

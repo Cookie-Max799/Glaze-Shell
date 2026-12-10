@@ -27,6 +27,7 @@ public sealed class QuickSettingsViewModel : INotifyPropertyChanged
     private bool _isVolumeAvailable;
     private double _volumePercent;
     private bool _isMuted;
+    private AudioEndpointKind _outputKind = AudioEndpointKind.Unknown;
     private ThemeMode _themeMode;
     private bool _trackVolumeAlways;
 
@@ -127,7 +128,7 @@ public sealed class QuickSettingsViewModel : INotifyPropertyChanged
     }
 
     /// <summary>Глиф кнопки «без звука»: динамик или перечёркнутый динамик.</summary>
-    public string VolumeGlyph => _isMuted ? "\uE74F" : "\uE767";
+    public string VolumeGlyph => AudioEndpointMixer.DefaultOutputGlyph(_outputKind, _isMuted);
 
     /// <summary>Подпись уровня: проценты или «Выключен».</summary>
     public string VolumeLabel => _isMuted
@@ -219,13 +220,15 @@ public sealed class QuickSettingsViewModel : INotifyPropertyChanged
             return;
         }
 
-        if (!_volume.TryGetVolume(out var percent, out var muted))
+        if (!_volume.TryGetVolume(out var percent, out var muted, out var kind))
         {
             IsVolumeAvailable = false;
+            SetOutputKind(AudioEndpointKind.Unknown);
             return;
         }
 
         IsVolumeAvailable = true;
+        SetOutputKind(kind);
 
         // Пока идёт перетаскивание, ползунок уже показывает это значение: перезаписывать
         // его тем же числом не нужно, иначе курсор «дёргался» бы.
@@ -247,6 +250,13 @@ public sealed class QuickSettingsViewModel : INotifyPropertyChanged
         }
 
         _volumeInitialized = true;
+    }
+
+    private void SetOutputKind(AudioEndpointKind kind)
+    {
+        if (_outputKind == kind) return;
+        _outputKind = kind;
+        OnPropertyChanged(nameof(VolumeGlyph));
     }
 
     public void Dispose() => _volume.Dispose();

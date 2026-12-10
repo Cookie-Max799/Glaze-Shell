@@ -111,12 +111,13 @@ internal sealed class UserDataDirectory
         {
             if (!LocalFileGuard.IsRegularDirectory(directory)) Directory.CreateDirectory(directory);
             _ = LocalFileGuard.IsRegularFile(path);
-            var payload = Utf8WithoutBom.GetBytes(content);
-
             using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 ownsTemporary = true;
-                stream.Write(payload, 0, payload.Length);
+                using (var writer = new StreamWriter(stream, Utf8WithoutBom, bufferSize: Math.Clamp(content.Length, 128, 4096), leaveOpen: true))
+                {
+                    writer.Write(content);
+                }
                 stream.Flush(flushToDisk: true);
             }
 

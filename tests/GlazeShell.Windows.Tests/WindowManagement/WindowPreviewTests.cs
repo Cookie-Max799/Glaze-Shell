@@ -27,6 +27,23 @@ public sealed class WindowPreviewTests
     }
 
     [TestMethod]
+    [DataRow((byte)0)]
+    [DataRow((byte)255)]
+    public void EmptyClientAreaWithAVisibleTitleBarIsNotUsedForGenie(byte background)
+    {
+        const int size = 90;
+        var pixels = new byte[size * size * 4];
+        Array.Fill(pixels, background);
+        Array.Fill(pixels, (byte)90, 0, size * 5 * 4);
+        var frame = new WindowPreviewFrame(size, size, pixels);
+        Assert.IsTrue(WindowPreviewFrame.HasImage(pixels));
+        Assert.IsFalse(frame.HasTransitionContent());
+
+        Array.Fill(pixels, (byte)32, size * 24 * 4, size * 16 * 4);
+        Assert.IsTrue(frame.HasTransitionContent());
+    }
+
+    [TestMethod]
     public void LiveThumbnailCanHideAndReappearWithUpdatedSourceDimensions()
     {
         using var source = new Win32TestWindow("Thumbnail source");

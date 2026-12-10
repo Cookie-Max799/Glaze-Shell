@@ -108,16 +108,24 @@ public sealed class NativeFileDragHover : IDisposable
         {
             var accepted = EffectAt(position, effect);
             effect = 0;
-            SetActive(false);
-            if (accepted == 0 || dropped is null) return 0;
             try
             {
+                if (accepted == 0 || dropped is null) return 0;
                 var paths = ReadDropPaths(data);
                 if (paths.Length > 0 && dropped(position.X, position.Y, paths)) effect = accepted;
             }
             catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
             {
                 System.Diagnostics.Trace.WriteLine($"GlazeShell.Dock: native drop failed. {exception}");
+            }
+            finally
+            {
+                if (effect != 0)
+                {
+                    _dragImage?.Complete(data, position);
+                    _captionApplied = false;
+                }
+                SetActive(false);
             }
             return 0;
         }
@@ -173,12 +181,11 @@ public sealed class NativeFileDragHover : IDisposable
                 ClearCaption();
                 return;
             }
-            if (_captionData is null || _captionRejected) return;
-            if (!_captionApplied)
+            if (_captionData is null) return;
+            if (!_captionApplied && !_captionRejected)
             {
                 _captionApplied = NativeDropCaption.TrySet(_captionData, suppress: true);
                 _captionRejected = !_captionApplied;
-                if (!_captionApplied) return;
             }
             if (!_dragImageTried)
             {

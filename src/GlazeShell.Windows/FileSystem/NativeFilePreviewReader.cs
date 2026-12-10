@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Enumeration;
 using System.Text;
 using GlazeShell.Core.Interfaces;
 using GlazeShell.Core.Preview;
@@ -50,7 +51,7 @@ public sealed class NativeFilePreviewReader : IFilePreviewReader
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
-            Trace.WriteLine($"GlazeShell.Preview: reading '{path}' failed. {exception}");
+            Trace.WriteLine($"GlazeShell.Preview: reading failed ({exception.GetType().Name}).");
             return null;
         }
     }
@@ -62,7 +63,9 @@ public sealed class NativeFilePreviewReader : IFilePreviewReader
         var count = 0;
         var truncated = false;
 
-        foreach (var info in directory.EnumerateFileSystemInfos("*", CreateOptions()))
+        // Only the count is needed. Avoid allocating a FileSystemInfo and its path for every item.
+        var entries = new FileSystemEnumerable<bool>(directory.FullName, static (ref FileSystemEntry _) => true, CreateOptions());
+        foreach (var _ in entries)
         {
             if (count >= MaxFolderItems)
             {
@@ -128,27 +131,15 @@ public sealed class NativeFilePreviewReader : IFilePreviewReader
         var toRead = (int)Math.Min(stream.Length, MaxTextBytes);
         var buffer = new byte[toRead];
 
-        var offset = 0;
-
-        while (offset < toRead)
-        {
-            var read = stream.Read(buffer, offset, toRead - offset);
-
-            if (read <= 0)
-            {
-                break;
-            }
-
-            offset += read;
-        }
-
-        if (!LooksLikeText(buffer, offset, out var bomLength))
+        var length = stream.ReadAtLeast(buffer, toRead, false);
+        var bytes = buffer.AsSpan(0, length);
+        if (!LooksLikeText(bytes, out var bomLength))
         {
             return null;
         }
 
-        var encoding = DetectEncoding(buffer, bomLength);
-        var text = encoding.GetString(buffer, bomLength, offset - bomLength);
+        var encoding = DetectEncoding(bytes, bomLength);
+        var text = encoding.GetString(bytes[bomLength..]);
         var truncated = stream.Length > toRead;
 
         if (text.Length > MaxTextCharacters)
@@ -165,47 +156,36 @@ public sealed class NativeFilePreviewReader : IFilePreviewReader
     /// (двоичный файл с текстовым расширением). Кодировки без BOM (например UTF-16 без
     /// метки) распознаются как двоичные — это ограничение базового слайса.
     /// </summary>
-    private static bool LooksLikeText(byte[] buffer, int length, out int bomLength)
+    private static bool LooksLikeText(ReadOnlySpan<byte> buffer, out int bomLength)
     {
         bomLength = 0;
 
-        if (length >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF)
+        if (buffer.Length >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF)
         {
             bomLength = 3;
             return true;
         }
 
-        if (length >= 2 && buffer[0] == 0xFF && buffer[1] == 0xFE)
+        if (buffer.Length >= 2 && buffer[0] == 0xFF && buffer[1] == 0xFE)
         {
             bomLength = 2;
             return true;
         }
 
-        if (length >= 2 && buffer[0] == 0xFE && buffer[1] == 0xFF)
+        if (buffer.Length >= 2 && buffer[0] == 0xFE && buffer[1] == 0xFF)
         {
             bomLength = 2;
             return true;
         }
 
-        var probe = Math.Min(length, ProbeBytes);
-
-        for (var index = 0; index < probe; index++)
-        {
-            if (buffer[index] == 0)
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return !buffer[..Math.Min(buffer.Length, ProbeBytes)].Contains((byte)0);
     }
 
     /// <summary>Кодировка по BOM: три байта — UTF-8, FF FE — UTF-16 LE, FE FF — UTF-16 BE.</summary>
-    private static Encoding DetectEncoding(byte[] buffer, int bomLength) => bomLength switch
+    private static Encoding DetectEncoding(ReadOnlySpan<byte> buffer, int bomLength) => bomLength switch
     {
-        3 => new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
         2 when buffer[0] == 0xFE => Encoding.BigEndianUnicode,
         2 => Encoding.Unicode,
-        _ => new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+        _ => Encoding.UTF8,
     };
 }

@@ -4,6 +4,9 @@ namespace GlazeShell.Windows.Win32;
 
 internal static class Dwmapi
 {
+    internal const uint DwmwaNcRenderingPolicy = 2;
+    internal const uint DwmwaTransitionsForceDisabled = 3;
+    internal const int DwmNcrpDisabled = 1;
     internal const uint DwmwaExtendedFrameBounds = 9;
     internal const uint DwmwaCloaked = 14;
     internal const uint DwmwaUseHostBackdropBrush = 17;

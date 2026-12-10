@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
+using Windows.Foundation;
 
 namespace GlazeShell.App;
 
@@ -34,8 +35,6 @@ internal sealed class DeviceToastWindow : Window
     private const int SingleWidthDips = 232;
     private const int SingleHeightDips = 52;
     private const int ListWidthDips = 272;
-    private const int RowHeightDips = 32;
-    private const int ListPaddingDips = 6;
 
     /// <summary>Отступ от края монитора, чтобы плашка не прилипала к краю.</summary>
     private const int MarginDips = 12;
@@ -66,6 +65,8 @@ internal sealed class DeviceToastWindow : Window
     private bool _closed;
     private bool _preloaded;
     private bool _visible;
+    private SizeInt32 _sizeFrom;
+    private long _resizeStarted;
 
     /// <summary>Конечное положение плашки; от него считается выезд снизу.</summary>
     private RectInt32 _placement;
@@ -273,7 +274,9 @@ internal sealed class DeviceToastWindow : Window
             _root.Child = _list;
         }
 
-        Show(ListWidthDips, ListHeightDips(devices.Count), monitor, iconCenterX, topOffsetDips);
+        _root.Measure(new Size(ListWidthDips, double.PositiveInfinity));
+        var height = Math.Max(30, (int)Math.Ceiling(_root.DesiredSize.Height));
+        Show(ListWidthDips, height, monitor, iconCenterX, topOffsetDips);
     }
 
     /// <summary>
@@ -318,6 +321,7 @@ internal sealed class DeviceToastWindow : Window
             var slide = (int)Math.Round(SlideDips * monitor.ScaleFactor);
             AppWindow.MoveAndResize(new RectInt32(_placement.X, _placement.Y + slide, _placement.Width, _placement.Height));
             _visible = true;
+            _resizeStarted = 0;
             _watch.Restart();
             OverlayWindow.ShowWithoutActivation(_hwnd);
         }
@@ -330,8 +334,9 @@ internal sealed class DeviceToastWindow : Window
             target.X += horizontalOffset;
             if (target.Width != _placement.Width || target.Height != _placement.Height)
             {
+                _sizeFrom = AppWindow.Size;
+                _resizeStarted = Stopwatch.GetTimestamp();
                 _placement = target;
-                AppWindow.MoveAndResize(_placement);
             }
             else if (target.X != _placement.X || target.Y != _placement.Y)
             {
@@ -374,12 +379,6 @@ internal sealed class DeviceToastWindow : Window
     }
 
     /// <summary>Высота списка устройств: строки по 32 DIP с отступом 6 между ними.</summary>
-    private static int ListHeightDips(int rows)
-    {
-        var count = Math.Max(1, rows);
-        return ListPaddingDips + (count * RowHeightDips) + ((count - 1) * 6) + ListPaddingDips;
-    }
-
     private void RenderFrame()
     {
         if (_closed)
@@ -432,8 +431,24 @@ internal sealed class DeviceToastWindow : Window
         var offset = (int)Math.Round(SlideDips * scale * Math.Clamp(down, 0, 1));
         var targetY = _placement.Y + offset;
         var position = AppWindow.Position;
-
-        if (position.X != _placement.X || position.Y != targetY)
+        var width = _placement.Width;
+        var height = _placement.Height;
+        if (_resizeStarted != 0)
+        {
+            var elapsed = Stopwatch.GetElapsedTime(_resizeStarted).TotalMilliseconds;
+            if (!_themes.ReduceMotion && elapsed < PopupHeightMotion.DurationMilliseconds)
+            {
+                width = (int)Math.Round(PopupHeightMotion.Interpolate(_sizeFrom.Width, width, elapsed));
+                height = (int)Math.Round(PopupHeightMotion.Interpolate(_sizeFrom.Height, height, elapsed));
+            }
+            else _resizeStarted = 0;
+        }
+        var size = AppWindow.Size;
+        if (size.Width != width || size.Height != height)
+        {
+            AppWindow.MoveAndResize(new RectInt32(_placement.X, targetY, width, height));
+        }
+        else if (position.X != _placement.X || position.Y != targetY)
         {
             AppWindow.Move(new PointInt32(_placement.X, targetY));
         }

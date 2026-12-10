@@ -27,13 +27,20 @@ public sealed class SystemVolumeProvider : IDisposable
     private readonly object _sync = new();
     private IMMDeviceEnumerator? _enumerator;
     private IAudioEndpointVolume? _endpoint;
+    private string? _endpointId;
+    private AudioEndpointKind _endpointKind;
+    private long _lastDefaultCheck;
+    private long _defaultRevision;
     private bool _disposed;
 
     /// <summary>Общий уровень громкости в процентах (0–100) и режим «без звука».</summary>
-    public bool TryGetVolume(out int percent, out bool muted)
+    public bool TryGetVolume(out int percent, out bool muted) => TryGetVolume(out percent, out muted, out _);
+
+    public bool TryGetVolume(out int percent, out bool muted, out AudioEndpointKind kind)
     {
         percent = 0;
         muted = false;
+        kind = AudioEndpointKind.Unknown;
 
         lock (_sync)
         {
@@ -50,6 +57,7 @@ public sealed class SystemVolumeProvider : IDisposable
 
             percent = ToPercent(scalar);
             muted = isMuted;
+            kind = _endpointKind;
             return true;
         }
     }
@@ -121,7 +129,9 @@ public sealed class SystemVolumeProvider : IDisposable
             return false;
         }
 
-        if (_endpoint is not null)
+        var now = Environment.TickCount64;
+        var revision = AudioEndpointMixer.DefaultRevision;
+        if (_endpoint is not null && revision == _defaultRevision && now - _lastDefaultCheck < 750)
         {
             endpoint = _endpoint;
             return true;
@@ -136,12 +146,21 @@ public sealed class SystemVolumeProvider : IDisposable
                 in EnumeratorInterfaceId,
                 Ole32.ClsctxInProcServer | Ole32.ClsctxLocalServer);
 
+            _lastDefaultCheck = now;
+            _defaultRevision = revision;
             if (_enumerator.GetDefaultAudioEndpoint(AudioDataFlow.Render, AudioRole.Multimedia, out device) < 0 ||
-                device is null)
+                device is null || device.GetId(out var id) < 0)
             {
+                DropEndpoint();
                 return false;
             }
+            if (_endpoint is not null && _endpointId == id)
+            {
+                endpoint = _endpoint;
+                return true;
+            }
 
+            DropEndpoint();
             var interfaceId = EndpointVolumeInterfaceId;
 
             if (device.Activate(
@@ -153,7 +172,15 @@ public sealed class SystemVolumeProvider : IDisposable
                 return false;
             }
 
-            _endpoint = (IAudioEndpointVolume)instance;
+            if (instance is not IAudioEndpointVolume audioVolume)
+            {
+                Release(instance);
+                return false;
+            }
+
+            _endpoint = audioVolume;
+            _endpointId = id;
+            _endpointKind = AudioEndpointMixer.GetKind(device);
             endpoint = _endpoint;
             return true;
         }
@@ -174,6 +201,8 @@ public sealed class SystemVolumeProvider : IDisposable
     {
         var endpoint = _endpoint;
         _endpoint = null;
+        _endpointId = null;
+        _endpointKind = AudioEndpointKind.Unknown;
         Release(endpoint);
     }
 

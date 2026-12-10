@@ -125,6 +125,7 @@ public sealed partial class DockWindow
         if (_dockArtwork is null)
         {
             _dockArtwork = new LayeredDockArtwork(_hwnd);
+            _dockArtwork.SetInputTransparent(DesktopFileDrag.IsActive);
             _dockArtwork.OwnsInputAt = (x, y) => GetArtworkOwner(x, y) != 0;
             _dockArtwork.PointerMessage += OnDockArtworkPointer;
             _dockArtwork.FileDragHoverChanged += OnArtworkFileDragHover;

@@ -37,6 +37,11 @@ public sealed partial class BluetoothPanelWindow : Window
     private const int PreloadMilliseconds = 320;
 
     private readonly ThemeApplicator _themes;
+    private readonly AdaptivePopupHeight _adaptiveHeight;
+    private long _openVersion;
+    private bool _busy;
+    private bool _loading;
+    private BluetoothState _status;
     private bool _closed;
     private bool _presented;
     private GlazeShell.Core.Theming.GlassBackdrop? _backdropSample;
@@ -60,6 +65,7 @@ public sealed partial class BluetoothPanelWindow : Window
     {
         _themes = themes ?? throw new ArgumentNullException(nameof(themes));
         InitializeComponent();
+        _adaptiveHeight = new AdaptivePopupHeight(this, AdaptiveContent, Root.Padding, () => _themes.ReduceMotion);
         AppWindow.IsShownInSwitchers = false;
 
         if (AppWindow.Presenter is OverlappedPresenter presenter)
@@ -144,6 +150,7 @@ public sealed partial class BluetoothPanelWindow : Window
     public void ClosePanel(bool immediate = false)
     {
         if (_closed) return;
+        _adaptiveHeight.Stop();
         var version = _anchor.BeginClose();
         if (version is null && (!immediate || !_presented)) return;
 
@@ -180,6 +187,7 @@ public sealed partial class BluetoothPanelWindow : Window
 
         var bounds = AppWindow.Position;
         AppWindow.Move(new PointInt32(bounds.X + deltaX, bounds.Y + deltaPx));
+        _adaptiveHeight.RequestMeasure();
     }
 
     private void DismissIfDeactivated()
@@ -191,7 +199,7 @@ public sealed partial class BluetoothPanelWindow : Window
         }
 
         // Панели нужно время получить фокус после Show: пока идёт грейс-период, не трогаем.
-        if (Environment.TickCount64 - _shownAtTick <= 800)
+        if (_busy || Environment.TickCount64 - _shownAtTick <= 800)
         {
             return;
         }
@@ -231,9 +239,9 @@ public sealed partial class BluetoothPanelWindow : Window
             _returnFocus = foreground;
 
         var width = (int)Math.Round(WidthDips * scale);
-        var height = (int)Math.Round(HeightDips * scale);
         var margin = (int)Math.Round(8 * scale);
         var x = Math.Clamp(iconX - (width / 2), screenLeft + margin, screenLeft + screenWidth - width - margin);
+        var height = _adaptiveHeight.InitialHeight(width, x, popupTop, scale);
         if (!_presented && _themes.TransparencyEnabled && !_themes.HighContrast)
             _backdropSample = GlazeShell.Windows.SystemStatus.ScreenLuminance.Sample(x, popupTop, width, height);
         PopupAnchorX = x;
@@ -242,6 +250,7 @@ public sealed partial class BluetoothPanelWindow : Window
         _preparedHeight = Math.Max(1, height);
         Root.IsHitTestVisible = true;
         _presented = true;
+        _adaptiveHeight.Start();
         TopBarPopupMotion.Show(Root, _themes.ReduceMotion);
         _shownAtTick = Environment.TickCount64;
         Activate();
@@ -249,54 +258,114 @@ public sealed partial class BluetoothPanelWindow : Window
         _dismissTimer?.Start();
         _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
 
+        _openVersion = version;
+        SetMessage(null);
         await RefreshAsync(version);
     }
 
-    private async Task RefreshAsync(long version)
+    private async Task RefreshAsync(long version, bool discover = false)
     {
-        StatusText.Text = "Проверка состояния…";
+        if (_closed || !_anchor.IsCurrent(version)) return;
+        _loading = true;
+        RefreshControls();
+        StatusText.Text = discover ? "Поиск устройств…" : "Проверка состояния…";
         SubtitleText.Text = string.Empty;
 
         var state = await BluetoothStatusProvider.GetStateAsync();
         if (_closed || !_anchor.IsCurrent(version)) return;
+        _status = state;
 
-        if (!state.HasAdapter)
-        {
-            StatusText.Text = "Bluetooth недоступен";
-            SubtitleText.Text = "Адаптер не найден или служба выключена";
-            DevicesList.ItemsSource = null;
-            EmptyText.Visibility = Visibility.Visible;
-            return;
-        }
-
-        if (!state.IsEnabled)
-        {
-            StatusText.Text = "Bluetooth выключен";
-            SubtitleText.Text = "Включите Bluetooth в параметрах Windows";
-            DevicesList.ItemsSource = null;
-            EmptyText.Visibility = Visibility.Visible;
-            return;
-        }
-
-        var devices = await BluetoothStatusProvider.GetPairedDevicesAsync();
+        var devices = state.IsEnabled ? await BluetoothStatusProvider.GetPanelDevicesAsync(discover) : [];
         if (_closed || !_anchor.IsCurrent(version)) return;
 
-        StatusText.Text = state.ConnectedCount > 0
-            ? $"Bluetooth включён · подключено {state.ConnectedCount}"
-            : "Bluetooth включён";
-        SubtitleText.Text = devices.Count == 0
-            ? "Сопряжённых устройств нет"
-            : $"Сопряжённые устройства: {devices.Count}";
-
-        DevicesList.ItemsSource = devices
-            .Select(device => new
-            {
-                device.Name,
-                Status = device.IsConnected ? "Подключено" : "Не подключено",
-            })
-            .ToList();
-
+        var connected = devices.Count(d => d.IsConnected);
+        StatusText.Text = !state.HasAdapter ? "Bluetooth недоступен" : !state.IsEnabled ? "Bluetooth выключен" :
+            connected > 0 ? $"Bluetooth включён · подключено {connected}" : "Bluetooth включён";
+        SubtitleText.Text = !state.HasAdapter ? "Адаптер не найден или служба выключена" : !state.IsEnabled
+            ? "Включите Bluetooth, чтобы увидеть устройства"
+            : discover ? "Выберите устройство для сопряжения" : "Сопряжённые устройства";
+        EmptyText.Text = !state.IsEnabled ? "Список недоступен" :
+            discover ? "Устройства не найдены" : "Нет сопряжённых устройств";
         EmptyText.Visibility = devices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        DevicesList.ItemsSource = devices.Select(device => new DeviceRow(device, device.Name,
+            device.IsConnected ? "Подключено · управление в Windows" :
+            device.IsPaired ? "Сопряжено · подключение в Windows" :
+            device.CanPair ? "Нажмите для сопряжения" : "Включите режим сопряжения на устройстве")).ToList();
+        _loading = false;
+        RefreshControls();
+        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
+    }
+
+    private sealed record DeviceRow(BluetoothPanelDevice Device, string Name, string Status)
+    {
+        public string AccessibleName => $"{Name}, {Status}";
+    }
+
+    private async void OnDiscover(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _loading || !_status.IsEnabled) return;
+        SetMessage(null);
+        await RefreshAsync(_openVersion, discover: true);
+    }
+
+    private async void OnToggleRadio(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _loading || !_status.HasAdapter) return;
+        await RunActionAsync(() => BluetoothStatusProvider.SetEnabledAsync(!_status.IsEnabled),
+            "Изменение состояния…", null);
+    }
+
+    private async void OnDeviceSelected(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _loading || sender is not Button { Tag: DeviceRow row }) return;
+        if (row.Device.IsPaired || row.Device.IsConnected)
+        {
+            OnOpenSettings(sender, e);
+            return;
+        }
+        if (!row.Device.CanPair)
+        {
+            SetMessage("Включите режим сопряжения на выбранном устройстве и повторите поиск.");
+            return;
+        }
+
+        await RunActionAsync(() => BluetoothStatusProvider.PairAsync(row.Device.Id),
+            "Сопряжение… Если Windows запросит подтверждение, сравните код на обоих устройствах.",
+            "Устройство сопряжено.");
+    }
+
+    private async Task RunActionAsync(Func<Task<string?>> action, string pending, string? success)
+    {
+        var version = _openVersion;
+        _busy = true;
+        SetMessage(pending);
+        RefreshControls();
+        string? error;
+        try { error = await action(); }
+        finally
+        {
+            _busy = false;
+            if (!_closed) RefreshControls();
+        }
+        if (_closed || !_anchor.WantsOpen) return;
+        if (_anchor.IsCurrent(version)) SetMessage(error ?? success);
+        await RefreshAsync(_openVersion);
+    }
+
+    private void SetMessage(string? text)
+    {
+        ActionText.Text = text ?? string.Empty;
+        ActionText.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void RefreshControls()
+    {
+        var idle = !_busy && !_loading;
+        RadioButton.Content = _status.IsEnabled ? "Выключить" : "Включить";
+        RadioButton.IsEnabled = idle && _status.HasAdapter;
+        DiscoverButton.IsEnabled = idle && _status.IsEnabled;
+        DevicesList.IsHitTestVisible = idle;
     }
 
     private void OnOpenSettings(object sender, RoutedEventArgs e)

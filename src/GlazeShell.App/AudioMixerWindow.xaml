@@ -1,0 +1,179 @@
+<Window
+    x:Class="GlazeShell.App.AudioMixerWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid x:Name="Root" UseLayoutRounding="True" Padding="18,16" Background="{StaticResource GlazeTopBarGlassBrush}">
+        <Grid.Resources>
+            <SolidColorBrush x:Key="GlazePopoverPrimary" Color="#191D2D" />
+            <SolidColorBrush x:Key="GlazePopoverSecondary" Color="#414759" />
+            <SolidColorBrush x:Key="GlazePopoverAccent" Color="#4C35AC" />
+            <SolidColorBrush x:Key="GlazePopoverCard" Color="#ECEFF7" />
+            <SolidColorBrush x:Key="GlazePopoverElevated" Color="#E2E7F5" />
+            <SolidColorBrush x:Key="GlazePopoverBorder" Color="#703C4F76" />
+            <SolidColorBrush x:Key="GlazePopoverSelected" Color="#D8DFF3" />
+            <SolidColorBrush x:Key="GlazePopoverTrack" Color="#75414C65" />
+        </Grid.Resources>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="AdaptiveContent" VerticalAlignment="Top">
+
+
+        <Grid Margin="0,0,0,12" ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Spacing="3">
+                <TextBlock Text="Микшер звука" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource GlazePopoverPrimary}" />
+                <TextBlock Text="Устройства и громкость" FontSize="12" Foreground="{StaticResource GlazePopoverSecondary}" />
+            </StackPanel>
+            <Button Grid.Column="1" Click="OnRefresh" VerticalAlignment="Center" CornerRadius="8"
+                Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}"
+                AutomationProperties.Name="Обновить список устройств" ToolTipService.ToolTip="Обновить список устройств">
+                <FontIcon FontSize="13" Glyph="&#xE72C;" />
+            </Button>
+        </Grid>
+            <StackPanel Spacing="10" Padding="0,0,2,2">
+                <Border Background="{StaticResource GlazePopoverCard}" BorderBrush="{StaticResource GlazePopoverBorder}"
+                    CornerRadius="13" BorderThickness="1" Padding="12">
+                    <StackPanel Spacing="6">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon x:Name="OutputGlyph" Glyph="&#xE767;" FontSize="14" Foreground="{StaticResource GlazePopoverPrimary}" />
+                            <TextBlock Text="Вывод" FontWeight="SemiBold" Foreground="{StaticResource GlazePopoverPrimary}" />
+                        </StackPanel>
+                        <ComboBox x:Name="OutputPicker" SelectionChanged="OnOutputChanged" HorizontalAlignment="Stretch"
+                            DisplayMemberPath="Name" PlaceholderText="Нет устройства вывода"
+                            AutomationProperties.Name="Устройство вывода"
+                            Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Slider x:Name="OutputLevel" Maximum="100" StepFrequency="1" ValueChanged="OnOutputLevelChanged"
+                                Foreground="{StaticResource GlazePopoverAccent}" AutomationProperties.Name="Громкость вывода" />
+                            <ToggleButton x:Name="OutputMute" Grid.Column="1" Width="36" Height="32" Padding="0"
+                                VerticalAlignment="Center" CornerRadius="8" Click="OnOutputMute"
+                                Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}"
+                                AutomationProperties.Name="Отключить звук" ToolTipService.ToolTip="Отключить звук">
+                                <FontIcon FontSize="14" Glyph="&#xE74F;" />
+                            </ToggleButton>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <Border Background="{StaticResource GlazePopoverCard}" BorderBrush="{StaticResource GlazePopoverBorder}"
+                    CornerRadius="13" BorderThickness="1" Padding="12">
+                    <StackPanel Spacing="6">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE720;" FontSize="14" Foreground="{StaticResource GlazePopoverPrimary}" />
+                            <TextBlock Text="Ввод" FontWeight="SemiBold" Foreground="{StaticResource GlazePopoverPrimary}" />
+                        </StackPanel>
+                        <ComboBox x:Name="InputPicker" SelectionChanged="OnInputChanged" HorizontalAlignment="Stretch"
+                            DisplayMemberPath="Name" PlaceholderText="Нет устройства ввода"
+                            AutomationProperties.Name="Устройство ввода"
+                            Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Slider x:Name="InputLevel" Maximum="100" StepFrequency="1" ValueChanged="OnInputLevelChanged"
+                                Foreground="{StaticResource GlazePopoverAccent}" AutomationProperties.Name="Громкость ввода" />
+                            <ToggleButton x:Name="InputMute" Grid.Column="1" Width="36" Height="32" Padding="0"
+                                VerticalAlignment="Center" CornerRadius="8" Click="OnInputMute"
+                                Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}"
+                                AutomationProperties.Name="Отключить микрофон" ToolTipService.ToolTip="Отключить микрофон">
+                                <FontIcon FontSize="14" Glyph="&#xEC54;" />
+                            </ToggleButton>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <TextBlock x:Name="StatusText" Foreground="{StaticResource GlazePopoverSecondary}" TextWrapping="Wrap"
+                    AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" />
+                <Button Click="OnOpenSettings" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" CornerRadius="8"
+                    Background="{StaticResource GlazePopoverElevated}" Foreground="{StaticResource GlazePopoverPrimary}">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon Glyph="&#xE713;" FontSize="13" />
+                        <TextBlock Text="Параметры звука Windows" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="EqualizerToggle" Click="OnToggleEqualizer" HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Stretch" CornerRadius="8" Background="{StaticResource GlazePopoverElevated}"
+                        Foreground="{StaticResource GlazePopoverPrimary}">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <FontIcon FontSize="13" Glyph="&#xE9E9;"/>
+                        <TextBlock Grid.Column="1" Text="Эквалайзер" FontWeight="SemiBold"/>
+                        <FontIcon x:Name="EqualizerChevron" Grid.Column="2" FontSize="12" Glyph="&#xE70D;"/>
+                    </Grid>
+                </Button>
+                <Border x:Name="EqualizerPane" Visibility="Collapsed" CornerRadius="13" Padding="12" BorderThickness="1"
+                        Background="{StaticResource GlazePopoverCard}" BorderBrush="{StaticResource GlazePopoverBorder}">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="Для прослушивания файла в Glaze. Звук других приложений не меняется."
+                                   TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource GlazePopoverSecondary}"/>
+                        <ComboBox x:Name="EqualizerPresets" HorizontalAlignment="Stretch" DisplayMemberPath="Name"
+                                  SelectionChanged="OnEqPresetChanged" PlaceholderText="Выбрать пресет"
+                                  AutomationProperties.Name="Пресеты эквалайзера"
+                                  Foreground="{StaticResource GlazePopoverPrimary}" Background="{StaticResource GlazePopoverElevated}"/>
+                        <StackPanel Orientation="Horizontal" Spacing="3" HorizontalAlignment="Center">
+                            <StackPanel Spacing="3" MinWidth="54" HorizontalAlignment="Center">
+                                <TextBlock x:Name="EqBassValue" Foreground="{StaticResource GlazePopoverPrimary}"
+                                           Text="0" HorizontalAlignment="Center"/>
+                                <Slider x:Name="EqBass" Orientation="Vertical" Height="80" Minimum="-12" Maximum="12"
+                                        StepFrequency="1" ValueChanged="OnEqGainChanged" HorizontalAlignment="Center"
+                                        Foreground="{StaticResource GlazePopoverAccent}" AutomationProperties.Name="110 Гц"/>
+                                <TextBlock Text="110" Foreground="{StaticResource GlazePopoverSecondary}" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                            <StackPanel Spacing="3" MinWidth="54" HorizontalAlignment="Center">
+                                <TextBlock x:Name="EqLowMidValue" Foreground="{StaticResource GlazePopoverPrimary}"
+                                           Text="0" HorizontalAlignment="Center"/>
+                                <Slider x:Name="EqLowMid" Orientation="Vertical" Height="80" Minimum="-12" Maximum="12"
+                                        StepFrequency="1" ValueChanged="OnEqGainChanged" HorizontalAlignment="Center"
+                                        Foreground="{StaticResource GlazePopoverAccent}" AutomationProperties.Name="500 Гц"/>
+                                <TextBlock Text="500" Foreground="{StaticResource GlazePopoverSecondary}" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                            <StackPanel Spacing="3" MinWidth="54" HorizontalAlignment="Center">
+                                <TextBlock x:Name="EqPresenceValue" Foreground="{StaticResource GlazePopoverPrimary}"
+                                           Text="0" HorizontalAlignment="Center"/>
+                                <Slider x:Name="EqPresence" Orientation="Vertical" Height="80" Minimum="-12" Maximum="12"
+                                        StepFrequency="1" ValueChanged="OnEqGainChanged" HorizontalAlignment="Center"
+                                        Foreground="{StaticResource GlazePopoverAccent}" AutomationProperties.Name="2,5k Гц"/>
+                                <TextBlock Text="2,5k" Foreground="{StaticResource GlazePopoverSecondary}" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                            <StackPanel Spacing="3" MinWidth="54" HorizontalAlignment="Center">
+                                <TextBlock x:Name="EqAirValue" Foreground="{StaticResource GlazePopoverPrimary}"
+                                           Text="0" HorizontalAlignment="Center"/>
+                                <Slider x:Name="EqAir" Orientation="Vertical" Height="80" Minimum="-12" Maximum="12"
+                                        StepFrequency="1" ValueChanged="OnEqGainChanged" HorizontalAlignment="Center"
+                                        Foreground="{StaticResource GlazePopoverAccent}" AutomationProperties.Name="9k Гц"/>
+                                <TextBlock Text="9k" Foreground="{StaticResource GlazePopoverSecondary}" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </StackPanel>
+                        <Grid ColumnSpacing="7">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <TextBox x:Name="EqualizerName" PlaceholderText="Название пресета" MaxLength="48"
+                                     AutomationProperties.Name="Название своего пресета" Foreground="{StaticResource GlazePopoverPrimary}"
+                                     Background="{StaticResource GlazePopoverElevated}"/>
+                            <Button x:Name="SaveEqButton" Grid.Column="1" Content="Сохранить" Click="OnSaveEq" CornerRadius="8"
+                                    Foreground="{StaticResource GlazePopoverPrimary}" Background="{StaticResource GlazePopoverElevated}"/>
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Button x:Name="PreviewEqButton" Content="Открыть аудио" Click="OnPreviewEq" CornerRadius="8"
+                                    Foreground="{StaticResource GlazePopoverPrimary}" Background="{StaticResource GlazePopoverElevated}"/>
+                            <ToggleButton x:Name="BypassEqButton" Content="Без EQ" IsEnabled="False" Click="OnBypassEq" CornerRadius="8"
+                                          Foreground="{StaticResource GlazePopoverPrimary}" Background="{StaticResource GlazePopoverElevated}"
+                                          AutomationProperties.Name="Сравнить с исходным звуком"/>
+                        </StackPanel>
+                        <Button Content="Копировать для Equalizer APO" Click="OnCopyEq" CornerRadius="8"
+                                Foreground="{StaticResource GlazePopoverPrimary}" Background="{StaticResource GlazePopoverElevated}"/>
+                        <TextBlock x:Name="EqualizerStatus" TextWrapping="Wrap" FontSize="12" AutomationProperties.LiveSetting="Polite"
+                                   Foreground="{StaticResource GlazePopoverSecondary}"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Window>

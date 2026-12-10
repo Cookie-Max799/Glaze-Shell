@@ -26,6 +26,28 @@
             <SolidColorBrush x:Key="GlazeBarActionHoverBrush" Color="#EAE4F6" />
             <SolidColorBrush x:Key="GlazeBarActionPressedBrush" Color="#E1D9F3" />
             <SolidColorBrush x:Key="GlazeBarCardAccentBrush" Color="#5B3BE8" />
+            <SolidColorBrush x:Key="GlazeBarTooltipFillBrush" Color="#F5F2FC" />
+            <SolidColorBrush x:Key="GlazeBarTooltipTextBrush" Color="#201C28" />
+            <SolidColorBrush x:Key="GlazeBarTooltipBorderBrush" Color="#7046434E" />
+            <Style x:Key="TopBarTooltipStyle" TargetType="ToolTip">
+                <Setter Property="Background" Value="{StaticResource GlazeBarTooltipFillBrush}" />
+                <Setter Property="Foreground" Value="{StaticResource GlazeBarTooltipTextBrush}" />
+                <Setter Property="BorderBrush" Value="{StaticResource GlazeBarTooltipBorderBrush}" />
+                <Setter Property="MaxWidth" Value="320" />
+                <Setter Property="Padding" Value="9,5" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ToolTip">
+                            <Border Background="{TemplateBinding Background}" CornerRadius="8"
+                                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter Content="{TemplateBinding Content}"
+                                                  Foreground="{TemplateBinding Foreground}" />
+                            </Border>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
             <Style x:Key="TopBarActionStyle" TargetType="Button">
                 <Setter Property="Template">
                     <Setter.Value>
@@ -93,13 +115,13 @@
                 Spacing="6"
                 VerticalAlignment="Center">
                 <!--
-                    Быстрые действия слева (этап 4): поиск Glance, проводник, показать рабочий
-                    стол и рабочие столы. Отдельная pill, чтобы подписи-подсказки не растягивали
+                    Быстрые действия слева: параметры Windows, проводник, рабочий стол,
+                    обзор столов и «Активное окно». Отдельная группа не растягивает
                     плитку активного приложения и ряд выглядел ровно.
                 -->
                 <Border
                     x:Name="LauncherPill"
-                    Width="90" Height="20"
+                    Width="110" Height="20"
                     Margin="0,3"
                     Padding="3,0"
                     VerticalAlignment="Center"
@@ -109,21 +131,15 @@
                         Orientation="Horizontal"
                         Spacing="1"
                         VerticalAlignment="Center">
-                        <Button
-                            Width="20"
-                            Height="20"
-                            Padding="0"
-                            AutomationProperties.Name="Поиск Glance"
-                            Style="{StaticResource TopBarActionStyle}"
-                            Background="Transparent"
-                            BorderThickness="0"
-                            Click="OnGlanceClick"
-                            CornerRadius="6"
-                            ToolTipService.ToolTip="Поиск Glance (Ctrl K)">
-                            <FontIcon
-                                FontSize="11"
-                                Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
-                                Glyph="&#xE721;" />
+                        <Button x:Name="WindowsSettingsButton" Width="20" Height="20" Padding="0" CornerRadius="6"
+                                Style="{StaticResource TopBarActionStyle}" Click="OnOpenWindowsSettings"
+                                AutomationProperties.Name="Параметры Windows">
+                            <ToolTipService.ToolTip>
+                                <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Параметры Windows" />
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
+                            <FontIcon FontSize="11" Foreground="{StaticResource GlazeBarTextSecondaryBrush}" Glyph="&#xE713;" />
                         </Button>
                         <Button
                             Width="20"
@@ -134,8 +150,12 @@
                             Background="Transparent"
                             BorderThickness="0"
                             Click="OnLauncherExplorerClick"
-                            CornerRadius="6"
-                            ToolTipService.ToolTip="Проводник Glaze Shell">
+                            CornerRadius="6">
+                            <ToolTipService.ToolTip>
+                                <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Проводник Glaze Shell" />
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
                             <FontIcon
                                 FontSize="11"
                                 Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
@@ -150,8 +170,12 @@
                             Background="Transparent"
                             BorderThickness="0"
                             Click="OnShowDesktopClick"
-                            CornerRadius="6"
-                            ToolTipService.ToolTip="Показать рабочий стол">
+                            CornerRadius="6">
+                            <ToolTipService.ToolTip>
+                                <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Показать рабочий стол" />
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
                             <FontIcon
                                 FontSize="11"
                                 Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
@@ -166,12 +190,26 @@
                             Background="Transparent"
                             BorderThickness="0"
                             Click="OnTaskViewClick"
-                            CornerRadius="6"
-                            ToolTipService.ToolTip="Рабочие столы (представление задач)">
+                            CornerRadius="6">
+                            <ToolTipService.ToolTip>
+                                <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Рабочие столы (представление задач)" />
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
                             <FontIcon
                                 FontSize="11"
                                 Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
                                 Glyph="&#xE7C4;" />
+                        </Button>
+                        <Button x:Name="QuickAccessButton" Width="20" Height="20" Padding="0" CornerRadius="6"
+                                Style="{StaticResource TopBarActionStyle}" Click="OnQuickAccessClick"
+                                AutomationProperties.Name="Активное окно: быстрый доступ">
+                            <ToolTipService.ToolTip>
+                                <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Активное окно: быстрый доступ" />
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
+                            <FontIcon FontSize="11" Foreground="{StaticResource GlazeBarTextSecondaryBrush}" Glyph="&#xE8A7;" />
                         </Button>
                     </StackPanel>
                 </Border>
@@ -180,13 +218,13 @@
                     x:Name="AppPill"
                     Width="90" Height="20"
                     Margin="0,3"
-                    Padding="4,0,10,0"
+                    Padding="0"
                 VerticalAlignment="Center"
                 AutomationProperties.Name="{x:Bind ViewModel.AppName, Mode=OneWay}"
                 Background="{StaticResource GlazeTopBarPillBrush}"
                 CornerRadius="10"
-                IsHitTestVisible="False">
-                <Grid ColumnSpacing="7" VerticalAlignment="Center">
+                >
+                <Grid ColumnSpacing="7" Margin="4,0,10,0" VerticalAlignment="Center">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="16" />
                         <ColumnDefinition Width="*" />
@@ -223,7 +261,13 @@
                         Text="{x:Bind ViewModel.AppName, Mode=OneWay}"
                         TextTrimming="CharacterEllipsis" />
                 </Grid>
-            </Border>
+                </Border>
+                <Border x:Name="RunningAppsPill" Height="20" Margin="0,3" CornerRadius="10"
+                        Padding="3,0" Visibility="Collapsed" VerticalAlignment="Center"
+                        Background="{StaticResource GlazeTopBarPillBrush}">
+                    <StackPanel x:Name="RunningAppsStrip" Orientation="Horizontal"
+                                AutomationProperties.Name="Активные приложения" />
+                </Border>
             </StackPanel>
 
             <!--  Центральная плитка: поиск. Поле живёт в самой панели, а не в popup:
@@ -347,13 +391,15 @@
 
                 <!--  Плашка календаря: время и дата отдельным блоком от счётчиков.  -->
                 <Border
-                    x:Name="ClockPill"
+                    x:Name="ClockPill" Height="20"
+                    VerticalAlignment="Center"
                     Margin="0,3"
-                    Padding="10,0"
+                    Padding="8,0,3,0"
                     AutomationProperties.Name="Часы и дата"
                     Background="{StaticResource GlazeTopBarPillBrush}"
                     CornerRadius="10"
                     >
+                    <StackPanel Orientation="Horizontal" Spacing="4">
                     <Button
                         x:Name="ClockButton"
                         Style="{StaticResource TopBarActionStyle}"
@@ -365,8 +411,12 @@
                         BorderThickness="0"
                         Click="OnClockClick"
                         CornerRadius="6"
-                        HorizontalContentAlignment="Center"
-                        ToolTipService.ToolTip="Календарь">
+                        HorizontalContentAlignment="Center">
+                        <ToolTipService.ToolTip>
+                            <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Календарь" />
+                            </ToolTip>
+                        </ToolTipService.ToolTip>
                         <StackPanel
                             VerticalAlignment="Center"
                             Orientation="Horizontal"
@@ -385,6 +435,18 @@
                                 Text="{x:Bind ViewModel.ClockDate, Mode=OneWay}" />
                         </StackPanel>
                     </Button>
+                        <Button x:Name="ClockToolsButton" Width="20" Height="20" Padding="0" CornerRadius="6"
+                                Style="{StaticResource TopBarActionStyle}" Click="OnClockToolsClick"
+                                AutomationProperties.Name="Таймеры, будильники и секундомер">
+                            <ToolTipService.ToolTip>
+                                <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Таймеры, будильники и секундомер" />
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
+                            <FontIcon FontSize="11" Foreground="{StaticResource GlazeBarTextSecondaryBrush}" Glyph="&#xE916;" />
+                        </Button>
+
+                    </StackPanel>
                 </Border>
 
                 <!--  Плашка производительности: питание, ЦП и ГП.  -->
@@ -404,8 +466,12 @@
                             Orientation="Horizontal"
                             Spacing="3"
                             AutomationProperties.Name="Питание"
-                            ToolTipService.ToolTip="Питание"
                             Visibility="{x:Bind ViewModel.HasBattery, Mode=OneWay}">
+                            <ToolTipService.ToolTip>
+                                <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Питание" />
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
                             <FontIcon
                                 VerticalAlignment="Center"
                                 FontSize="12"
@@ -432,8 +498,13 @@
                                 Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
                                 Text="{x:Bind ViewModel.CpuText, Mode=OneWay}"
                                 TextAlignment="Left"
-                                Typography.NumeralAlignment="Tabular"
-                                ToolTipService.ToolTip="Загрузка процессора" />
+                                Typography.NumeralAlignment="Tabular">
+                                <ToolTipService.ToolTip>
+                                    <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                        <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Загрузка процессора" />
+                                    </ToolTip>
+                                </ToolTipService.ToolTip>
+                            </TextBlock>
 
                             <TextBlock
                                 x:Name="GpuBlock"
@@ -444,9 +515,14 @@
                                 Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
                                 Text="{x:Bind ViewModel.GpuText, Mode=OneWay}"
                                 TextAlignment="Left"
-                                ToolTipService.ToolTip="Загрузка графического процессора"
                                 Typography.NumeralAlignment="Tabular"
-                                Visibility="{x:Bind ViewModel.HasGpu, Mode=OneWay}" />
+                                Visibility="{x:Bind ViewModel.HasGpu, Mode=OneWay}">
+                                <ToolTipService.ToolTip>
+                                    <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                        <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Загрузка графического процессора" />
+                                    </ToolTip>
+                                </ToolTipService.ToolTip>
+                            </TextBlock>
                         </Grid>
                     </StackPanel>
                 </Border>
@@ -470,8 +546,13 @@
                             VerticalAlignment="Center"
                             FontSize="12"
                             Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
-                            Glyph="{x:Bind ViewModel.NetworkGlyph, Mode=OneWay}"
-                             ToolTipService.ToolTip="Сеть: открыть панель Wi-Fi" />
+                            Glyph="{x:Bind ViewModel.NetworkGlyph, Mode=OneWay}">
+                            <ToolTipService.ToolTip>
+                                <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Сеть: открыть панель Wi-Fi" />
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
+                        </FontIcon>
                         </Button>
                         <!--
                             Секция заряда подключённых устройств. Пока устройств немного,
@@ -505,8 +586,13 @@
                                             VerticalAlignment="Center"
                                             FontSize="12"
                                             Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
-                                            Glyph="{x:Bind Glyph}"
-                                            ToolTipService.ToolTip="{x:Bind Name}" />
+                                            Glyph="{x:Bind Glyph}">
+                                            <ToolTipService.ToolTip>
+                                                <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="{x:Bind Name}" />
+                                                </ToolTip>
+                                            </ToolTipService.ToolTip>
+                                        </FontIcon>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
@@ -516,8 +602,13 @@
                                 FontSize="12"
                                 Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
                                 Glyph="&#xE772;"
-                                ToolTipService.ToolTip="Подключённые устройства"
-                                Visibility="{x:Bind ViewModel.DevicesCollapsed, Mode=OneWay}" />
+                                Visibility="{x:Bind ViewModel.DevicesCollapsed, Mode=OneWay}">
+                                <ToolTipService.ToolTip>
+                                    <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                        <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Подключённые устройства" />
+                                    </ToolTip>
+                                </ToolTipService.ToolTip>
+                            </FontIcon>
                         </StackPanel>
                         <Button x:Name="BluetoothButton" Click="OnBluetoothClick" Width="18" Height="22" Padding="0" CornerRadius="6" Style="{StaticResource TopBarActionStyle}" AutomationProperties.Name="Bluetooth: состояние адаптера и устройства" Visibility="{x:Bind ViewModel.BluetoothVisible, Mode=OneWay}">
                         <FontIcon
@@ -526,29 +617,41 @@
                             FontSize="12"
                             Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
                             Glyph="&#xE702;"
-                            ToolTipService.ToolTip="Bluetooth: состояние адаптера и устройства"
-                            Visibility="{x:Bind ViewModel.BluetoothVisible, Mode=OneWay}" />
+                            Visibility="{x:Bind ViewModel.BluetoothVisible, Mode=OneWay}">
+                            <ToolTipService.ToolTip>
+                                <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Bluetooth: состояние адаптера и устройства" />
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
+                        </FontIcon>
                         </Button>
-                        <StackPanel
-                            x:Name="VolumeIndicator"
-                            Orientation="Horizontal"
-                            Spacing="1"
-                            MinWidth="18"
-                            VerticalAlignment="Center">
-                            <FontIcon
-                                VerticalAlignment="Center"
-                                FontSize="12"
-                                Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
-                                Glyph="{x:Bind ViewModel.QuickSettings.VolumeGlyph, Mode=OneWay}" />
-                            <TextBlock
-                                VerticalAlignment="Center"
-                                FontSize="9"
-                                Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
-                                Text="{x:Bind ViewModel.QuickSettings.VolumeCountText, Mode=OneWay}"
-                                Visibility="{x:Bind ViewModel.VolumeCountVisibility, Mode=OneWay}"
-                                AutomationProperties.Name="{x:Bind ViewModel.QuickSettings.VolumeLabel, Mode=OneWay}" />
-                        </StackPanel>
-                        <Button x:Name="VolumeButton" Click="OnVolumeClick" Width="18" Height="22" Padding="0" CornerRadius="6" Style="{StaticResource TopBarActionStyle}" AutomationProperties.Name="Открыть центр управления" ToolTipService.ToolTip="Центр управления">
+                        <Button x:Name="VolumeButton" Click="OnVolumeClick" MinWidth="18" Height="22"
+                                Padding="1,0" CornerRadius="6" Style="{StaticResource TopBarActionStyle}"
+                                AutomationProperties.Name="Открыть микшер звука">
+                            <ToolTipService.ToolTip>
+                                <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Микшер звука" />
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
+                            <StackPanel Orientation="Horizontal" Spacing="1" VerticalAlignment="Center">
+                                <FontIcon VerticalAlignment="Center" FontSize="12"
+                                          Foreground="{StaticResource GlazeBarTextSecondaryBrush}" Glyph="&#xE767;"
+                                          AutomationProperties.AccessibilityView="Raw" />
+                                <TextBlock VerticalAlignment="Center" FontSize="9"
+                                           Foreground="{StaticResource GlazeBarTextSecondaryBrush}"
+                                           Text="{x:Bind ViewModel.QuickSettings.VolumeCountText, Mode=OneWay}"
+                                           Visibility="{x:Bind ViewModel.VolumeCountVisibility, Mode=OneWay}"
+                                           AutomationProperties.AccessibilityView="Raw" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="ControlCenterButton" Click="OnControlCenterClick" Width="18" Height="22"
+                                Padding="0" CornerRadius="6" Style="{StaticResource TopBarActionStyle}"
+                                AutomationProperties.Name="Открыть центр управления">
+                            <ToolTipService.ToolTip>
+                                <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Центр управления" />
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
                         <Path
                             Width="12"
                             Height="12"
@@ -808,8 +911,12 @@
                             BorderThickness="0"
                             Click="OnToggleMute"
                             CornerRadius="20"
-                            IsEnabled="{x:Bind ViewModel.QuickSettings.IsVolumeAvailable, Mode=OneWay}"
-                            ToolTipService.ToolTip="Выключить звук">
+                            IsEnabled="{x:Bind ViewModel.QuickSettings.IsVolumeAvailable, Mode=OneWay}">
+                            <ToolTipService.ToolTip>
+                                <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Выключить звук" />
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
                             <FontIcon
                                 FontSize="15"
                                 Foreground="{StaticResource GlazePopoverPrimary}"
@@ -857,8 +964,12 @@
                         HorizontalAlignment="Stretch"
                         AutomationProperties.Name="Тема оформления Glaze Shell"
                         ItemsSource="{x:Bind ViewModel.QuickSettings.ThemeModeOptions}"
-                        SelectedItem="{x:Bind ViewModel.QuickSettings.SelectedThemeMode, Mode=TwoWay}"
-                        ToolTipService.ToolTip="Тема оформления Glaze Shell">
+                        SelectedItem="{x:Bind ViewModel.QuickSettings.SelectedThemeMode, Mode=TwoWay}">
+                        <ToolTipService.ToolTip>
+                            <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Тема оформления Glaze Shell" />
+                            </ToolTip>
+                        </ToolTipService.ToolTip>
                         <ComboBox.ItemTemplate>
                             <DataTemplate x:DataType="presentation:ThemeModeOption">
                                 <TextBlock Text="{x:Bind Label}" />
@@ -934,8 +1045,12 @@
                             HorizontalAlignment="Stretch"
                             AutomationProperties.Name="Открыть Glaze Shell"
                             Click="OnOpenMainWindowClick"
-                            CornerRadius="16"
-                            ToolTipService.ToolTip="Показать главное окно Glaze Shell">
+                            CornerRadius="16">
+                            <ToolTipService.ToolTip>
+                                <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Показать главное окно Glaze Shell" />
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
                             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
                                 <FontIcon FontSize="13" Glyph="&#xE8A7;" />
                                 <TextBlock FontSize="12" Text="Открыть" />
@@ -945,8 +1060,12 @@
                         HorizontalAlignment="Stretch"
                         AutomationProperties.Name="Закрыть Glaze Shell и оставить в трее"
                         Click="OnHideToTrayClick"
-                        CornerRadius="16"
-                        ToolTipService.ToolTip="Окно скроется в трей, панели и оформление продолжат работать. Полный выход — через значок Glaze Shell в трее.">
+                        CornerRadius="16">
+                        <ToolTipService.ToolTip>
+                            <ToolTip Style="{StaticResource TopBarTooltipStyle}" Opacity="0" Opened="OnAdaptiveTooltipOpened" Closed="OnAdaptiveTooltipClosed">
+                                <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GlazeBarTooltipTextBrush}" Text="Окно скроется в трей, панели и оформление продолжат работать. Полный выход — через значок Glaze Shell в трее." />
+                            </ToolTip>
+                        </ToolTipService.ToolTip>
                         <StackPanel
                             Orientation="Horizontal"
                             Spacing="8"

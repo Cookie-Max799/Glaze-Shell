@@ -8,6 +8,8 @@ namespace GlazeShell.Windows.SystemStatus;
 /// <summary>Bluetooth-устройство: имя и признак активного подключения.</summary>
 public readonly record struct BluetoothDeviceInfo(string Name, bool IsConnected);
 
+public readonly record struct BluetoothPanelDevice(string Id, string Name, bool IsPaired, bool IsConnected, bool CanPair);
+
 /// <summary>Состояние Bluetooth-адаптера.</summary>
 public readonly record struct BluetoothState(bool HasAdapter, bool IsEnabled, int ConnectedCount);
 
@@ -33,6 +35,85 @@ public readonly record struct BluetoothState(bool HasAdapter, bool IsEnabled, in
 /// </remarks>
 public static class BluetoothStatusProvider
 {
+    public static async Task<IReadOnlyList<BluetoothPanelDevice>> GetPanelDevicesAsync(bool discover)
+    {
+        var requests = new List<Task<IReadOnlyList<BluetoothPanelDevice>>>
+        {
+            QueryPanelDevicesAsync(BluetoothDevice.GetDeviceSelectorFromPairingState(true), false),
+            QueryPanelDevicesAsync(BluetoothLEDevice.GetDeviceSelectorFromPairingState(true), false),
+            QueryPanelDevicesAsync(BluetoothDevice.GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus.Connected), true),
+            QueryPanelDevicesAsync(BluetoothLEDevice.GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus.Connected), true),
+        };
+        if (discover)
+        {
+            requests.Add(QueryPanelDevicesAsync(BluetoothDevice.GetDeviceSelectorFromPairingState(false), false));
+            requests.Add(QueryPanelDevicesAsync(BluetoothLEDevice.GetDeviceSelectorFromPairingState(false), false));
+        }
+
+        return (await Task.WhenAll(requests)).SelectMany(devices => devices)
+            .GroupBy(device => device.Id, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.OrderByDescending(device => device.IsConnected)
+                .ThenByDescending(device => device.IsPaired).First())
+            .OrderByDescending(device => device.IsConnected).ThenByDescending(device => device.IsPaired)
+            .ThenBy(device => device.Name, StringComparer.CurrentCulture).ToArray();
+    }
+
+    private static async Task<IReadOnlyList<BluetoothPanelDevice>> QueryPanelDevicesAsync(string selector, bool connected)
+    {
+        try
+        {
+            var devices = await DeviceInformation.FindAllAsync(selector, [ConnectedProperty], DeviceInformationKind.AssociationEndpoint);
+            return devices.Where(d => !string.IsNullOrWhiteSpace(d.Name))
+                .Select(d => new BluetoothPanelDevice(d.Id, d.Name, d.Pairing.IsPaired,
+                    connected || (d.Properties.TryGetValue(ConnectedProperty, out var value) && value is true),
+                    d.Pairing.CanPair)).ToArray();
+        }
+        catch (Exception exception) when (IsExpected(exception)) { return []; }
+    }
+
+    public static async Task<string?> PairAsync(string id)
+    {
+        try
+        {
+            var device = await DeviceInformation.CreateFromIdAsync(id, [ConnectedProperty], DeviceInformationKind.AssociationEndpoint);
+            if (device is null) return "Устройство больше не доступно.";
+            if (device.Pairing.IsPaired) return null;
+            if (!device.Pairing.CanPair) return "Устройство не готово к сопряжению.";
+
+            // Windows retains its standard confirmation and PIN checks. Never auto-accept a pairing ceremony.
+            var result = await device.Pairing.PairAsync();
+            return result.Status is DevicePairingResultStatus.Paired or DevicePairingResultStatus.AlreadyPaired
+                ? null : $"Windows не подтвердил сопряжение ({result.Status}).";
+        }
+        catch (Exception exception) when (IsExpected(exception))
+        {
+            return "Сопряжение недоступно. Проверьте устройство или откройте параметры Bluetooth.";
+        }
+    }
+
+    public static async Task<string?> SetEnabledAsync(bool enabled)
+    {
+        try
+        {
+            if (await Radio.RequestAccessAsync() != RadioAccessStatus.Allowed)
+                return "Windows не разрешил менять состояние Bluetooth.";
+            var radios = (await Radio.GetRadiosAsync()).Where(r => r.Kind == RadioKind.Bluetooth).ToArray();
+            if (radios.Length == 0) return "Bluetooth-адаптер не найден.";
+            var target = enabled ? RadioState.On : RadioState.Off;
+            var denied = false;
+            foreach (var radio in radios)
+            {
+                if (radio.State == target) continue;
+                if (await radio.SetStateAsync(target) != RadioAccessStatus.Allowed) denied = true;
+            }
+            return denied ? "Windows не разрешил изменить состояние одного из адаптеров." : null;
+        }
+        catch (Exception exception) when (IsExpected(exception))
+        {
+            return "Не удалось изменить состояние Bluetooth.";
+        }
+    }
+
     public static async Task<bool> HasAdapterAsync()
     {
         try

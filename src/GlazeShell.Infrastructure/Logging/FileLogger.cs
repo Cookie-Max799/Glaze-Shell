@@ -106,24 +106,27 @@ public sealed class FileLogger : IGlazeLogger
 
     private void Roll()
     {
-        var obsolete = GetArchivePath(_maxFileCount - 1);
-        if (File.Exists(obsolete))
+        if (_maxFileCount == 1)
         {
-            File.Delete(obsolete);
+            File.Delete(_logFilePath);
+            return;
         }
 
-        for (var index = _maxFileCount - 2; index >= 0; index--)
+        for (var index = _maxFileCount - 2; index >= 1; index--)
         {
             var source = GetArchivePath(index);
-            if (File.Exists(source))
+            if (LocalFileGuard.IsRegularFile(source))
             {
-                File.Move(source, GetArchivePath(index + 1), overwrite: true);
+                var destination = GetArchivePath(index + 1);
+                _ = LocalFileGuard.IsRegularFile(destination);
+                File.Move(source, destination, overwrite: true);
             }
         }
 
-        File.Move(_logFilePath, GetArchivePath(0), overwrite: true);
+        var archive = GetArchivePath(1);
+        _ = LocalFileGuard.IsRegularFile(archive);
+        File.Move(_logFilePath, archive, overwrite: true);
     }
 
-    private string GetArchivePath(int index) =>
-        index == 0 ? _logFilePath + ".1" : $"{_logFilePath}.{index}";
+    private string GetArchivePath(int index) => $"{_logFilePath}.{index}";
 }

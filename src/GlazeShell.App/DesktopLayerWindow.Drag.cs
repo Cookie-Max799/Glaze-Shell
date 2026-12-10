@@ -9,8 +9,15 @@ namespace GlazeShell.App;
 
 internal static class DesktopFileDrag
 {
-    internal static bool IsActive { get; set; }
+    internal static bool IsActive { get; private set; }
     internal static WriteableBitmap? Icon { get; set; }
+    internal static event Action<bool>? ActiveChanged;
+
+    internal static void SetActive(bool active)
+    {
+        IsActive = active;
+        ActiveChanged?.Invoke(active);
+    }
 }
 
 public sealed partial class DesktopLayerWindow
@@ -33,8 +40,8 @@ public sealed partial class DesktopLayerWindow
             return false;
 
         _nativeFileDrag = true;
-        DesktopFileDrag.IsActive = true;
         DesktopFileDrag.Icon = _dragSelection.Length == 1 ? _pressedIcon.Icon as WriteableBitmap : null;
+        DesktopFileDrag.SetActive(true);
         DragGuide.Visibility = Visibility.Collapsed;
         _lastClickedKey = null;
         _ = StartFileDragAsync(pointer);
@@ -56,8 +63,8 @@ public sealed partial class DesktopLayerWindow
             _fileDragArtwork?.Dispose();
             _fileDragArtwork = null;
             _nativeFileDrag = false;
-            DesktopFileDrag.IsActive = false;
             DesktopFileDrag.Icon = null;
+            DesktopFileDrag.SetActive(false);
             if (!_closed)
             {
                 ResetGridInteraction();
