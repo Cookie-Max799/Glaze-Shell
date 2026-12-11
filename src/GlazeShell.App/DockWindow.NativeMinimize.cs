@@ -13,6 +13,7 @@ public sealed partial class DockWindow
     private IDisposable? _nativeMinimizeSubscription;
     private IDisposable? _nativeMinimizeForegroundSubscription;
     private IDisposable? _nativeDestroySubscription;
+    private IDisposable? _nativeHideSubscription;
     private DispatcherQueueTimer? _nativeGenieWarmTimer;
     private WindowInfo? _nativeMinimizeForeground;
     private long _nativeMinimizePrewarmAt;
@@ -31,6 +32,8 @@ public sealed partial class DockWindow
         };
         _nativeMinimizeSubscription = events.Subscribe<WindowMinimizeStarted>(started =>
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.High, () => OnNativeMinimizeStarted(started)));
+        _nativeHideSubscription = events.Subscribe<ForegroundWindowHidden>(hidden =>
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.High, () => PlayHiddenCloseAsync(hidden)));
         _nativeDestroySubscription = events.Subscribe<WindowDestroyed>(destroyed =>
         {
             if (destroyed.LastVisibleBounds is null && Volatile.Read(ref _dockGenieCompletion) is null) return;
@@ -58,6 +61,7 @@ public sealed partial class DockWindow
         _nativeMinimizeSubscription?.Dispose();
         _nativeMinimizeForegroundSubscription?.Dispose();
         _nativeDestroySubscription?.Dispose();
+        _nativeHideSubscription?.Dispose();
         _nativeGenieWarmTimer?.Stop();
         _nativeGenieWarmTimer = null;
         _nativeMinimizeForeground = null;

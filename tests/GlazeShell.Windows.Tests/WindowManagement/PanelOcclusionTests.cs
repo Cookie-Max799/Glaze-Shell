@@ -11,6 +11,26 @@ public sealed class PanelOcclusionTests
     private static readonly nint Moving = 7;
 
     [TestMethod]
+    public void FloatingShelfCannotHideTheDockEvenWhenTheRectsIntersect()
+    {
+        const uint popup = 0x80000000;
+        var window = User32.CreateWindowExW(0, "Static", "Shelf bounds test", popup,
+            -25000, -25000, 640, 380, 0, 0, 0, 0);
+        try
+        {
+            Assert.AreNotEqual(nint.Zero, window);
+            OverlayWindow.ShowWithoutActivation(window);
+            Assert.IsTrue(PanelOcclusion.TryGetVisibleFrame(window, out var extent));
+            Assert.IsTrue(PanelOcclusion.IntersectsWindow(window, extent));
+            using var shelf = SwitcherExcludedWindow.TryAttach(window);
+            Assert.IsNotNull(shelf);
+            OverlayWindow.SetNonActivating(window, false);
+            Assert.IsFalse(PanelOcclusion.IntersectsWindow(window, extent));
+        }
+        finally { if (window != 0) _ = User32.DestroyWindow(window); }
+    }
+
+    [TestMethod]
     public void LiveFrameReplacesStaleCachedPositionForBothPanels()
     {
         List<(nint Window, PixelRect Bounds)> cached = [(Moving, new(400, 800, 500, 300))];

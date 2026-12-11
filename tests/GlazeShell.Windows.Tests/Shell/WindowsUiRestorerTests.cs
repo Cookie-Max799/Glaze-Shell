@@ -221,6 +221,42 @@ public sealed class WindowsUiRestorerTests
     }
 
     [TestMethod]
+    public void HiddenExplorerHelpersDoNotInvalidateASafeDesktopLayer()
+    {
+        static nint Create() => User32.CreateWindowExW(0, "Static", "Desktop order test", 0x80000000,
+            -24000, -24000, 120, 100, 0, 0, 0, 0);
+        var host = Create();
+        var helper = Create();
+        var layer = Create();
+        try
+        {
+            Assert.AreNotEqual(nint.Zero, host);
+            Assert.AreNotEqual(nint.Zero, helper);
+            Assert.AreNotEqual(nint.Zero, layer);
+            var flags = User32.SwpNoMove | User32.SwpNoSize | User32.SwpNoActivate;
+            Assert.IsTrue(User32.SetWindowPos(layer, User32.HwndTop, 0, 0, 0, 0, flags));
+            Assert.IsTrue(User32.SetWindowPos(helper, layer, 0, 0, 0, 0, flags));
+            Assert.IsTrue(User32.SetWindowPos(host, helper, 0, 0, 0, 0, flags));
+
+            Assert.IsTrue(WindowsUiRestorer.HasSafeDesktopOrder(layer, host));
+            Assert.IsTrue(WindowsUiRestorer.PositionAboveDesktopHost(layer, host));
+            Assert.IsTrue(WindowsUiRestorer.HasSafeDesktopOrder(layer, host));
+
+            OverlayWindow.ShowWithoutActivation(helper);
+            Assert.IsTrue(OverlayWindow.IsPresentedWindow(helper));
+            Assert.IsTrue(User32.SetWindowPos(helper, layer, 0, 0, 0, 0, flags));
+            Assert.IsTrue(User32.SetWindowPos(host, helper, 0, 0, 0, 0, flags));
+            Assert.IsFalse(WindowsUiRestorer.HasSafeDesktopOrder(layer, host));
+        }
+        finally
+        {
+            if (host != 0) _ = User32.DestroyWindow(host);
+            if (helper != 0) _ = User32.DestroyWindow(helper);
+            if (layer != 0) _ = User32.DestroyWindow(layer);
+        }
+    }
+
+    [TestMethod]
     public void RestoreDoesNotThrowOnTheDesktop()
     {
         // Восстановление должно быть безопасным на живом рабочем столе: если панель задач

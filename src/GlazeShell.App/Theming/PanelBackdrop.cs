@@ -16,8 +16,13 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
 {
     private nint _hwnd;
     private bool _transparentClient;
+    private TransparentPanelClient? _clientGlass;
+    private ICompositionSupportsSystemBackdrop? _nativeTarget;
+    private global::Windows.UI.Composition.Compositor? _nativeCompositor;
+    private global::Windows.UI.Composition.CompositionColorBrush? _nativeBrush;
     private Color _tint;
     private readonly double _tintOpacity;
+    private readonly bool _bindClientBrushFirst;
     private readonly Action<SystemBackdropState>? _reportState;
     private SystemBackdropState? _lastState;
     private DesktopAcrylicController? _controller;
@@ -27,14 +32,20 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
     /// <param name="tintOpacity">
     /// Непрозрачность тонирования (0–1). 1 — панель плотная, 0 — только размытие.
     /// </param>
-    public PanelBackdrop(Color tint, double tintOpacity, Action<SystemBackdropState>? reportState = null)
+    public PanelBackdrop(Color tint, double tintOpacity, Action<SystemBackdropState>? reportState = null,
+        bool bindClientBrushFirst = false)
     {
         _tint = tint;
         _tintOpacity = Math.Clamp(tintOpacity, 0, 1);
         _reportState = reportState;
+        _bindClientBrushFirst = bindClientBrushFirst;
     }
 
-    internal bool HasGlass => _lastState == SystemBackdropState.Active || _transparentClient;
+    internal bool HasGlass => _lastState == SystemBackdropState.Active || _transparentClient || _clientGlass is not null;
+
+    internal bool UsesClientGlass => _clientGlass is not null;
+
+    internal void RefreshClientGlass() => _ = _clientGlass?.Refresh();
 
     private Color FallbackTint => _transparentClient ? Microsoft.UI.Colors.Transparent : _tint;
 
@@ -69,6 +80,14 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
     /// <summary>Освобождает системный контроллер, если окно закрылось без отключения цели.</summary>
     public void Dispose()
     {
+        if (_nativeTarget is { } target) target.SystemBackdrop = null;
+        _nativeTarget = null;
+        _nativeBrush?.Dispose();
+        _nativeBrush = null;
+        _nativeCompositor?.Dispose();
+        _nativeCompositor = null;
+        _clientGlass?.Dispose();
+        _clientGlass = null;
         var controller = _controller;
         _controller = null;
         _configuration = null;
@@ -95,14 +114,40 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
     {
         try
         {
-            base.OnTargetConnected(connectedTarget, xamlRoot);
+            if (!_bindClientBrushFirst) base.OnTargetConnected(connectedTarget, xamlRoot);
             var environment = xamlRoot.ContentIslandEnvironment;
             if (environment is not null)
             {
                 _hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(environment.AppWindowId);
+                if (Environment.OSVersion.Version.Build == 26300 && TransparencyAllowed() &&
+                    TransparentPanelClient.TryAttach(_hwnd) is { } client)
+                {
+                    try
+                    {
+                        _nativeCompositor = new global::Windows.UI.Composition.Compositor();
+                        _nativeBrush = _nativeCompositor.CreateColorBrush(Microsoft.UI.Colors.Transparent);
+                        connectedTarget.SystemBackdrop = _nativeBrush;
+                        if (_bindClientBrushFirst) base.OnTargetConnected(connectedTarget, xamlRoot);
+                        _nativeTarget = connectedTarget;
+                        _clientGlass = client;
+                        _reportState?.Invoke(SystemBackdropState.Active);
+                        return;
+                    }
+                    catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+                    {
+                        System.Diagnostics.Trace.WriteLine($"Transparent client unavailable: {exception.Message}");
+                        connectedTarget.SystemBackdrop = null;
+                        _nativeBrush?.Dispose();
+                        _nativeBrush = null;
+                        _nativeCompositor?.Dispose();
+                        _nativeCompositor = null;
+                        client.Dispose();
+                    }
+                }
                 OverlayWindow.EnableHostBackdrop(_hwnd);
             }
 
+            if (_bindClientBrushFirst) base.OnTargetConnected(connectedTarget, xamlRoot);
             _configuration = new SystemBackdropConfiguration
             {
                 IsInputActive = true,

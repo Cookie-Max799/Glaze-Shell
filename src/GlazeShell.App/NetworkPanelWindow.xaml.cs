@@ -148,7 +148,7 @@ public sealed partial class NetworkPanelWindow : Window
     }
 
     /// <summary>Закрывает панель: окно уезжает за экран и остаётся готовым к следующему показу.</summary>
-    public void ClosePanel(bool immediate = false)
+    public void ClosePanel(bool immediate = false, bool restorePreviousFocus = true)
     {
         if (_closed) return;
         _adaptiveHeight.Stop();
@@ -171,7 +171,7 @@ public sealed partial class NetworkPanelWindow : Window
 
             _presented = false;
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            var restoreFocus = !immediate && OverlayWindow.IsActiveWindow(hwnd) ? _returnFocus : 0;
+            var restoreFocus = restorePreviousFocus && !immediate && OverlayWindow.IsActiveWindow(hwnd) ? _returnFocus : 0;
             _returnFocus = 0;
             AppWindow.MoveAndResize(new RectInt32(OffscreenX, OffscreenY, _preparedWidth, _preparedHeight));
             if (restoreFocus != 0) OverlayWindow.RestoreForegroundWindow(restoreFocus);
@@ -208,6 +208,8 @@ public sealed partial class NetworkPanelWindow : Window
         }
 
         // Фокус у самой панели или в своём процессе — панель остаётся открытой.
+        if (OverlayWindow.IsLeftButtonDown() || OverlayWindow.IsRightButtonDown()) return;
+
         if (!OverlayWindow.TryGetForegroundWindow(out var hwnd, out var processId))
         {
             return;

@@ -33,6 +33,7 @@ public sealed partial class DesktopLayerWindow : Window
     private readonly IDisposable _displayChanged;
     private readonly IDisposable _foregroundChanged;
     private readonly FileLogger _logger;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _placementRetry;
     private double _topInset;
     private RectInt32? _dockBounds;
     private nint _hwnd;
@@ -72,6 +73,13 @@ public sealed partial class DesktopLayerWindow : Window
         _grid = store.LoadDesktopGrid();
         InitializeComponent();
         InitializeGridInteraction();
+        _placementRetry = DispatcherQueue.CreateTimer();
+        _placementRetry.Interval = TimeSpan.FromMilliseconds(650);
+        _placementRetry.Tick += (_, _) =>
+        {
+            if (!_closed && _pointerStart is null && _contextFlyout is null && _desktopDialog is null)
+                PlaceAtDesktopLevel();
+        };
         _displayChanged = events.Subscribe<DisplayChanged>(OnDisplayChanged);
         _foregroundChanged = events.Subscribe<ForegroundWindowChanged>(_ => DispatcherQueue.TryEnqueue(() =>
         {
@@ -97,6 +105,8 @@ public sealed partial class DesktopLayerWindow : Window
             _closed = true;
             _contextFlyout?.Hide();
             _desktopDialog?.Hide();
+            _gridMouseWatch.Stop();
+            _placementRetry.Stop();
             Root.ReleasePointerCaptures();
             _displayChanged.Dispose();
             _foregroundChanged.Dispose();
@@ -323,21 +333,26 @@ public sealed partial class DesktopLayerWindow : Window
         OverlayWindow.EnsureDesktopLayerStyles(_hwnd);
         var placed = VirtualDesktopStrip.EnsureWindowOnCurrentDesktop(_hwnd) &&
             WindowsUiRestorer.PositionDesktopLayer(_hwnd);
-        if (placed && !AppWindow.IsVisible)
+        if (placed && !OverlayWindow.IsPresentedWindow(_hwnd))
         {
+            AppWindow.Show(false);
             OverlayWindow.ShowWithoutActivation(_hwnd);
             AppWindow.IsShownInSwitchers = false;
             OverlayWindow.EnsureDesktopLayerStyles(_hwnd);
             placed = WindowsUiRestorer.PositionDesktopLayer(_hwnd);
         }
+        placed &= OverlayWindow.IsPresentedWindow(_hwnd);
         if (placed)
         {
+            _placementRetry.Stop();
             _hidExplorerIcons |= WindowsUiRestorer.HideDesktopIcons();
         }
         else
         {
             if (AppWindow.IsVisible) AppWindow.Hide();
+            OverlayWindow.HideWithoutActivation(_hwnd);
             if (_hidExplorerIcons) ShowExplorerIcons();
+            if (!_placementRetry.IsRunning) _placementRetry.Start();
         }
         if (_desktopLayerPlaced != placed)
         {
@@ -416,12 +431,6 @@ public sealed partial class DesktopLayerWindow : Window
         if (KeyIsDown(global::Windows.System.VirtualKey.Control) ||
             KeyIsDown(global::Windows.System.VirtualKey.Shift)) return;
         ClearDesktopSelection();
-        // A collapsed/not-yet-realized grid has no captured pointer sequence.
-        // On this path the native desktop window has not activated itself.
-        if (e.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse &&
-            !OverlayWindow.IsPointerOverAnotherWindow(_hwnd) &&
-            OverlayWindow.TryGetForegroundWindow(out var window, out var processId))
-            MinimizeForBlankClick((window, processId));
     }
 
     private void OnDesktopRightTapped(object sender, RightTappedRoutedEventArgs e)
@@ -572,6 +581,7 @@ public sealed partial class DesktopLayerWindow : Window
 
         // A WinUI popup can temporarily take activation from its owner.
         // Do not mistake activation of our own menu for an outside click.
-        if (!_nativeFileDrag && _contextFlyout is null && _desktopDialog is null) CancelGridInteraction();
+        if (!_nativeFileDrag && _contextFlyout is null && _desktopDialog is null &&
+            !(_gridMouseGesture && OverlayWindow.IsLeftButtonDown())) CancelGridInteraction();
     }
 }

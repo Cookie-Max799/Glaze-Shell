@@ -21,6 +21,13 @@
             <SolidColorBrush x:Key="GlazeTopBarPillBrush" Color="#F5F2FC" />
             <SolidColorBrush x:Key="GlazeBarTextPrimaryBrush" Color="#201C28" />
             <SolidColorBrush x:Key="GlazeBarTextSecondaryBrush" Color="#46434E" />
+            <SolidColorBrush x:Key="GlazeBarAppIconBrush" Color="#4B4E58" />
+            <Style x:Key="TopBarPillStyle" TargetType="Border">
+                <Setter Property="Height" Value="20" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="Background" Value="{StaticResource GlazeTopBarPillBrush}" />
+                <Setter Property="CornerRadius" Value="10" />
+            </Style>
             <SolidColorBrush x:Key="GlazeBarCardFillBrush" Color="#F5F2FC" />
             <SolidColorBrush x:Key="GlazeBarCardSelectedBrush" Color="#DDD6F1" />
             <SolidColorBrush x:Key="GlazeBarActionHoverBrush" Color="#EAE4F6" />
@@ -49,6 +56,8 @@
                 </Setter>
             </Style>
             <Style x:Key="TopBarActionStyle" TargetType="Button">
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
@@ -95,16 +104,14 @@
             CornerRadius="0,0,24,24"
             IsHitTestVisible="False" />
 
-        <Grid x:Name="Layout" Height="26" VerticalAlignment="Top" Margin="12,0" ColumnSpacing="8">
+        <Grid x:Name="Layout" Height="{Binding Height, ElementName=BarBackground}"
+              VerticalAlignment="Top" Margin="12,0" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="26" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
+
 
             <!--  Левая группа: быстрые действия и плитка активного приложения (DESIGN §7.1).  -->
             <StackPanel
@@ -121,12 +128,9 @@
                 -->
                 <Border
                     x:Name="LauncherPill"
-                    Width="110" Height="20"
-                    Margin="0,3"
+                    Width="110"
                     Padding="3,0"
-                    VerticalAlignment="Center"
-                    Background="{StaticResource GlazeTopBarPillBrush}"
-                    CornerRadius="10">
+                    Style="{StaticResource TopBarPillStyle}">
                     <StackPanel
                         Orientation="Horizontal"
                         Spacing="1"
@@ -216,14 +220,9 @@
 
                 <Border
                     x:Name="AppPill"
-                    Width="90" Height="20"
-                    Margin="0,3"
-                    Padding="0"
-                VerticalAlignment="Center"
-                AutomationProperties.Name="{x:Bind ViewModel.AppName, Mode=OneWay}"
-                Background="{StaticResource GlazeTopBarPillBrush}"
-                CornerRadius="10"
-                >
+                    Width="90"
+                    AutomationProperties.Name="{x:Bind ViewModel.AppName, Mode=OneWay}"
+                    Style="{StaticResource TopBarPillStyle}">
                 <Grid ColumnSpacing="7" Margin="4,0,10,0" VerticalAlignment="Center">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="16" />
@@ -242,9 +241,12 @@
                                 VerticalAlignment="Center"
                                 FontSize="9"
                                 FontWeight="SemiBold"
-                                Foreground="{StaticResource GlazeBarTextPrimaryBrush}"
+                                Foreground="{StaticResource GlazeBarAppIconBrush}"
                                 Text="{x:Bind ViewModel.AppInitial, Mode=OneWay}" />
                         </Border>
+                        <FontIcon FontSize="13" Glyph="&#xE7F4;"
+                                  Foreground="{StaticResource GlazeBarAppIconBrush}"
+                                  Visibility="{x:Bind ViewModel.IsDesktopAppIcon, Mode=OneWay}" />
                         <Image
                             Width="16"
                             Height="16"
@@ -262,9 +264,8 @@
                         TextTrimming="CharacterEllipsis" />
                 </Grid>
                 </Border>
-                <Border x:Name="RunningAppsPill" Height="20" Margin="0,3" CornerRadius="10"
-                        Padding="3,0" Visibility="Collapsed" VerticalAlignment="Center"
-                        Background="{StaticResource GlazeTopBarPillBrush}">
+                <Border x:Name="RunningAppsPill" Style="{StaticResource TopBarPillStyle}"
+                        Padding="3,0" Visibility="Collapsed">
                     <StackPanel x:Name="RunningAppsStrip" Orientation="Horizontal"
                                 AutomationProperties.Name="Активные приложения" />
                 </Border>
@@ -284,12 +285,9 @@
                 <Border
                     x:Name="SearchPill"
                     Width="440"
-                    Height="20"
                     Padding="8,0"
                     HorizontalAlignment="Center"
-                    VerticalAlignment="Center"
-                    Background="{StaticResource GlazeTopBarPillBrush}"
-                    CornerRadius="10">
+                    Style="{StaticResource TopBarPillStyle}">
                     <Grid ColumnSpacing="6">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -391,14 +389,10 @@
 
                 <!--  Плашка календаря: время и дата отдельным блоком от счётчиков.  -->
                 <Border
-                    x:Name="ClockPill" Height="20"
-                    VerticalAlignment="Center"
-                    Margin="0,3"
+                    x:Name="ClockPill"
                     Padding="8,0,3,0"
                     AutomationProperties.Name="Часы и дата"
-                    Background="{StaticResource GlazeTopBarPillBrush}"
-                    CornerRadius="10"
-                    >
+                    Style="{StaticResource TopBarPillStyle}">
                     <StackPanel Orientation="Horizontal" Spacing="4">
                     <Button
                         x:Name="ClockButton"
@@ -452,12 +446,9 @@
                 <!--  Плашка производительности: питание, ЦП и ГП.  -->
                 <Border
                     x:Name="SystemPill"
-                    Margin="0,3"
                     Padding="10,0,4,0"
                     AutomationProperties.Name="Питание и загрузка"
-                    Background="{StaticResource GlazeTopBarPillBrush}"
-                    CornerRadius="10"
-                    >
+                    Style="{StaticResource TopBarPillStyle}">
                     <StackPanel
                         Orientation="Horizontal"
                         Spacing="2"
@@ -530,17 +521,14 @@
                 <!--  Плашка индикаторов: раскладка, сеть, Bluetooth и звук.  -->
                 <Border
                     x:Name="StatusPill"
-                    Margin="0,3"
                     Padding="10,0"
                     AutomationProperties.Name="Раскладка, сеть, Bluetooth и звук"
-                    Background="{StaticResource GlazeTopBarPillBrush}"
-                    CornerRadius="10"
-                    >
+                    Style="{StaticResource TopBarPillStyle}">
                     <StackPanel
                         Orientation="Horizontal"
                         Spacing="4"
                         VerticalAlignment="Center">
-                        <Button x:Name="NetworkButton" Click="OnNetworkClick" Width="18" Height="22" Padding="0" CornerRadius="6" Style="{StaticResource TopBarActionStyle}" AutomationProperties.Name="Сеть: открыть панель Wi-Fi">
+                        <Button x:Name="NetworkButton" Click="OnNetworkClick" Width="18" Height="20" Padding="0" CornerRadius="6" Style="{StaticResource TopBarActionStyle}" AutomationProperties.Name="Сеть: открыть панель Wi-Fi">
                         <FontIcon
                             x:Name="NetworkIcon"
                             VerticalAlignment="Center"
@@ -581,7 +569,7 @@
                                     <DataTemplate x:DataType="presentation:DeviceRowViewModel">
                                         <FontIcon
                                             Width="14"
-                                            Height="22"
+                                            Height="20"
                                             HorizontalAlignment="Center"
                                             VerticalAlignment="Center"
                                             FontSize="12"
@@ -610,7 +598,7 @@
                                 </ToolTipService.ToolTip>
                             </FontIcon>
                         </StackPanel>
-                        <Button x:Name="BluetoothButton" Click="OnBluetoothClick" Width="18" Height="22" Padding="0" CornerRadius="6" Style="{StaticResource TopBarActionStyle}" AutomationProperties.Name="Bluetooth: состояние адаптера и устройства" Visibility="{x:Bind ViewModel.BluetoothVisible, Mode=OneWay}">
+                        <Button x:Name="BluetoothButton" Click="OnBluetoothClick" Width="18" Height="20" Padding="0" CornerRadius="6" Style="{StaticResource TopBarActionStyle}" AutomationProperties.Name="Bluetooth: состояние адаптера и устройства" Visibility="{x:Bind ViewModel.BluetoothVisible, Mode=OneWay}">
                         <FontIcon
                             x:Name="BluetoothIcon"
                             VerticalAlignment="Center"
@@ -625,7 +613,7 @@
                             </ToolTipService.ToolTip>
                         </FontIcon>
                         </Button>
-                        <Button x:Name="VolumeButton" Click="OnVolumeClick" MinWidth="18" Height="22"
+                        <Button x:Name="VolumeButton" Click="OnVolumeClick" MinWidth="18" Height="20"
                                 Padding="1,0" CornerRadius="6" Style="{StaticResource TopBarActionStyle}"
                                 AutomationProperties.Name="Открыть микшер звука">
                             <ToolTipService.ToolTip>
@@ -644,7 +632,7 @@
                                            AutomationProperties.AccessibilityView="Raw" />
                             </StackPanel>
                         </Button>
-                        <Button x:Name="ControlCenterButton" Click="OnControlCenterClick" Width="18" Height="22"
+                        <Button x:Name="ControlCenterButton" Click="OnControlCenterClick" Width="18" Height="20"
                                 Padding="0" CornerRadius="6" Style="{StaticResource TopBarActionStyle}"
                                 AutomationProperties.Name="Открыть центр управления">
                             <ToolTipService.ToolTip>
@@ -696,7 +684,7 @@
             </StackPanel>
         </Border>
 
-        <Border x:Name="OverviewDesktops" MinHeight="20" Padding="12,2" Margin="0,3,0,0"
+        <Border x:Name="OverviewDesktops" MinHeight="20" Padding="12,2" Margin="0,5,0,0"
                 HorizontalAlignment="Center" VerticalAlignment="Top" CornerRadius="10"
                 IsHitTestVisible="False" Background="{StaticResource GlazeTopBarPillBrush}" Visibility="Collapsed">
             <TextBlock Text="Рабочие столы" VerticalAlignment="Center" FontSize="11" FontWeight="SemiBold"

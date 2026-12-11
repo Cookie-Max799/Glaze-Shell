@@ -19,7 +19,7 @@ public sealed partial class QuickAccessWindow
     private readonly IApplicationLauncher _launcher = null!;
     private readonly IWindowManager _windows = null!;
     private QuickAccessLayout _layout = new([]);
-    private IReadOnlyList<AppInfo> _catalog = [];
+    private AppInfo[] _catalog = [];
     private AppInfo? _selected;
     private bool _loaded;
     private bool _readOnly;
@@ -40,6 +40,8 @@ public sealed partial class QuickAccessWindow
     {
         var version = ++_viewVersion;
         RunningMode = running;
+        ShelfPinButton.Visibility = ShelfResetButton.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
+        if (running) ShelfGrip.IsHitTestVisible = false;
         _editSlot = null;
         ShelfToolbar.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
         Heading.Text = running ? "Активные приложения" : "Активное окно";
@@ -143,7 +145,10 @@ public sealed partial class QuickAccessWindow
     {
         if (e.Key != VirtualKey.Escape) return;
         e.Handled = true;
-        ClosePanel();
+        if (IsFullScreen) SetFullScreen(false);
+        else if (_editSlot is not null) OnCancelShelfEdit(sender, e);
+        else if (_previewOnly) SetPreviewOnly(false);
+        else ClosePanel();
     }
 
     private void OnAppSearch(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
@@ -175,7 +180,10 @@ public sealed partial class QuickAccessWindow
             return;
         }
         var name = site.Host.Equals("mail.google.com", StringComparison.OrdinalIgnoreCase) ? "Gmail" : site.Host;
-        if (_editSlot is { } number) PinSlot(new(number, new(CompactText(name, 80), site.AbsoluteUri, true), WebsiteSessionId: Guid.NewGuid()));
+        if (_editSlot is not { } number) return;
+        var entry = new QuickAccessEntry(CompactText(name, 80), site.AbsoluteUri, true);
+        var previous = _layout.Slots.FirstOrDefault(slot => slot.Number == number);
+        PinSlot(previous?.EditWebsite(entry) ?? new(number, entry, WebsiteSessionId: Guid.NewGuid()));
     }
 
     private static string CompactText(string value, int maxLength)

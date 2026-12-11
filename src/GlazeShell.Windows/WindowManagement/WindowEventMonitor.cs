@@ -21,6 +21,9 @@ internal sealed class WindowEventMonitor : IDisposable
     private readonly Dictionary<nint, CloseCandidate> _closeCandidates = [];
     private readonly record struct CloseCandidate(uint ThreadId, Rectangle Bounds, long Sequence, uint? HiddenAt = null);
     private long _closeCandidateSequence;
+    private nint _lastForeground;
+    private nint _previousForeground;
+    private uint _foregroundChangedAt;
 
     private Thread? _thread;
     private readonly List<nint> _hooks = [];
@@ -97,7 +100,13 @@ internal sealed class WindowEventMonitor : IDisposable
             InstallHook(User32.EventSystemForeground, User32.EventSystemMinimizeend, flags);
             InstallHook(User32.EventObjectCreate, User32.EventObjectUncloaked, flags);
 
-            RememberCloseBounds(User32.GetForegroundWindow());
+            _lastForeground = User32.GetForegroundWindow();
+            _ = User32.EnumWindows((hwnd, _) =>
+            {
+                RememberCloseBounds(hwnd);
+                return true;
+            }, 0);
+            RememberCloseBounds(_lastForeground);
             ready.Set();
 
             if (!HasHooks())
@@ -180,6 +189,12 @@ internal sealed class WindowEventMonitor : IDisposable
         switch (winEvent)
         {
             case User32.EventSystemForeground:
+                if (hwnd != _lastForeground)
+                {
+                    _previousForeground = _lastForeground;
+                    _lastForeground = hwnd;
+                    _foregroundChangedAt = eventTime;
+                }
                 RememberCloseBounds(hwnd);
                 Publish(new ForegroundWindowChanged(NativeWindowEnumerator.Read(hwnd, includeProcess: false)));
                 break;
@@ -191,7 +206,8 @@ internal sealed class WindowEventMonitor : IDisposable
 
             case User32.EventObjectLocationChange:
                 if (childId == 0 && _closeCandidates.TryGetValue(hwnd, out var moved) && moved.ThreadId == eventThread &&
-                    moved.HiddenAt is null && OverlayWindow.TryGetWindowBounds(hwnd, out var position))
+                    moved.HiddenAt is null && User32.IsWindowVisible(hwnd) && !User32.IsIconic(hwnd) &&
+                    PanelOcclusion.TryGetVisibleFrame(hwnd, out var position))
                     _closeCandidates[hwnd] = moved with { Bounds = new Rectangle(position.X, position.Y, position.Width, position.Height) };
                 break;
 
@@ -207,22 +223,35 @@ internal sealed class WindowEventMonitor : IDisposable
                 if (childId == 0)
                 {
                     Rectangle? bounds = null;
+                    uint? hiddenAt = null;
                     if (_closeCandidates.Remove(hwnd, out var candidate) && candidate.ThreadId == eventThread &&
                         (candidate.HiddenAt is null || unchecked(eventTime - candidate.HiddenAt.Value) <= 400))
+                    {
                         bounds = candidate.Bounds;
-                    Publish(new WindowDestroyed(hwnd, eventThread, eventTime, bounds));
+                        hiddenAt = candidate.HiddenAt;
+                    }
+                    Publish(new WindowDestroyed(hwnd, eventThread, eventTime, bounds, hiddenAt));
                 }
                 PublishAppearance(hwnd, opened: false);
                 break;
 
             case User32.EventObjectHide:
-                if (childId == 0 && _closeCandidates.TryGetValue(hwnd, out var hidden) && hidden.ThreadId == eventThread)
+                if (childId == 0 && _closeCandidates.TryGetValue(hwnd, out var hidden) &&
+                    hidden.ThreadId == eventThread && hidden.HiddenAt is null)
+                {
                     _closeCandidates[hwnd] = hidden with { HiddenAt = eventTime };
+                    if ((hwnd == _lastForeground ||
+                        (hwnd == _previousForeground && unchecked(eventTime - _foregroundChangedAt) <= 250)) &&
+                        User32.GetWindowThreadProcessId(hwnd, out var processId) == eventThread)
+                        Publish(new ForegroundWindowHidden(hwnd, processId, eventThread, eventTime, hidden.Bounds));
+                }
                 PublishAppearance(hwnd, opened: false);
                 break;
 
             case User32.EventObjectCloaked:
-                if (childId == 0) _closeCandidates.Remove(hwnd);
+                if (childId == 0 && _closeCandidates.TryGetValue(hwnd, out var cloaked) &&
+                    cloaked.ThreadId == eventThread && cloaked.HiddenAt is null)
+                    _closeCandidates[hwnd] = cloaked with { HiddenAt = eventTime };
                 PublishAppearance(hwnd, opened: false);
                 break;
 
@@ -234,6 +263,7 @@ internal sealed class WindowEventMonitor : IDisposable
                 break;
 
             case User32.EventSystemMinimizeend:
+                if (childId == 0) RememberCloseBounds(hwnd);
                 PublishState(hwnd, NativeWindowEnumerator.Read(hwnd, includeProcess: false) is { } restored
                     ? restored.State
                     : WindowState.Normal);
@@ -244,11 +274,12 @@ internal sealed class WindowEventMonitor : IDisposable
     private void RememberCloseBounds(nint hwnd)
     {
         var threadId = User32.GetWindowThreadProcessId(hwnd, out var processId);
-        if (threadId == 0 || (_skipOwnProcess && processId == Environment.ProcessId) ||
+        if (threadId == 0 || User32.GetAncestor(hwnd, 2 /* GA_ROOT */) != hwnd ||
+            (_skipOwnProcess && processId == Environment.ProcessId) ||
             !PanelOcclusion.TryGetOccludingWindowBounds(hwnd, out var bounds)) return;
         var (x, y, width, height) = bounds;
         _closeCandidates.Remove(hwnd);
-        if (_closeCandidates.Count >= 6)
+        if (_closeCandidates.Count >= 64)
             _closeCandidates.Remove(_closeCandidates.MinBy(entry => entry.Value.Sequence).Key);
         _closeCandidates.Add(hwnd, new CloseCandidate(threadId, new Rectangle(x, y, width, height), ++_closeCandidateSequence));
     }

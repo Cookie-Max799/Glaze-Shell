@@ -48,7 +48,10 @@ public sealed record WindowMinimizeStarted(WindowInfo Window, uint EventTime,
     System.Drawing.Rectangle? LastVisibleBounds = null) : GlazeEvent;
 
 public sealed record WindowDestroyed(nint Handle, uint ThreadId, uint EventTime,
-    System.Drawing.Rectangle? LastVisibleBounds = null) : GlazeEvent;
+    System.Drawing.Rectangle? LastVisibleBounds = null, uint? HiddenAt = null) : GlazeEvent;
+
+public sealed record ForegroundWindowHidden(nint Handle, uint ProcessId, uint ThreadId, uint EventTime,
+    System.Drawing.Rectangle LastVisibleBounds) : GlazeEvent;
 
 public sealed record ExplorerFolderChanged : GlazeEvent;
 

@@ -33,6 +33,21 @@ public static class OverlayWindow
 
     public static uint DoubleClickTime => User32.GetDoubleClickTime();
 
+    public static (int Width, int Height)? ReadClientSize(nint hwnd) =>
+        hwnd != 0 && User32.GetClientRect(hwnd, out var rect)
+            ? (rect.Right - rect.Left, rect.Bottom - rect.Top) : null;
+
+    public static bool ClearWindowRegion(nint hwnd) =>
+        hwnd != 0 && User32.SetWindowRgn(hwnd, 0, true) != 0;
+
+    public static bool ResizeWithoutPreservingPixels(nint hwnd, PixelRect bounds)
+    {
+        const uint noCopyBits = 0x0100;
+        return hwnd != 0 && bounds.Width > 0 && bounds.Height > 0 &&
+            User32.SetWindowPos(hwnd, 0, bounds.X, bounds.Y, bounds.Width, bounds.Height,
+                User32.SwpNoActivate | User32.SwpNoZOrder | User32.SwpNoOwnerZOrder | noCopyBits);
+    }
+
     public static bool SetTransparentClient(nint hwnd, bool enabled)
     {
         if (hwnd == 0 || !User32.IsWindow(hwnd)) return false;
@@ -226,6 +241,14 @@ public static class OverlayWindow
     }
 
     internal static void UnmarkDesktopLayer(nint hwnd) => _ = User32.RemovePropW(hwnd, DesktopLayerProperty);
+
+    public static bool IsPresentedWindow(nint hwnd) =>
+        hwnd != 0 && User32.IsWindowVisible(hwnd) && !User32.IsIconic(hwnd) &&
+        (Dwmapi.DwmGetWindowAttribute(hwnd, Dwmapi.DwmwaCloaked, out int cloaked, sizeof(int)) != 0 || cloaked == 0);
+
+    public static bool IsHiddenWithoutMinimizing(nint hwnd) =>
+        hwnd != 0 && User32.IsWindow(hwnd) && !User32.IsWindowVisible(hwnd) && !User32.IsIconic(hwnd) &&
+        (Dwmapi.DwmGetWindowAttribute(hwnd, Dwmapi.DwmwaCloaked, out int cloaked, sizeof(int)) != 0 || cloaked == 0);
 
     public static bool TryGetWindowBounds(nint hwnd, out PixelRect bounds)
     {
@@ -514,6 +537,24 @@ public static class OverlayWindow
     /// в сами элементы, поэтому клик по строке поиска распознаётся по состоянию кнопки.
     /// </summary>
     public static bool IsLeftButtonDown() => (User32.GetAsyncKeyState(User32.VkLeftButton) & 0x8000) != 0;
+
+    public static bool IsRightButtonDown() => (User32.GetAsyncKeyState(User32.VkRightButton) & 0x8000) != 0;
+
+    public static nint WindowAtScreenPoint(int x, int y)
+    {
+        var hwnd = User32.WindowFromPoint(new Point { X = x, Y = y });
+        return hwnd == 0 ? 0 : User32.GetAncestor(hwnd, 2 /* GA_ROOT */);
+    }
+
+    public static bool IsWindowOrOwnedBy(nint window, nint owner)
+    {
+        for (var depth = 0; owner != 0 && window != 0 && depth < 16; depth++)
+        {
+            if (window == owner) return true;
+            window = User32.GetWindow(window, User32.GwOwner);
+        }
+        return false;
+    }
 
     public static void KeepAbove(nint panel, nint reference)
     {

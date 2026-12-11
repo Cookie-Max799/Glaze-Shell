@@ -30,7 +30,12 @@ public sealed partial class QuickAccessWindow
             Foreground = Color("GlazePopoverSecondary"), TextTrimming = TextTrimming.CharacterEllipsis });
         Grid.SetColumn(labels, 1);
         content.Children.Add(labels);
-        var button = new Button { Content = content, MinHeight = 42, Padding = new Thickness(8, 4, 8, 4),
+        var button = new Button
+        {
+            Style = (Style)Root.Resources["ShelfAction"],
+            Content = content,
+            Foreground = Color("GlazePopoverPrimary"),
+            MinHeight = 42, Padding = new Thickness(8, 4, 8, 4),
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             CornerRadius = new CornerRadius(10), Background = Color("GlazePopoverCard") };
         AutomationProperties.SetName(button, title);
@@ -38,7 +43,12 @@ public sealed partial class QuickAccessWindow
         row.Children.Add(button);
         if (remove is not null)
         {
-            var delete = new Button { Content = new FontIcon { Glyph = "\uE711", FontSize = 12 },
+            var delete = new Button
+            {
+                Style = (Style)Root.Resources["ShelfAction"],
+                Foreground = Color("GlazePopoverPrimary"),
+                Background = Color("GlazePopoverElevated"),
+                Content = new FontIcon { Glyph = "\uE711", FontSize = 12, Foreground = Color("GlazePopoverPrimary") },
                 VerticalAlignment = VerticalAlignment.Stretch, CornerRadius = new CornerRadius(8) };
             AutomationProperties.SetName(delete, $"Открепить {title}");
             ToolTipService.SetToolTip(delete, "Открепить");

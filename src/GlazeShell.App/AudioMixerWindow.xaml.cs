@@ -41,6 +41,7 @@ public sealed partial class AudioMixerWindow : Window
 
     public bool IsPresented { get; private set; }
     internal bool IsOpenOrOpening => _anchor.WantsOpen;
+    internal bool HasModalPicker => _eqPicking;
     internal int PopupAnchorX { get; private set; }
     internal RectInt32? PopupBounds
     {
@@ -149,7 +150,7 @@ public sealed partial class AudioMixerWindow : Window
         _timer.Start();
     }
 
-    public void ClosePanel(bool immediate = false)
+    public void ClosePanel(bool immediate = false, bool restorePreviousFocus = true)
     {
         if (_closed) return;
         StopEqPreview();
@@ -165,7 +166,7 @@ public sealed partial class AudioMixerWindow : Window
         {
             if (_closed || _anchor.WantsOpen || (version is { } stamp && !_anchor.IsCurrent(stamp))) return;
             IsPresented = false;
-            var restore = !immediate && OverlayWindow.IsActiveWindow(_handle) ? _previousFocus : 0;
+            var restore = restorePreviousFocus && !immediate && OverlayWindow.IsActiveWindow(_handle) ? _previousFocus : 0;
             _previousFocus = 0;
             OverlayWindow.SetNonActivating(_handle, true);
             AppWindow.Move(new PointInt32(Offscreen, Offscreen));
@@ -192,7 +193,8 @@ public sealed partial class AudioMixerWindow : Window
     private void OnTick()
     {
         if (_closed || !IsPresented || _eqPicking) return;
-        if (Environment.TickCount64 - _shownAt > 800 &&
+        if (!OverlayWindow.IsLeftButtonDown() && !OverlayWindow.IsRightButtonDown() &&
+            Environment.TickCount64 - _shownAt > 800 &&
             OverlayWindow.TryGetForegroundWindow(out var hwnd, out var process) &&
             hwnd != _handle && process != (uint)Environment.ProcessId)
         {

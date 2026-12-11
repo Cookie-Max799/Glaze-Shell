@@ -1,4 +1,5 @@
 using GlazeShell.Core.Models;
+using GlazeShell.Windows.Applications;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -27,7 +28,9 @@ public sealed partial class QuickAccessWindow
         PreviewPane.Visibility = CurrentSlot is not null ? Visibility.Visible : Visibility.Collapsed;
         RemoveSlotButton.IsEnabled = CurrentSlot is not null && !_readOnly;
         Rows.Visibility = !RunningMode && (_editSlot is not null || CurrentSlot is not null) ? Visibility.Collapsed : Visibility.Visible;
-        if (_editSlot is { } edit) EditorTitle.Text = $"Добавить в слот {edit}";
+        if (_editSlot is { } edit)
+            EditorTitle.Text = _layout.Slots.Any(slot => slot.Number == edit) ? $"Изменить слот {edit}" : $"Добавить в слот {edit}";
+        EditSlotButton.IsEnabled = CurrentSlot is not null && !_readOnly;
         if (CurrentSlot is { } current) PreviewTitle.Text = $"{current.Number} · {current.Entry.Name}";
         WebsitePersistence.Visibility = CurrentSlot is { Entry.IsWebsite: true } ? Visibility.Visible : Visibility.Collapsed;
         WebsitePersistence.IsEnabled = !_readOnly;
@@ -45,6 +48,8 @@ public sealed partial class QuickAccessWindow
             }
         }
 
+        UpdateShelfChrome();
+        ShowShelfAudio();
         _adaptiveHeight.RequestMeasure();
     }
 
@@ -67,10 +72,12 @@ public sealed partial class QuickAccessWindow
     {
         var button = new Button
         {
+            Style = (Style)Root.Resources["ShelfAction"],
             Content = title,
             CornerRadius = new CornerRadius(8),
             Background = Color(active ? "GlazePopoverSelected" : "GlazePopoverElevated"),
             Foreground = Color("GlazePopoverPrimary"),
+            FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
             Padding = new Thickness(9, 4, 9, 4),
             MinHeight = 28,
         };
@@ -82,14 +89,7 @@ public sealed partial class QuickAccessWindow
     {
         if (_layout.Slots.All(slot => slot.Number != number))
         {
-            if (_readOnly) return;
-            _editSlot = number;
-            _selected = null;
-            AppPicker.Text = Address.Text = "";
-            WindowChoices.Children.Clear();
-            Feedback.Text = "";
-            StopShelfPreview();
-            RenderShelf();
+            BeginSlotEdit(number);
             return;
         }
 
@@ -99,10 +99,40 @@ public sealed partial class QuickAccessWindow
         _ = ActivateShelfSelectionAsync();
     }
 
+    private void OnEditShelfSlot(object sender, RoutedEventArgs args)
+    {
+        if (CurrentSlot is { } slot) BeginSlotEdit(slot.Number);
+    }
+
+    private void BeginSlotEdit(int number)
+    {
+        if (_readOnly || RunningMode || !IsOpenOrOpening) return;
+        var previous = _layout.Slots.FirstOrDefault(slot => slot.Number == number);
+        _editSlot = number;
+        _selected = null;
+        AppPicker.Text = previous is { Entry.IsWebsite: false } ? previous.Entry.Name : "";
+        Address.Text = previous is { Entry.IsWebsite: true } ? previous.Entry.Target : "";
+        WindowChoices.Children.Clear();
+        Feedback.Text = "";
+        StopShelfPreview(keepTemporary: previous?.Number == _layout.SelectedSlot);
+        RenderShelf();
+    }
+
+    private void OnCancelShelfEdit(object sender, RoutedEventArgs args)
+    {
+        if (_editSlot is null) return;
+        _editSlot = null;
+        WindowChoices.Children.Clear();
+        Feedback.Text = "";
+        RenderShelf();
+        _ = ActivateShelfSelectionAsync();
+    }
+
     private void OnShelfOverview(object sender, RoutedEventArgs args)
     {
         if (_layout.SelectedSlot is not null && !StoreShelf(_layout with { SelectedSlot = null })) return;
         _editSlot = null;
+        SetPreviewOnly(false);
         StopShelfPreview();
         RenderShelf();
     }
@@ -117,7 +147,11 @@ public sealed partial class QuickAccessWindow
 
     private void PinSlot(QuickAccessSlot slot, WindowInfo? window = null)
     {
+        if (!CanEditOpenSource(slot.Number, _previewVersion)) return;
+        var previous = _layout.Slots.FirstOrDefault(existing => existing.Number == slot.Number);
         if (!StoreShelf(_layout.Put(slot) with { SelectedSlot = slot.Number })) return;
+        if (previous?.GetWebsiteProfileName() != slot.GetWebsiteProfileName()) _shelfWebAudio.Remove(slot.Number);
+        if (previous != slot) ReleaseWebsiteTab(slot.Number);
         _slotWindows.Remove(slot.Number);
         if (window is not null && TryReadWindow(window, out var identity))
             _slotWindows[slot.Number] = (window.Id, identity);
@@ -136,6 +170,7 @@ public sealed partial class QuickAccessWindow
         var selected = _layout.SelectedSlot == number;
         if (!StoreShelf(_layout.Remove(number))) return;
         _slotWindows.Remove(number);
+        _shelfWebAudio.Remove(number);
         if (selected)
         {
             StopShelfPreview();
@@ -147,19 +182,58 @@ public sealed partial class QuickAccessWindow
 
     private async void OnChooseRunningWindow(object sender, RoutedEventArgs args)
     {
-        if (_editSlot is not { } number) return;
+        var version = _previewVersion;
+        if (_editSlot is not { } number || !CanEditOpenSource(number, version)) return;
         try
         {
             var windows = await Task.Run(RunningWindows);
-            if (_closed || !IsOpenOrOpening || _editSlot != number) return;
+            if (!CanEditOpenSource(number, version)) return;
             WindowChoices.Children.Clear();
-            if (windows.Length == 0) Feedback.Text = "Нет открытых окон для закрепления.";
+            Feedback.Text = windows.Length == 0 ? "Нет открытых окон. Проверяю фоновые приложения…" : "";
             foreach (var window in windows)
-                WindowChoices.Children.Add(ShelfButton(CompactText(window.Title, 48), () => PinOpenWindow(number, window)));
+            {
+                var app = _catalog.FirstOrDefault(entry => string.Equals(entry.ExecutablePath, window.ExecutablePath, StringComparison.OrdinalIgnoreCase));
+                var label = app?.Name ?? window.ProcessName ?? "Окно";
+                var title = CompactText(window.Title, 160);
+                var button = ShelfButton($"{CompactText(label, 18)} · {CompactText(title, 30)}", () =>
+                {
+                    if (CanEditOpenSource(number, version)) PinOpenWindow(number, window);
+                });
+                AutomationProperties.SetName(button, $"{label}: {title}");
+                ToolTipService.SetToolTip(button, title);
+                WindowChoices.Children.Add(button);
+            }
+            _adaptiveHeight.RequestMeasure();
+
+            var visible = windows.Select(window => window.ExecutablePath).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var catalog = _catalog.Length > 0 ? _catalog : (await _applications.DiscoverAsync()).ToArray();
+            if (!CanEditOpenSource(number, version)) return;
+            var windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            var candidates = catalog.Where(app => app.IsLaunchable && !app.IsSystemApplication &&
+                app.ExecutablePath is { } path && !visible.Contains(path) &&
+                RunningAppsLayout.IncludeApplicationPath(path, windowsDir)).ToArray();
+            var active = await Task.Run(() => ProcessInspector.RunningCatalogPaths(candidates.Select(app => app.ExecutablePath!)));
+            if (!CanEditOpenSource(number, version)) return;
+            var background = candidates.Where(app => active.Contains(app.ExecutablePath!))
+                .DistinctBy(app => app.ExecutablePath, StringComparer.OrdinalIgnoreCase).Take(12).ToArray();
+            if (background.Length > 0)
+            {
+                WindowChoices.Children.Add(new TextBlock { Text = "В фоне", Foreground = Color("GlazePopoverSecondary") });
+                foreach (var app in background)
+                    WindowChoices.Children.Add(ShelfButton(CompactText(app.Name, 42), () =>
+                    {
+                        if (CanEditOpenSource(number, version))
+                            PinSlot(new(number, new(CompactText(app.Name, 80), app.Id, false), app.ExecutablePath));
+                    }));
+            }
+            Feedback.Text = windows.Length == 0 && background.Length == 0 ? "Нет открытых окон или фоновых приложений." : "";
             _adaptiveHeight.RequestMeasure();
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
-        { if (!_closed && _editSlot == number) Feedback.Text = "Не удалось получить открытые окна."; }
+        {
+            if (CanEditOpenSource(number, version) && WindowChoices.Children.Count == 0)
+                Feedback.Text = "Не удалось получить открытые окна.";
+        }
     }
 
     private void PinOpenWindow(int number, WindowInfo window)

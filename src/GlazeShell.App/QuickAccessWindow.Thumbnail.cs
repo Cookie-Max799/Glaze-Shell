@@ -36,9 +36,14 @@ public sealed partial class QuickAccessWindow
             if (_livePreview is { } live && live.RefreshSourceSize())
             {
                 var fit = live.GetFittedBounds(bounds);
-                var clipped = ClipThumbnail(fit, view);
+                var scale = PreviewHost.XamlRoot?.RasterizationScale ?? _previewScale;
+                _nativeFitSize = new Size(fit.Width / scale, fit.Height / scale);
+                var zoomBounds = _windowZoom.Apply(new System.Drawing.Rectangle(fit.X, fit.Y, fit.Width, fit.Height),
+                    new System.Drawing.Rectangle(bounds.X, bounds.Y, bounds.Width, bounds.Height));
+                var full = new PixelRect(zoomBounds.X, zoomBounds.Y, zoomBounds.Width, zoomBounds.Height);
+                var clipped = ClipThumbnail(full, ClipThumbnail(bounds, view));
                 var opacity = (byte)Math.Clamp(Math.Round(Root.Opacity * 255), 0, 255);
-                if (live.UpdateClippedBounds(fit, clipped, opacity))
+                if (live.UpdateClippedBounds(full, clipped, opacity))
                 {
                     SnapshotImage.Source = null;
                     PreviewStatus.Text = "";
@@ -71,6 +76,7 @@ public sealed partial class QuickAccessWindow
             using (var stream = bitmap.PixelBuffer.AsStream()) stream.Write(image.Bgra);
             bitmap.Invalidate();
             SnapshotImage.Source = bitmap;
+            UpdateSnapshotZoom();
             PreviewStatus.Text = "";
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
@@ -82,8 +88,12 @@ public sealed partial class QuickAccessWindow
     {
         var bounds = element.TransformToVisual(Root).TransformBounds(
             new Rect(0, 0, element.ActualWidth, element.ActualHeight));
-        return new((int)Math.Round(bounds.X * _previewScale), (int)Math.Round(bounds.Y * _previewScale),
-            (int)Math.Round(bounds.Width * _previewScale), (int)Math.Round(bounds.Height * _previewScale));
+        var scale = element.XamlRoot?.RasterizationScale ?? _previewScale;
+        var left = (int)Math.Round(bounds.X * scale);
+        var top = (int)Math.Round(bounds.Y * scale);
+        var right = (int)Math.Round((bounds.X + bounds.Width) * scale);
+        var bottom = (int)Math.Round((bounds.Y + bounds.Height) * scale);
+        return new(left, top, right - left, bottom - top);
     }
 
     private static PixelRect ClipThumbnail(PixelRect image, PixelRect viewport)

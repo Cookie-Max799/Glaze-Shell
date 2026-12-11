@@ -75,6 +75,7 @@ public sealed class WindowEventMonitorTests
         Assert.IsTrue(started.Task.Result.LastVisibleBounds is { Width: > 0, Height: > 0 });
         Assert.IsLessThan(4000u, unchecked((uint)Environment.TickCount - started.Task.Result.EventTime));
         Assert.IsTrue(User32.IsIconic(fixture.Handle));
+        Assert.IsFalse(OverlayWindow.IsHiddenWithoutMinimizing(fixture.Handle));
     }
 
     [TestMethod]
@@ -104,6 +105,7 @@ public sealed class WindowEventMonitorTests
         Assert.IsTrue(User32.ShowWindowAsync(fixture.Handle, User32.SwHide));
         await hidden.Task.WaitAsync(TimeSpan.FromSeconds(4));
         Assert.IsFalse(destroyed.Task.IsCompleted);
+        Assert.IsTrue(OverlayWindow.IsHiddenWithoutMinimizing(fixture.Handle));
 
         Assert.IsTrue(User32.PostMessage(fixture.Handle, User32.WmClose, 0, 0));
         var closed = await destroyed.Task.WaitAsync(TimeSpan.FromSeconds(4));
@@ -145,6 +147,28 @@ public sealed class WindowEventMonitorTests
         Assert.IsNotNull(closed.LastVisibleBounds);
         var bounds = closed.LastVisibleBounds.Value;
         Assert.IsTrue(bounds.Contains(expected.X + expected.Width / 2, expected.Y + expected.Height / 2));
+    }
+
+    [TestMethod]
+    public async Task ClosingAWindowAlreadyOpenAtStartupRetainsItsVisibleFrame()
+    {
+        using var fixture = new Win32TestWindow("Window visible before monitor startup");
+        var events = CreateEvents();
+        using var monitor = new WindowEventMonitor(events, skipOwnProcess: false);
+        var destroyed = new TaskCompletionSource<WindowDestroyed>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var lifetime = events.Subscribe<WindowDestroyed>(value =>
+        {
+            if (value.Handle == fixture.Handle) destroyed.TrySetResult(value);
+        });
+        if (!monitor.Start())
+        {
+            Assert.Inconclusive("WinEvent hooks are unavailable.");
+            return;
+        }
+
+        Assert.IsTrue(User32.PostMessage(fixture.Handle, User32.WmClose, 0, 0));
+        var closed = await destroyed.Task.WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.IsTrue(closed.LastVisibleBounds is { Width: > 0, Height: > 0 });
     }
 
     private EventManager CreateEvents() => new(exception => _errors.Enqueue(exception));

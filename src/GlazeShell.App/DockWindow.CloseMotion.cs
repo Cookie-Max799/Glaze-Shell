@@ -12,18 +12,54 @@ public sealed partial class DockWindow
     private LayeredDockArtwork? _closeMotionLayer;
     private UiFrameLoop? _closeMotionFrames;
 
+    private readonly Dictionary<(nint Handle, uint Thread, uint HiddenAt), long> _recentCloseMotions = [];
+
     private async void PlayNativeCloseAsync(WindowDestroyed destroyed, Rectangle bounds)
     {
-        if (!CanAnimateWindowMotion ||
-            unchecked((uint)Environment.TickCount - destroyed.EventTime) > 180) return;
+        var handle = destroyed.Handle;
+        while (CanStartCloseMotion(destroyed.EventTime))
+        {
+            var identity = PreviewWindowIdentity.Read(handle);
+            if (identity.ThreadId == 0 ||
+                identity.ThreadId == destroyed.ThreadId && OverlayWindow.IsHiddenWithoutMinimizing(handle))
+            {
+                PlayCloseMotion(handle, destroyed.ThreadId, destroyed.HiddenAt, bounds);
+                return;
+            }
 
-        if (PreviewWindowIdentity.Read(destroyed.Handle).ThreadId == destroyed.ThreadId)
-            await Task.Delay(16);
-        if (!CanAnimateWindowMotion || PreviewWindowIdentity.Read(destroyed.Handle).ThreadId != 0 ||
-            bounds.Width <= 0 || bounds.Height <= 0 ||
+            if (identity.ThreadId != destroyed.ThreadId) return;
+            await Task.Delay(12);
+        }
+    }
+
+    private async void PlayHiddenCloseAsync(ForegroundWindowHidden hidden)
+    {
+        if (!CanStartCloseMotion(hidden.EventTime)) return;
+        await Task.Delay(85);
+
+        var identity = new PreviewWindowIdentity(hidden.Handle, hidden.ProcessId, hidden.ThreadId);
+        if (CanStartCloseMotion(hidden.EventTime) && identity.Exists &&
+            OverlayWindow.IsHiddenWithoutMinimizing(hidden.Handle))
+            PlayCloseMotion(hidden.Handle, hidden.ThreadId, hidden.EventTime, hidden.LastVisibleBounds);
+    }
+
+    private bool CanStartCloseMotion(uint eventTime) => CanAnimateDockGenie &&
+        unchecked((uint)Environment.TickCount - eventTime) <= 220;
+
+    private void PlayCloseMotion(nint handle, uint thread, uint? hiddenAt, Rectangle bounds)
+    {
+        if (bounds.Width <= 0 || bounds.Height <= 0 ||
             (long)bounds.Width * bounds.Height > WindowGenieMotion.MaximumPixels) return;
 
-        if (_dockGenieIdentity.Handle == destroyed.Handle && _dockGenieIdentity.ThreadId == destroyed.ThreadId)
+        if (hiddenAt is { } time)
+        {
+            var now = Environment.TickCount64;
+            foreach (var old in _recentCloseMotions.Where(pair => now - pair.Value > 750).Select(pair => pair.Key).ToArray())
+                _recentCloseMotions.Remove(old);
+            if (!_recentCloseMotions.TryAdd((handle, thread, time), now)) return;
+        }
+
+        if (_dockGenieIdentity.Handle == handle && _dockGenieIdentity.ThreadId == thread)
             DisposeDockMinimizeMotion();
         StopNativeCloseMotion();
 
@@ -38,6 +74,7 @@ public sealed partial class DockWindow
 
             void Render()
             {
+                if (!ReferenceEquals(_closeMotionLayer, layer)) return;
                 var progress = UiFrameLoop.Progress(started, 175);
                 if (progress >= 1 || !CanAnimateWindowMotion)
                 {
@@ -54,12 +91,12 @@ public sealed partial class DockWindow
                 var opacity = (byte)Math.Round(180 * (1 - eased));
                 try
                 {
-                    if (!layer.PresentGenie(rect, default, frame, 0, opacity))
+                    if (!layer.PresentGenie(rect, default, frame, 0, opacity) && ReferenceEquals(_closeMotionLayer, layer))
                         StopNativeCloseMotion();
                 }
                 catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
                 {
-                    StopNativeCloseMotion();
+                    if (ReferenceEquals(_closeMotionLayer, layer)) StopNativeCloseMotion();
                 }
             }
         }
@@ -72,9 +109,11 @@ public sealed partial class DockWindow
 
     private void StopNativeCloseMotion()
     {
-        _closeMotionFrames?.Stop();
+        var frames = _closeMotionFrames;
+        var layer = _closeMotionLayer;
         _closeMotionFrames = null;
-        _closeMotionLayer?.Dispose();
         _closeMotionLayer = null;
+        frames?.Stop();
+        layer?.Dispose();
     }
 }

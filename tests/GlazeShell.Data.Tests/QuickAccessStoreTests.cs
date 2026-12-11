@@ -63,6 +63,32 @@ public sealed class QuickAccessStoreTests
         });
     }
 
+    [TestMethod]
+    public void ReplacingSourceKeepsAdjacentSlotsAndPreservesLegacyLoginKey()
+    {
+        WithStore((root, store) =>
+        {
+            var existing = new QuickAccessSlot(2, new("Mail", "https://example.test/mail", true));
+            var neighbor = new QuickAccessSlot(4, new("Second Mail", "https://example.test/mail", true));
+            var layout = new QuickAccessLayout([existing, neighbor], 2);
+            var updated = existing.EditWebsite(new("Inbox", "https://example.test/inbox", true));
+            store.Save(layout.Put(updated));
+            var (read, readOnly) = new QuickAccessStore(root).Load();
+            Assert.IsFalse(readOnly);
+            Assert.AreEqual(2, read.SelectedSlot);
+            Assert.AreEqual(updated.GetWebsiteNavigationName(), read.Slots[0].GetWebsiteNavigationName());
+            Assert.AreEqual(existing.GetWebsiteProfileName(), read.Slots[0].GetWebsiteProfileName());
+            Assert.AreEqual(neighbor, read.Slots[1]);
+
+            var app = new QuickAccessSlot(2, new("Editor", "editor", false), @"C:\Apps\Editor.exe", "Document");
+            store.Save(read.Put(app));
+            read = store.Load().Layout;
+            Assert.AreEqual(2, read.SelectedSlot);
+            Assert.AreEqual(app, read.Slots[0]);
+            Assert.AreEqual(neighbor, read.Slots[1]);
+        });
+    }
+
     private static void WithStore(Action<string, QuickAccessStore> action)
     {
         var path = Path.Combine(Path.GetTempPath(), "glaze-slots-" + Guid.NewGuid().ToString("N"));

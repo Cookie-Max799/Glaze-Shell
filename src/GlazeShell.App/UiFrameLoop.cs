@@ -17,7 +17,7 @@ internal sealed class UiFrameLoop
         _fallback.Interval = TimeSpan.FromMilliseconds(fallbackIntervalMs);
         _fallback.Tick += (_, _) =>
         {
-            if (Stopwatch.GetElapsedTime(_lastFrame).TotalMilliseconds >= fallbackIntervalMs * .875) Update();
+            if (IsRunning && Stopwatch.GetElapsedTime(_lastFrame).TotalMilliseconds >= fallbackIntervalMs * .875) Update();
         };
     }
 

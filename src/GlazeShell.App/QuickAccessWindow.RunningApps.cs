@@ -34,6 +34,7 @@ public sealed partial class QuickAccessWindow
             icon.Children.Add(new FontIcon { Glyph = "\uE7C4", FontSize = 19, Foreground = Color("GlazePopoverPrimary") });
             var button = new Button
             {
+                Style = (Style)Root.Resources["ShelfAction"],
                 Content = icon,
                 MinWidth = 0,
                 MinHeight = 42,

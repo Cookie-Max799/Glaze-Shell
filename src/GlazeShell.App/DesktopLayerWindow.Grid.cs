@@ -24,6 +24,9 @@ public sealed partial class DesktopLayerWindow
     private uint _pointerId;
     private ulong _pointerPressTimestamp;
     private bool _gridPointerCaptured;
+    private bool _gridMouseGesture;
+    private bool _gridMouseReleased;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer _gridMouseWatch = null!;
     private string? _dragKey;
     private bool _dragging;
     private bool _suppressDesktopTap;
@@ -44,6 +47,9 @@ public sealed partial class DesktopLayerWindow
     private void InitializeGridInteraction()
     {
         InitializeFileDrag();
+        _gridMouseWatch = DispatcherQueue.CreateTimer();
+        _gridMouseWatch.Interval = TimeSpan.FromMilliseconds(32);
+        _gridMouseWatch.Tick += (_, _) => RecoverGridMouseRelease();
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnGridPointerPressed), true);
         Root.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnGridPointerMoved), true);
         Root.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnGridPointerReleased), true);
@@ -51,12 +57,14 @@ public sealed partial class DesktopLayerWindow
         Root.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(OnGridPointerCanceled), true);
         Root.PointerCaptureLost += (_, e) =>
         {
-            if (!_nativeFileDrag && ReferenceEquals(e.OriginalSource, Root) && _pointerStart is not null && e.Pointer.PointerId == _pointerId)
-                CancelGridInteraction();
+            if (_nativeFileDrag || !ReferenceEquals(e.OriginalSource, Root) ||
+                _pointerStart is null || e.Pointer.PointerId != _pointerId) return;
+            _gridPointerCaptured = false;
+            if (!_gridMouseGesture) CancelGridInteraction();
         };
         Root.PointerExited += (_, e) =>
         {
-            if (!_nativeFileDrag && !_gridPointerCaptured && ReferenceEquals(e.OriginalSource, Root) &&
+            if (!_nativeFileDrag && !_gridMouseGesture && !_gridPointerCaptured && ReferenceEquals(e.OriginalSource, Root) &&
                 _pointerStart is not null && e.Pointer.PointerId == _pointerId)
                 CancelGridInteraction();
         };
@@ -172,7 +180,7 @@ public sealed partial class DesktopLayerWindow
         var control = KeyIsDown(VirtualKey.Control);
         var extend = control || KeyIsDown(VirtualKey.Shift);
         (nint Handle, uint ProcessId) foregroundAtPress = default;
-        if (icon is null && OverlayWindow.TryGetForegroundWindow(out var foreground, out var processId))
+        if (icon is null && IsPointerOnDesktop() && OverlayWindow.TryGetForegroundWindow(out var foreground, out var processId))
             foregroundAtPress = (foreground, processId);
         if (icon is null && !extend) ClearDesktopSelection();
         _gridPointerCaptured = Root.CapturePointer(e.Pointer);
@@ -183,6 +191,8 @@ public sealed partial class DesktopLayerWindow
         _pointerStart = start;
         _pointerId = e.Pointer.PointerId;
         _pointerPressTimestamp = pointer.Timestamp;
+        _gridMouseGesture = e.Pointer.PointerDeviceType == PointerDeviceType.Mouse;
+        if (_gridMouseGesture) _gridMouseWatch.Start();
         _dragKey = icon is null ? null : DesktopTilePanel.Key(icon);
         _toggleSelection = control;
         _addToMarquee = extend;
@@ -223,16 +233,19 @@ public sealed partial class DesktopLayerWindow
         }
         if (IconsHost.ItemsPanelRoot is not DesktopTilePanel panel) return;
 
+        var overAnotherWindow = OverlayWindow.IsPointerOverAnotherWindow(_hwnd);
+        if (!overAnotherWindow)
+        {
+            _fileDragAttempted = false;
+            if (_gridMouseGesture && !_gridPointerCaptured) _gridPointerCaptured = Root.CapturePointer(e.Pointer);
+        }
+
         var point = e.GetCurrentPoint(panel).Position;
         if (!UpdateGridDrag(panel, point)) return;
 
-        // A drop on the desktop only changes layout; it must not depend on
-        // WinUI starting a system file drag or resolving StorageItems.
-        if (_dragging && _pressedIcon?.IsDesktopFile == true &&
-            OverlayWindow.IsPointerOverAnotherWindow(_hwnd))
-        {
+        // A layout move stays local. A file is offered to Windows only after entering a receiver.
+        if (_dragging && _pressedIcon?.IsDesktopFile == true && overAnotherWindow)
             _ = TryStartFileDrag(pointer);
-        }
         e.Handled = true;
     }
 
@@ -339,10 +352,13 @@ public sealed partial class DesktopLayerWindow
             if (_dragging)
             {
                 _lastClickedKey = null;
-                if (IconsHost.ItemsPanelRoot is DesktopTilePanel { Geometry: { } geometry })
-                    CommitGridPositions(geometry);
-                if (_pressedIcon is { } icon && IconsHost.ContainerFromItem(icon) is FrameworkElement tile)
-                    _ = tile.Focus(FocusState.Pointer);
+                if (!OverlayWindow.IsPointerOverAnotherWindow(_hwnd))
+                {
+                    if (IconsHost.ItemsPanelRoot is DesktopTilePanel { Geometry: { } geometry })
+                        CommitGridPositions(geometry);
+                    if (_pressedIcon is { } icon && IconsHost.ContainerFromItem(icon) is FrameworkElement tile)
+                        _ = tile.Focus(FocusState.Pointer);
+                }
             }
             else
             {
@@ -379,7 +395,7 @@ public sealed partial class DesktopLayerWindow
             if (!_addToMarquee) ClearDesktopSelection();
             _lastClickedKey = null;
             if (!_addToMarquee && pointer.PointerDeviceType == PointerDeviceType.Mouse &&
-                !OverlayWindow.IsPointerOverAnotherWindow(_hwnd))
+                _gridPointerCaptured && IsPointerOnDesktop() && !OverlayWindow.IsLeftButtonDown())
                 MinimizeForBlankClick(_blankClickForeground);
             return null;
         }
@@ -452,6 +468,10 @@ public sealed partial class DesktopLayerWindow
         }
     }
 
+    private bool IsPointerOnDesktop() =>
+        OverlayWindow.TryGetCursorScreenPosition(out var x, out var y) &&
+        OverlayWindow.WindowAtScreenPoint(x, y) == _hwnd;
+
     private void MinimizeForBlankClick((nint Handle, uint ProcessId) foreground)
     {
         if (foreground.Handle == 0) return;
@@ -476,8 +496,55 @@ public sealed partial class DesktopLayerWindow
         Root.ReleasePointerCaptures();
     }
 
+    private void RecoverGridMouseRelease()
+    {
+        if (_closed || !_gridMouseGesture || _pointerStart is null)
+        {
+            _gridMouseWatch.Stop();
+            return;
+        }
+
+        if (_nativeFileDrag || OverlayWindow.IsLeftButtonDown())
+        {
+            _gridMouseReleased = false;
+            return;
+        }
+
+        // Let the normal WinUI release win. Only recover a genuinely missing release.
+        if (!_gridMouseReleased)
+        {
+            _gridMouseReleased = true;
+            return;
+        }
+
+        try
+        {
+            if (_dragging && _dragKey is not null && !OverlayWindow.IsPointerOverAnotherWindow(_hwnd) &&
+                OverlayWindow.TryGetCursorPosition(_hwnd, out var x, out var y) &&
+                IconsHost.ItemsPanelRoot is DesktopTilePanel { Geometry: { } geometry } panel)
+            {
+                var scale = Root.XamlRoot?.RasterizationScale ?? 1;
+                var point = new Point(x / scale, y / scale);
+                if (new Rect(0, 0, Root.ActualWidth, Root.ActualHeight).Contains(point))
+                {
+                    _ = UpdateGridDrag(panel, Root.TransformToVisual(panel).TransformPoint(point));
+                    CommitGridPositions(geometry);
+                }
+            }
+        }
+        finally
+        {
+            CancelGridInteraction();
+            PlaceAtDesktopLevel();
+        }
+    }
+
     private void ResetGridInteraction()
     {
+        _gridMouseWatch.Stop();
+        _gridMouseGesture = false;
+        _gridMouseReleased = false;
+        _fileDragAttempted = false;
         _pointerStart = null;
         _gridPointerCaptured = false;
         _dragging = false;

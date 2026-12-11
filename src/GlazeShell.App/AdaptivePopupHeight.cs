@@ -16,6 +16,7 @@ internal sealed class AdaptivePopupHeight
     private readonly Thickness _padding;
     private readonly Func<bool> _reduceMotion;
     private readonly UiFrameLoop _frameLoop;
+    private readonly Action<RectInt32>? _resize;
     private bool _visible;
     private bool _measureQueued;
     private double _scale = 1;
@@ -23,12 +24,14 @@ internal sealed class AdaptivePopupHeight
     private int _target;
     private long _started;
 
-    internal AdaptivePopupHeight(Window window, FrameworkElement content, Thickness padding, Func<bool> reduceMotion)
+    internal AdaptivePopupHeight(Window window, FrameworkElement content, Thickness padding, Func<bool> reduceMotion,
+        Action<RectInt32>? resize = null)
     {
         _window = window;
         _content = content;
         _padding = padding;
         _reduceMotion = reduceMotion;
+        _resize = resize;
         _frameLoop = new UiFrameLoop(window.DispatcherQueue, Animate);
         _content.SizeChanged += (_, _) => RequestMeasure();
         window.Closed += (_, _) => Stop();
@@ -98,6 +101,13 @@ internal sealed class AdaptivePopupHeight
     private void Apply(int height)
     {
         var size = _window.AppWindow.Size;
-        if (size.Height != height) _window.AppWindow.Resize(new SizeInt32(size.Width, height));
+        if (size.Height == height) return;
+        if (_resize is null)
+        {
+            _window.AppWindow.Resize(new SizeInt32(size.Width, height));
+            return;
+        }
+        var position = _window.AppWindow.Position;
+        _resize(new RectInt32(position.X, position.Y, size.Width, height));
     }
 }

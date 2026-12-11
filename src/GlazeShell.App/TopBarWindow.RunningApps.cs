@@ -43,9 +43,11 @@ public sealed partial class TopBarWindow
         _stripWindowManager = windows;
         _stripLauncher = launcher;
         _stripCatalogService = catalog;
-        _stripInk = (SolidColorBrush)Root.Resources["GlazeBarTextPrimaryBrush"];
+        _stripInk = (SolidColorBrush)Root.Resources["GlazeBarAppIconBrush"];
+        ViewModel.SetAppIconInk(_stripInk.Color);
         _stripColorToken = _stripInk.RegisterPropertyChangedCallback(SolidColorBrush.ColorProperty, (_, _) =>
         {
+            ViewModel.SetAppIconInk(_stripInk.Color);
             RepaintStripIcons();
         });
         _stripTimer = DispatcherQueue.CreateTimer();

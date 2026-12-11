@@ -366,7 +366,8 @@ public sealed class SwitchableApplicationProvider
         }
     }
 
-    private static bool IsShellSurface(nint hwnd) => OverlayWindow.IsDesktopLayer(hwnd) || OverlayWindow.IsGlazeToolWindow(hwnd);
+    private static bool IsShellSurface(nint hwnd) => OverlayWindow.IsDesktopLayer(hwnd) ||
+        OverlayWindow.IsGlazeToolWindow(hwnd) || SwitcherExcludedWindow.IsExcluded(hwnd);
 
     private static bool IsCloaked(nint hwnd) => CloakFlags(hwnd) != 0;
 

@@ -13,6 +13,11 @@ public static class DockSilhouette
     public static double ArtworkTopReserveDips(double tileDips) =>
         Math.Max(10, Math.Ceiling(TileHoverLiftDips + (TileHoverScale - 1) * tileDips - TilePaddingTopDips + 4));
 
+    public static Rectangle OcclusionFootprint(Rectangle dock, int artworkTopReserve) =>
+        dock.Width > 0 && dock.Height > 0
+            ? Rectangle.FromLTRB(dock.Left, dock.Top - Math.Max(0, artworkTopReserve), dock.Right, dock.Bottom)
+            : Rectangle.Empty;
+
     public static bool HoldsHover(Rectangle dock, int extraX, int extraTop, int x, int y) =>
         x >= dock.Left - extraX && x < dock.Right + extraX &&
         y >= dock.Top - extraTop && y < dock.Bottom;

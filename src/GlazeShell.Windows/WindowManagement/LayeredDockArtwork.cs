@@ -23,6 +23,7 @@ public sealed class LayeredDockArtwork : IDisposable
     private int _width;
     private int _height;
     private bool _visible;
+    private bool _disposed;
     private PixelRect _bounds;
 
     public LayeredDockArtwork(nint owner, bool clickThrough = false)
@@ -94,6 +95,7 @@ public sealed class LayeredDockArtwork : IDisposable
 
     private bool EnsureWindow(PixelRect bounds)
     {
+        if (_disposed) return false;
         if (_window == 0)
         {
             _window = User32.CreateWindowExW(
@@ -141,10 +143,10 @@ public sealed class LayeredDockArtwork : IDisposable
         _bounds = bounds;
         if (!_visible)
         {
-            OverlayWindow.ShowWithoutActivation(_window);
             _visible = true;
+            OverlayWindow.ShowWithoutActivation(_window);
         }
-        return true;
+        return !_disposed;
     }
 
     private nint OnMessage(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data)
@@ -193,9 +195,9 @@ public sealed class LayeredDockArtwork : IDisposable
 
     public void Hide()
     {
-        if (_visible) OverlayWindow.HideWithoutActivation(_window);
-        _fileDragHover?.Clear();
         _visible = false;
+        if (_window != 0 && User32.IsWindowVisible(_window)) OverlayWindow.HideWithoutActivation(_window);
+        _fileDragHover?.Clear();
     }
 
     private bool EnsureBitmap(int width, int height)
@@ -238,6 +240,8 @@ public sealed class LayeredDockArtwork : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         Hide();
         _fileDragHover?.Dispose();
         _fileDragHover = null;

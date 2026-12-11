@@ -508,6 +508,7 @@ public sealed partial class TopBarWindow : Window
     {
         if (_closed || _taskViewBarVisible == visible) return;
         _taskViewBarVisible = visible;
+        UpdateShelfSwitcherVisibility();
         if (!visible) _taskViewOverviewHwnd = 0;
         Layout.IsHitTestVisible = !visible;
         if (visible)
@@ -538,6 +539,7 @@ public sealed partial class TopBarWindow : Window
         }
 
         _overviewVisible = visible;
+        UpdateShelfSwitcherVisibility();
         if (!visible) ClearOverviewHover();
         if (visible)
         {
@@ -1108,6 +1110,12 @@ public sealed partial class TopBarWindow : Window
         var hidden = (int)Math.Round((BarHeight - peek) * (1.0 - _reveal) * _scale);
         var placement = new RectInt32(_screenLeft, _screenTop - hidden, _screenWidth, _windowHeightPx);
 
+        if (_quickAccess is not null)
+        {
+            var shownHeight = _nativeHiddenForHandoff ? 0 : Math.Max(0, (int)Math.Round(BarHeight * _scale) - hidden);
+            _quickAccess.UpdateVisibleBar(new System.Drawing.Rectangle(_screenLeft, _screenTop, _screenWidth, shownHeight));
+        }
+
         if (placement != _placement)
         {
             // Открытые панели Wi-Fi/Bluetooth следуют за полосой: полоса при скрытии уезжает
@@ -1196,6 +1204,7 @@ public sealed partial class TopBarWindow : Window
         var searchPointerDown = OverlayWindow.IsLeftButtonDown();
         var searchPointerPressed = searchPointerDown && !_searchPointerWasDown;
         _searchPointerWasDown = searchPointerDown;
+        ObservePopupClick(searchPointerDown);
         if (searchPointerPressed && _movingWindow == 0 && !_overviewVisible && !_windowSwitch.Pending &&
             !_windowSwitch.Closing && !_inputEnabled && _reveal > 0.5 && IsCursorOverSearchBox())
         {
@@ -1260,7 +1269,7 @@ public sealed partial class TopBarWindow : Window
             !_overviewVisible && _suppressed && _autoHide ? 0 : target);
         ApplyPlacement();
 
-        SetRevealWatchInterval(_movingWindow != 0 || _overviewVisible || overHotZone);
+        SetRevealWatchInterval(_movingWindow != 0 || _overviewVisible || overHotZone || HasDismissiblePopup);
 
         // Полностью убранная полоса не должна удерживать клавиатуру: иначе после ухода
         // в чужое приложение фокус оставался бы у скрытого окна. Открытый popover — другое
@@ -1292,6 +1301,7 @@ public sealed partial class TopBarWindow : Window
     {
         if (!OverlayWindow.TryGetForegroundWindow(out var hwnd, out var processId))
         {
+            ObserveShelfForeground(0, 0);
             if (_desktopForeground || IsStartMenuOpen)
             {
                 return;
@@ -1305,6 +1315,16 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
+        ObserveShelfForeground(hwnd, processId);
+        if (processId == _ownProcessId && SwitcherExcludedWindow.IsExcluded(hwnd))
+        {
+            if (!OverlayWindow.IsPresentedWindow(_foregroundHwnd))
+            {
+                _foregroundHwnd = 0;
+                ApplyForegroundState(own: false, foreign: false);
+            }
+            return;
+        }
         if (hwnd == _foregroundHwnd)
         {
             return;
@@ -1534,7 +1554,7 @@ public sealed partial class TopBarWindow : Window
         var quickSettings = ViewModel.QuickSettings.IsOpen;
         var quickSettingsHoldsBar = quickSettings && !_topBarHidesWithQuickSettings;
 
-        return (ViewModel.HasQuery || ViewModel.HasResults || ViewModel.Calendar.IsOpen || quickSettingsHoldsBar || UtilityPanelOpen || _runningAppMenu is not null) ||
+        return (ViewModel.HasQuery || ViewModel.HasResults || ViewModel.Calendar.IsOpen || quickSettingsHoldsBar || UtilityPanelHoldsTopBar || _runningAppMenu is not null) ||
             (_inputEnabled && !(quickSettings && _topBarHidesWithQuickSettings));
     }
 

@@ -318,6 +318,8 @@ public sealed partial class DockWindow : Window
     private readonly PanelSwitchState _windowSwitch = new();
     private bool _nativeHiddenForHandoff;
     private readonly PanelEdgeReveal _suppressedEdge = new();
+    private readonly PanelEdgeReveal _occupiedDockEdge = new();
+    private bool _dockFootprintOccupied;
 
     internal RectInt32? OverviewBounds => _dockWidth > 0 && _dockHeight > 0
         ? new RectInt32(_dockLeft, _dockTop, _dockWidth, _dockHeight)
@@ -596,7 +598,7 @@ public sealed partial class DockWindow : Window
             return;
         }
 
-        var offset = (int)Math.Round(_dockHeight * (1.0 - _reveal));
+        var offset = (int)Math.Round((_dockHeight + ArtworkTopReserve) * (1.0 - _reveal));
         var placement = new RectInt32(_dockLeft, _dockTop + offset, _dockWidth, _dockHeight);
 
         if (placement == _appliedPlacement)
@@ -918,6 +920,15 @@ public sealed partial class DockWindow : Window
             return;
         }
 
+        if (processId == _ownProcessId && SwitcherExcludedWindow.IsExcluded(hwnd))
+        {
+            if (!OverlayWindow.IsPresentedWindow(_foregroundHwnd))
+            {
+                _foregroundHwnd = 0;
+                ApplyForegroundState(own: false, foreign: false);
+            }
+            return;
+        }
         if (hwnd == _foregroundHwnd)
         {
             return;
@@ -931,6 +942,7 @@ public sealed partial class DockWindow : Window
         }
 
         _foregroundHwnd = hwnd;
+        PanelOcclusion.RefreshOnNextCheck();
         _desktopForeground = (Application.Current as App)?.IsDesktopWindow(hwnd, processId) == true;
         var own = !_desktopForeground && processId == _ownProcessId;
         var foreign = !_desktopForeground && !own && !ShellForeground.IsDesktopOrShellUi(hwnd, processId);
@@ -976,12 +988,20 @@ public sealed partial class DockWindow : Window
         var cursorAtEdge = CursorAtBottomEdge();
         if (_suppressed && _suppressedEdge.Observe(cursorAtEdge)) _suppressed = false;
 
-        var glass = DockGlassRect;
-        var bounds = new PixelRect(_dockLeft + glass.X, _dockTop + glass.Y, glass.Width, glass.Height);
+        var footprint = DockSilhouette.OcclusionFootprint(new System.Drawing.Rectangle(
+            _dockLeft, _dockTop, _dockWidth, _dockHeight), ArtworkTopReserve);
+        var bounds = new PixelRect(footprint.X, footprint.Y, footprint.Width, footprint.Height);
+        var footprintOccupied = PanelOcclusion.IntersectsWindow(bounds, _movingWindow, _movingBounds);
+        if (footprintOccupied && !_dockFootprintOccupied)
+        {
+            _occupiedDockEdge.Reset(cursorAtEdge);
+            _cursorExitUntil = DateTimeOffset.MinValue;
+        }
+        _dockFootprintOccupied = footprintOccupied;
+
         var foreground = _foregroundHwnd;
-        var autoHide = (_ownForeground && _hideInOwnProcess) ||
-            (_foreignForeground && (_foregroundHwnd == 0 || ShellForeground.IsTaskSwitchUi(_foregroundHwnd))) ||
-            PanelOcclusion.IntersectsWindow(bounds, _movingWindow, _movingBounds);
+        var autoHide = footprintOccupied || (_ownForeground && _hideInOwnProcess) ||
+            (_foreignForeground && (_foregroundHwnd == 0 || ShellForeground.IsTaskSwitchUi(_foregroundHwnd)));
 
         if (_windowSwitch.ShouldStayHidden(cursorAtEdge, autoHide || _movingWindow != 0 ? 0 : foreground))
         {
@@ -1027,7 +1047,10 @@ public sealed partial class DockWindow : Window
         // Пока курсор внутри видимого контура панели или у самой кромки экрана,
         // она держится открытой. Проверка идёт по реальному положению окна,
         // поэтому «невидимый» прямоугольник за краем экрана её не удерживает.
-        if (IsCursorOverPanel() || IsCursorOverWindowPreviews() || cursorAtEdge == true)
+        var requestedAtEdge = _occupiedDockEdge.Observe(cursorAtEdge);
+        var canHoldByHover = !footprintOccupied || FileDragActive || now < _revealUntil || now < _cursorExitUntil;
+        if ((canHoldByHover && (IsCursorOverPanel() || IsCursorOverWindowPreviews())) ||
+            (footprintOccupied ? requestedAtEdge || (FileDragActive && cursorAtEdge == true) : cursorAtEdge == true))
         {
             _cursorExitUntil = now + CursorExitDelay;
         }

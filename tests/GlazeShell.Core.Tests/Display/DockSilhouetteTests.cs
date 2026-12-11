@@ -7,6 +7,20 @@ namespace GlazeShell.Core.Tests.Display;
 public sealed class DockSilhouetteTests
 {
     [TestMethod]
+    public void OcclusionIncludesIconHeadroomButNotTheRestOfTheMonitor()
+    {
+        var glass = new Rectangle(450, 1031, 500, 49);
+        var footprint = DockSilhouette.OcclusionFootprint(new Rectangle(450, 1015, 500, 65), 14);
+        var windowBehindIcons = new Rectangle(540, 500, 300, 526);
+
+        Assert.IsFalse(glass.IntersectsWith(windowBehindIcons));
+        Assert.IsTrue(footprint.IntersectsWith(windowBehindIcons));
+        Assert.IsFalse(footprint.IntersectsWith(new Rectangle(540, 500, 300, 501)));
+        Assert.IsFalse(footprint.IntersectsWith(new Rectangle(960, 500, 300, 550)));
+        Assert.AreEqual(glass.Bottom, footprint.Bottom);
+    }
+
+    [TestMethod]
     public void MagnifiedTileFitsReservedLayerAtCommonMonitorScales()
     {
         const int baseTile = 34;

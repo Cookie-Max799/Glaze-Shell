@@ -65,13 +65,16 @@ public static class PanelOcclusion
         var style = User32.GetWindowLongPtr(hwnd, User32.GwlExStyle);
         if (!User32.IsWindowVisible(hwnd) || User32.IsIconic(hwnd) ||
             (style & (nint)(User32.WsExToolWindow | User32.WsExNoActivate)) != 0 ||
-            OverlayWindow.IsDesktopLayer(hwnd) ||
+            OverlayWindow.IsDesktopLayer(hwnd) || SwitcherExcludedWindow.IsExcluded(hwnd) ||
             (Dwmapi.DwmGetWindowAttribute(hwnd, Dwmapi.DwmwaCloaked, out int cloaked, sizeof(int)) == 0 && cloaked != 0))
             return false;
 
         _ = User32.GetWindowThreadProcessId(hwnd, out var processId);
-        if (ShellForeground.IsDesktopOrShellUi(hwnd, processId)) return false;
+        return !ShellForeground.IsDesktopOrShellUi(hwnd, processId) && TryGetVisibleFrame(hwnd, out bounds);
+    }
 
+    internal static bool TryGetVisibleFrame(nint hwnd, out PixelRect bounds)
+    {
         if (Dwmapi.DwmGetWindowFrame(hwnd, Dwmapi.DwmwaExtendedFrameBounds, out var frame, Marshal.SizeOf<Rect>()) != 0 ||
             frame.Right <= frame.Left || frame.Bottom <= frame.Top)
             return OverlayWindow.TryGetWindowBounds(hwnd, out bounds);

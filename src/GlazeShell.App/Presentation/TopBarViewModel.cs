@@ -14,7 +14,7 @@ using GlazeShell.Windows.SystemStatus;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.UI;
 
 namespace GlazeShell.App.Presentation;
 
@@ -44,13 +44,8 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
     private const double AppIconDips = 16;
 
     /// <summary>
-    /// Запас по разрешению: значок запрашивается вдвое крупнее отображаемого. Shell отдаёт
-    /// иконки дискретными размерами (16, 32, 48…), и 16-пиксельная иконка после подгонки
-    /// в плитку получает рваные края; 32 пикселя уменьшаются чисто.
+    /// Верхняя граница растрового значка.
     /// </summary>
-    private const double AppIconOversample = 2;
-
-    /// <summary>Верхняя граница запроса значка: защита от неверного масштаба монитора.</summary>
     private const int MaxIconPixels = 256;
 
     private readonly IWindowManager _windows;
@@ -66,9 +61,11 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
 
     private string _appName = DefaultAppName;
     private ImageSource? _appIcon;
-    private SvgImageSource? _desktopIcon;
     private string? _appIconPath;
-    private readonly Dictionary<string, ImageSource> _iconCache = new(StringComparer.OrdinalIgnoreCase);
+    private Color _appIconInk = Color.FromArgb(255, 75, 78, 88);
+    private const int AppIconSourcePixels = 64;
+    private readonly Dictionary<string, IconPixels?> _iconCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _pendingAppIcons = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ImageSource> _resultIconCache = new(StringComparer.OrdinalIgnoreCase);
     private string _clockTime = string.Empty;
     private string _keyboardLanguage = string.Empty;
@@ -320,8 +317,7 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
     }
 
     /// <summary>
-    /// Значок активного приложения. Пока он не загружен, левая плитка показывает букву-инициал
-    /// на бренд-градиенте, поэтому панель не «мигает» пустотой при смене окна.
+    /// Однотонный значок активного приложения. До загрузки показывается инициал.
     /// </summary>
     public ImageSource? AppIcon
     {
@@ -339,7 +335,9 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
     public bool HasAppIcon => _appIcon is not null;
 
     /// <summary>Плитка-инициал показывается только пока настоящий значок не загружен.</summary>
-    public bool IsAppIconFallback => _appIcon is null;
+    public bool IsAppIconFallback => _appIcon is null && !IsDesktopAppIcon;
+
+    public bool IsDesktopAppIcon => _appIconPath == DesktopIconKey;
 
     public string AppInitial =>
         string.IsNullOrEmpty(_appName) ? "?" : char.ToUpperInvariant(_appName[0]).ToString();
@@ -408,16 +406,14 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         private set => Set(ref _hasGpu, value);
     }
 
-    /// <summary>
-    /// Размер запроса значка в физических пикселях: 16 DIP, умноженные на масштаб монитора
-    /// и запас разрешения. Значок просится крупнее отображаемого, поэтому не размывается
-    /// и не получает рваных краёв при масштабе 125 % и выше.
-    /// </summary>
-    private int AppIconSize =>
-        Math.Clamp(
-            (int)Math.Round(AppIconDips * AppIconOversample * _iconScale),
-            (int)(AppIconDips * AppIconOversample),
-            MaxIconPixels);
+    private int AppIconRasterEdge => Math.Clamp((int)Math.Round(AppIconDips * _iconScale), 1, MaxIconPixels);
+
+    internal void SetAppIconInk(Color ink)
+    {
+        if (_appIconInk.Equals(ink)) return;
+        _appIconInk = ink;
+        PaintAppIcon();
+    }
 
     /// <summary>
     /// Пересчитывает значки под масштаб монитора (I6). При смене масштаба кэш сбрасывается:
@@ -431,12 +427,8 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         }
 
         _iconScale = scale;
-        _iconCache.Clear();
         _resultIconCache.Clear();
-
-        var path = _appIconPath;
-        _appIconPath = null;
-        ApplyAppIcon(path);
+        PaintAppIcon();
     }
 
     public string NetworkGlyph
@@ -961,57 +953,41 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         }
 
         _appIconPath = path;
+        PaintAppIcon();
+        OnPropertyChanged(nameof(IsDesktopAppIcon));
+        OnPropertyChanged(nameof(IsAppIconFallback));
 
-        if (path == DesktopIconKey && SystemIcons.TryGetUri(DesktopIconKey) is { } desktopUri)
+        if (string.IsNullOrWhiteSpace(path) || path == DesktopIconKey ||
+            _iconCache.ContainsKey(path) || !_pendingAppIcons.Add(path))
         {
-            // The desktop is an Explorer surface, not an Explorer app window.
-            // Keep the vector independent of the executable icon and its DPI raster cache.
-            AppIcon = _desktopIcon ??= new SvgImageSource { UriSource = desktopUri };
             return;
         }
-
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            AppIcon = null;
-            return;
-        }
-
-        if (_iconCache.TryGetValue(path, out var cached))
-        {
-            AppIcon = cached;
-            return;
-        }
-
-        AppIcon = null;
-        var captured = path;
-        var size = AppIconSize;
 
         _ = Task.Run(() =>
         {
-            var pixels = ShellIconProvider.TryReadExecutableIcon(captured, size)
-                ?? ShellIconProvider.TryGetIcon(captured, size);
-
-            if (pixels is null)
-            {
-                return;
-            }
-
+            var pixels = ShellIconProvider.TryReadExecutableIcon(path, AppIconSourcePixels)
+                ?? ShellIconProvider.TryGetIcon(path, AppIconSourcePixels);
             _ = _dispatcher.TryEnqueue(() =>
             {
-                // Пользователь мог уже переключиться на другое окно: устаревший значок
-                // не должен перебивать актуальный.
-                if (size != AppIconSize || !string.Equals(captured, _appIconPath, StringComparison.OrdinalIgnoreCase))
+                _pendingAppIcons.Remove(path);
+                if (_disposed) return;
+                if (_iconCache.Count >= 128)
                 {
-                    return;
+                    foreach (var old in _iconCache.Keys
+                        .Where(key => !string.Equals(key, _appIconPath, StringComparison.OrdinalIgnoreCase)).Take(32).ToArray())
+                        _iconCache.Remove(old);
                 }
-
-                if (IconBitmap.Create(pixels, size) is { } source)
-                {
-                    _iconCache[captured] = source;
-                    AppIcon = source;
-                }
+                _iconCache[path] = pixels;
+                if (string.Equals(path, _appIconPath, StringComparison.OrdinalIgnoreCase)) PaintAppIcon();
             });
         });
+    }
+
+    private void PaintAppIcon()
+    {
+        AppIcon = _appIconPath is { } path && _iconCache.TryGetValue(path, out var pixels) && pixels is not null
+            ? IconBitmap.CreateCompactMonochrome(pixels, AppIconRasterEdge, _appIconInk)
+            : null;
     }
 
     private void RefreshClockAndStatus()

@@ -563,6 +563,7 @@ internal static class User32
     internal const uint ScanCodeBacktick = 0x29;
 
     internal const int VkLeftButton = 0x01;
+    internal const int VkRightButton = 0x02;
     internal const int VkVolumeMute = 0xAD;
     internal const int VkVolumeDown = 0xAE;
     internal const int VkVolumeUp = 0xAF;

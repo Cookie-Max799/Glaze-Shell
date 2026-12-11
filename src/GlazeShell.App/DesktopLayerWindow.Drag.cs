@@ -1,4 +1,6 @@
+using GlazeShell.Infrastructure.Logging;
 using GlazeShell.Windows.Shell;
+using GlazeShell.Windows.WindowManagement;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -23,6 +25,7 @@ internal static class DesktopFileDrag
 public sealed partial class DesktopLayerWindow
 {
     private bool _nativeFileDrag;
+    private bool _fileDragAttempted;
     private SoftwareBitmap? _fileDragArtwork;
 
     private void InitializeFileDrag()
@@ -36,27 +39,29 @@ public sealed partial class DesktopLayerWindow
 
     private bool TryStartFileDrag(PointerPoint pointer)
     {
-        if (_nativeFileDrag || DesktopFileDrag.IsActive || _pressedIcon?.IsDesktopFile != true)
-            return false;
+        if (_nativeFileDrag || _fileDragAttempted || DesktopFileDrag.IsActive || _pressedIcon?.IsDesktopFile != true ||
+            (_gridMouseGesture && !OverlayWindow.IsLeftButtonDown())) return false;
 
+        _fileDragAttempted = true;
         _nativeFileDrag = true;
-        DesktopFileDrag.Icon = _dragSelection.Length == 1 ? _pressedIcon.Icon as WriteableBitmap : null;
-        DesktopFileDrag.SetActive(true);
-        DragGuide.Visibility = Visibility.Collapsed;
-        _lastClickedKey = null;
         _ = StartFileDragAsync(pointer);
         return true;
     }
 
     private async Task StartFileDragAsync(PointerPoint pointer)
     {
+        var result = DataPackageOperation.None;
         try
         {
-            _ = await Root.StartDragAsync(pointer);
+            DesktopFileDrag.Icon = _dragSelection.Length == 1 ? _pressedIcon?.Icon as WriteableBitmap : null;
+            DesktopFileDrag.SetActive(true);
+            DragGuide.Visibility = Visibility.Collapsed;
+            _lastClickedKey = null;
+            result = await Root.StartDragAsync(pointer);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
-            System.Diagnostics.Trace.WriteLine($"GlazeShell.DesktopLayer: could not start a file drag. {exception}");
+            _logger.Write(GlazeLogLevel.Warning, "DesktopLayer", "Could not start the Windows file drag.");
         }
         finally
         {
@@ -64,12 +69,28 @@ public sealed partial class DesktopLayerWindow
             _fileDragArtwork = null;
             _nativeFileDrag = false;
             DesktopFileDrag.Icon = null;
-            DesktopFileDrag.SetActive(false);
-            if (!_closed)
+            try
             {
-                ResetGridInteraction();
-                Root.ReleasePointerCaptures();
-                PlaceAtDesktopLevel();
+                DesktopFileDrag.SetActive(false);
+            }
+            finally
+            {
+                if (!_closed)
+                {
+                    // A rejected handoff must not kill the local gesture while the mouse is held.
+                    if (result == DataPackageOperation.None && _gridMouseGesture && OverlayWindow.IsLeftButtonDown())
+                    {
+                        _gridPointerCaptured = false;
+                        // Do not commit the stale target if Windows canceled the transfer.
+                        _dropPositions = null;
+                    }
+                    else
+                    {
+                        ResetGridInteraction();
+                        Root.ReleasePointerCaptures();
+                        PlaceAtDesktopLevel();
+                    }
+                }
             }
         }
     }
@@ -106,7 +127,7 @@ public sealed partial class DesktopLayerWindow
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {
             e.Cancel = true;
-            System.Diagnostics.Trace.WriteLine($"GlazeShell.DesktopLayer: could not prepare dragged files. {exception}");
+            _logger.Write(GlazeLogLevel.Warning, "DesktopLayer", "Could not prepare files for the Windows drag.");
         }
         finally
         {

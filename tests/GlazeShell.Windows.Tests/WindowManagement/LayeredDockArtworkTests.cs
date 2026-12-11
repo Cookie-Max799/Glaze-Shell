@@ -83,6 +83,26 @@ public sealed class LayeredDockArtworkTests
         Assert.IsFalse(User32.IsWindowVisible(artwork.Handle));
     }
 
+    [TestMethod]
+    public void DelayedAnimationFramesCannotRecreateDisposedArtwork()
+    {
+        using var owner = new Win32TestWindow("Glaze delayed layered frame test");
+        using var artwork = new LayeredDockArtwork(owner.Handle, clickThrough: true);
+        var origin = new RectangleF(55, 60, 300, 180);
+        var target = new PointF(455, 330);
+        var picture = new WindowPreviewFrame(1, 1, [80, 90, 100, 255]);
+
+        Assert.IsTrue(artwork.PresentGenie(origin, target, picture, 0.25));
+        var window = artwork.Handle;
+        Assert.AreNotEqual(nint.Zero, window);
+        artwork.Dispose();
+
+        Assert.IsFalse(User32.IsWindow(window));
+        Assert.IsFalse(artwork.PresentGenie(origin, target, picture, 0.5));
+        Assert.IsFalse(artwork.Present(new PixelRect(55, 60, 1, 1), [80, 90, 100, 255]));
+        Assert.AreEqual(nint.Zero, artwork.Handle);
+    }
+
     private static nint Position(int x, int y) => (nint)((y << 16) | (x & 0xFFFF));
 
     [DllImport("user32.dll", ExactSpelling = true)]

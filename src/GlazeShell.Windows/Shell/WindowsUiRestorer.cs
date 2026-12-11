@@ -1,4 +1,5 @@
 using GlazeShell.Windows.Win32;
+using GlazeShell.Windows.WindowManagement;
 
 namespace GlazeShell.Windows.Shell;
 
@@ -51,14 +52,34 @@ public static class WindowsUiRestorer
             if (IsTopmost(hwnd) && !User32.SetWindowPos(hwnd, User32.HwndNoTopmost, 0, 0, 0, 0, flags))
                 return false;
 
+            if (HasSafeDesktopOrder(hwnd, host)) return true;
             var preceding = User32.GetWindow(host, User32.GwPreviousWindow);
-            if (preceding == hwnd) return true;
+            // Explorer can keep hidden infrastructure windows immediately above its desktop host.
+            // If that insertion point is refused, try after the last visible window in the same band.
+            if (attempt != 0)
+            {
+                for (var skipped = 0; preceding != 0 && skipped < 32 &&
+                    !IsTopmost(preceding) && !OverlayWindow.IsPresentedWindow(preceding); skipped++)
+                    preceding = User32.GetWindow(preceding, User32.GwPreviousWindow);
+            }
             var anchor = preceding != 0 && !IsTopmost(preceding) ? preceding : User32.HwndNoTopmost;
-            if (User32.SetWindowPos(hwnd, anchor, 0, 0, 0, 0, flags) &&
-                !IsTopmost(hwnd) && User32.GetWindow(host, User32.GwPreviousWindow) == hwnd)
+            if (User32.SetWindowPos(hwnd, anchor, 0, 0, 0, 0, flags) && HasSafeDesktopOrder(hwnd, host))
                 return true;
         }
 
+        return false;
+    }
+
+    internal static bool HasSafeDesktopOrder(nint layer, nint host)
+    {
+        if (layer == 0 || host == 0 || IsTopmost(layer)) return false;
+        var above = User32.GetWindow(host, User32.GwPreviousWindow);
+        for (var skipped = 0; above != 0 && skipped <= 32; skipped++)
+        {
+            if (above == layer) return true;
+            if (IsTopmost(above) || OverlayWindow.IsPresentedWindow(above)) return false;
+            above = User32.GetWindow(above, User32.GwPreviousWindow);
+        }
         return false;
     }
 

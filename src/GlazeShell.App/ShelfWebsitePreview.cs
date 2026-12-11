@@ -1,13 +1,17 @@
-using GlazeShell.Core.Models;
+using System.Numerics;
+using GlazeShell.Core.Display;
 using Microsoft.UI.Composition;
+using GlazeShell.Core.Models;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Hosting;
+using Windows.Foundation;
 using Microsoft.Web.WebView2.Core;
 
 namespace GlazeShell.App;
 
-internal sealed class ShelfWebsitePreview(Grid host, Action<string> status, Action<string> origin)
+internal sealed partial class ShelfWebsitePreview(Grid host, Action<string> status, Action<string> origin)
 {
     private WebView2? _view;
     private Uri? _uri;
@@ -21,8 +25,15 @@ internal sealed class ShelfWebsitePreview(Grid host, Action<string> status, Acti
     private bool _ready;
     private bool _started;
     private string _message = "";
+    private const double BrowserWidth = 1280;
+    private const double BrowserHeight = 720;
+    private Canvas? _surface;
+    private CompositeTransform? _transform;
+    private Visual? _browserClipTarget;
+    private CompositionPropertySet? _browserClipInputs;
+    private ShelfPreviewZoom _zoom = ShelfPreviewZoom.Fit;
 
-    public async Task ShowAsync(Uri uri, string profileName, bool remember)
+    public async Task ShowAsync(Uri uri, string profileName, bool remember, string? navigationName = null)
     {
         if (!IsWebAddress(uri))
         {
@@ -34,11 +45,14 @@ internal sealed class ShelfWebsitePreview(Grid host, Action<string> status, Acti
         if (_view is { } existing && _uri == uri && _profileName == profileName && _remember == remember)
         {
             _visible = true;
-            existing.Visibility = Visibility.Visible;
+            if (_surface is { } currentSurface) currentSurface.Visibility = Visibility.Visible;
+            UpdateViewport();
             if (_ready && existing.CoreWebView2 is { } active)
             {
                 active.Resume();
                 StartNavigation(active, _startPage ?? uri);
+                QueueWebsiteGain();
+                RefreshWebsiteMute();
             }
             UpdateOrigin(existing.CoreWebView2?.Source, uri);
             status(_message);
@@ -51,35 +65,17 @@ internal sealed class ShelfWebsitePreview(Grid host, Action<string> status, Acti
         _profileName = profileName;
         _remember = remember;
         UpdateOrigin(null, uri);
-        var view = new WebView2();
-        CompositionRoundedRectangleGeometry? pageClip = null;
-        Visual? clippedVisual = null;
-        void ClipWebSurface()
-        {
-            if (view.ActualWidth <= 0 || view.ActualHeight <= 0) return;
-            // The browser is attached as a separate composition child; clip that surface too.
-            var visual = ElementCompositionPreview.GetElementChildVisual(view);
-            if (visual is null) return;
-            if (pageClip is null || !ReferenceEquals(visual, clippedVisual))
-            {
-                clippedVisual = visual;
-                pageClip = visual.Compositor.CreateRoundedRectangleGeometry();
-                visual.Clip = visual.Compositor.CreateGeometricClip(pageClip);
-                // The bridge uses raster pixels and an inverse scale. Bind to its actual size,
-                // so fractional DPI and moving between displays cannot crop the page.
-                using var size = visual.Compositor.CreateExpressionAnimation("surface.Size");
-                size.SetReferenceParameter("surface", visual);
-                pageClip.StartAnimation("Size", size);
-                using var corners = visual.Compositor.CreateExpressionAnimation(
-                    "Vector2(Min(12 / surface.Scale.X, Min(surface.Size.X, surface.Size.Y) * 0.5), Min(12 / surface.Scale.Y, Min(surface.Size.X, surface.Size.Y) * 0.5))");
-                corners.SetReferenceParameter("surface", visual);
-                pageClip.StartAnimation("CornerRadius", corners);
-            }
-        }
-        view.SizeChanged += (_, _) => ClipWebSurface();
-        view.Loaded += (_, _) => ClipWebSurface();
+        var view = new WebView2 { Width = BrowserWidth, Height = BrowserHeight };
+        _transform = new CompositeTransform();
+        view.RenderTransform = _transform;
+        view.Loaded += OnBrowserViewportLoaded;
+        var surface = new Canvas { Clip = new RectangleGeometry() };
+        surface.Children.Add(view);
         _view = view;
-        host.Children.Add(view);
+        _surface = surface;
+        surface.SizeChanged += OnViewportSizeChanged;
+        host.Children.Add(surface);
+        UpdateViewport();
         SetMessage(view, "Загрузка сайта…");
 
         try
@@ -107,18 +103,21 @@ internal sealed class ShelfWebsitePreview(Grid host, Action<string> status, Acti
                 return;
             }
 
-            ClipWebSurface();
-            var navigation = remember ? new ShelfNavigationStore(folder, profileName) : null;
+            UpdateViewport();
+            var navigation = remember ? new ShelfNavigationStore(folder, navigationName ?? profileName) : null;
             var settings = core.Settings;
             settings.AreHostObjectsAllowed = false;
             settings.IsWebMessageEnabled = false;
             settings.AreDevToolsEnabled = false;
             settings.AreDefaultContextMenusEnabled = false;
             settings.AreBrowserAcceleratorKeysEnabled = false;
+            settings.IsZoomControlEnabled = false;
+            settings.IsPinchZoomEnabled = false;
             settings.AreDefaultScriptDialogsEnabled = false;
             settings.IsGeneralAutofillEnabled = false;
             settings.IsPasswordAutosaveEnabled = false;
-            core.IsMuted = true;
+            await EnableWebsiteAudioAsync(view, core);
+            if (!ReferenceEquals(_view, view)) return;
             core.ServerCertificateErrorDetected += (_, args) =>
                 args.Action = CoreWebView2ServerCertificateErrorAction.Cancel;
             core.SourceChanged += (_, _) =>
@@ -130,6 +129,7 @@ internal sealed class ShelfWebsitePreview(Grid host, Action<string> status, Acti
             core.NavigationStarting += (_, args) =>
             {
                 args.Cancel = !_visible || !IsWebAddress(args.Uri);
+                if (!args.Cancel) PauseWebsiteAudioForNavigation();
             };
             core.FrameNavigationStarting += (_, args) =>
             {
@@ -151,9 +151,13 @@ internal sealed class ShelfWebsitePreview(Grid host, Action<string> status, Acti
             };
             core.NavigationCompleted += (sender, args) =>
             {
-                if (ReferenceEquals(_view, view)) ClipWebSurface();
                 if (args.IsSuccess)
                 {
+                    if (ReferenceEquals(_view, view))
+                    {
+                        UpdateViewport();
+                        QueueWebsiteGain();
+                    }
                     SetMessage(view, "");
                     if (navigation is not null && ReferenceEquals(_view, view) &&
                         QuickAccessSlot.GetRestorableWebsitePage(uri, core.Source) is { } page)
@@ -182,10 +186,11 @@ internal sealed class ShelfWebsitePreview(Grid host, Action<string> status, Acti
     public void Hide()
     {
         _visible = false;
+        RefreshWebsiteMute();
         if (_view is not { } view)
             return;
 
-        view.Visibility = Visibility.Collapsed;
+        if (_surface is { } surface) surface.Visibility = Visibility.Collapsed;
         if (_ready)
             _ = SuspendAsync(view);
     }
@@ -193,6 +198,7 @@ internal sealed class ShelfWebsitePreview(Grid host, Action<string> status, Acti
     public void Reset()
     {
         _visible = false;
+        ResetWebsiteAudio();
         _ready = false;
         _started = false;
         _uri = null;
@@ -201,15 +207,108 @@ internal sealed class ShelfWebsitePreview(Grid host, Action<string> status, Acti
         _lastSavedPage = null;
         _saveVersion++;
         _remember = false;
+        _zoom = ShelfPreviewZoom.Fit;
         origin("");
         _message = "";
         if (_view is not { } view)
             return;
 
         _view = null;
-        host.Children.Remove(view);
+        _transform = null;
+        _browserClipTarget = null;
+        _browserClipInputs?.Dispose();
+        _browserClipInputs = null;
+        view.Loaded -= OnBrowserViewportLoaded;
+        if (_surface is { } surface)
+        {
+            _surface = null;
+            surface.SizeChanged -= OnViewportSizeChanged;
+            host.Children.Remove(surface);
+            surface.Children.Remove(view);
+        }
         view.Close();
     }
+
+    internal void FitPage()
+    {
+        _zoom = ShelfPreviewZoom.Fit;
+        UpdateViewport();
+    }
+
+    internal void ZoomPage(double magnification, double focusX, double focusY)
+    {
+        _zoom = _zoom.ZoomBy(magnification, focusX, focusY);
+        UpdateViewport();
+    }
+
+    internal bool PanPage(double dx, double dy)
+    {
+        if (_zoom.Scale <= 1) return false;
+        _zoom = _zoom.Pan(dx, dy);
+        UpdateViewport();
+        return true;
+    }
+
+    private void OnViewportSizeChanged(object sender, SizeChangedEventArgs args) => UpdateViewport();
+    private void OnBrowserViewportLoaded(object sender, RoutedEventArgs args) => UpdateViewport();
+
+    private void UpdateViewport()
+    {
+        if (!_visible || _surface is not { ActualWidth: > 0, ActualHeight: > 0 } surface || _transform is not { } transform)
+            return;
+
+        var width = surface.ActualWidth;
+        var height = surface.ActualHeight;
+        var fit = ShelfPreviewFrame.Fit(BrowserWidth, BrowserHeight, width, height);
+        _zoom = _zoom.Clamp(fit.Width, fit.Height, width, height);
+        var scale = fit.Scale * _zoom.Scale;
+        transform.ScaleX = transform.ScaleY = scale;
+        transform.TranslateX = (width - BrowserWidth * scale) / 2 + _zoom.OffsetX * width;
+        transform.TranslateY = (height - BrowserHeight * scale) / 2 + _zoom.OffsetY * height;
+        ((RectangleGeometry)surface.Clip).Rect = new Rect(0, 0, width, height);
+        var corner = host.Parent is Border frame
+            ? frame.CornerRadius.TopLeft - frame.BorderThickness.Left - frame.Padding.Left : 15;
+        SetBrowserCornerClip(ShelfViewportClip.Resolve(BrowserWidth, BrowserHeight, width, height, scale,
+            transform.TranslateX, transform.TranslateY, Math.Max(0, corner)));
+    }
+
+    private void SetBrowserCornerClip(ShelfViewportClip clip)
+    {
+        if (_view is not { } view ||
+            ElementCompositionPreview.GetElementChildVisual(view) is not { } surface) return;
+
+        if (!ReferenceEquals(_browserClipTarget, surface) || _browserClipInputs is null)
+        {
+            _browserClipTarget = surface;
+            _browserClipInputs?.Dispose();
+            _browserClipInputs = surface.Compositor.CreatePropertySet();
+            _browserClipInputs.InsertVector2("Origin", Vector2.Zero);
+            _browserClipInputs.InsertVector2("Extent", Vector2.One);
+            _browserClipInputs.InsertVector2("Radius", Vector2.Zero);
+            var geometry = surface.Compositor.CreateRoundedRectangleGeometry();
+            for (var index = 0; index < 3; index++)
+            {
+                var (target, key) = index switch
+                {
+                    0 => ("Offset", "Origin"),
+                    1 => ("Size", "Extent"),
+                    _ => ("CornerRadius", "Radius")
+                };
+                using var animation = surface.Compositor.CreateExpressionAnimation(
+                    $"Vector2(bounds.{key}.X * bridge.Size.X, bounds.{key}.Y * bridge.Size.Y)");
+                animation.SetReferenceParameter("bounds", _browserClipInputs);
+                animation.SetReferenceParameter("bridge", surface);
+                geometry.StartAnimation(target, animation);
+            }
+            surface.Clip = surface.Compositor.CreateGeometricClip(geometry);
+        }
+
+        _browserClipInputs.InsertVector2("Origin", NormalizedClip(clip.X, clip.Y));
+        _browserClipInputs.InsertVector2("Extent", NormalizedClip(clip.Width, clip.Height));
+        _browserClipInputs.InsertVector2("Radius", NormalizedClip(clip.Radius, clip.Radius));
+    }
+
+    private static Vector2 NormalizedClip(double x, double y) => new((float)(x / BrowserWidth), (float)(y / BrowserHeight));
 
     private async Task SavePageAsync(WebView2 view, ShelfNavigationStore storage, Uri page)
     {

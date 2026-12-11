@@ -16,7 +16,7 @@ namespace GlazeShell.App;
 
 public sealed partial class QuickAccessWindow : Window
 {
-    private const int WidthDips = 442;
+    private const int WidthDips = 370;
     private const int RunningWidthDips = 300;
     private const int HeightDips = 380;
 
@@ -36,7 +36,9 @@ public sealed partial class QuickAccessWindow : Window
 
     private readonly ThemeApplicator _themes;
     private readonly AdaptivePopupHeight _adaptiveHeight;
+    private readonly ShelfResizeSurface _resizeSurface;
     private CompositionRoundedRectangleGeometry? _previewClip;
+    private CompositionRoundedRectangleGeometry? _windowSurfaceClip;
     private bool _closed;
     private bool _presented;
     private GlazeShell.Core.Theming.GlassBackdrop? _backdropSample;
@@ -44,10 +46,13 @@ public sealed partial class QuickAccessWindow : Window
     private int _preparedHeight = 1;
     private readonly uint _ownProcessId = (uint)Environment.ProcessId;
     private long _shownAtTick;
+    private bool _receivedInputFocus;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _dismissTimer;
     private PanelBackdrop? _backdrop;
     private (int Transparency, global::Windows.UI.Color Tint) _backdropKey;
     private readonly AnchoredPanelState _anchor = new();
+    private SwitcherExcludedWindow? _switcherExclusion;
+    private bool _hiddenForSwitcher;
     private Task? _preparation;
     private nint _returnFocus;
 
@@ -60,8 +65,26 @@ public sealed partial class QuickAccessWindow : Window
     {
         _themes = themes ?? throw new ArgumentNullException(nameof(themes));
         InitializeComponent();
-        _adaptiveHeight = new AdaptivePopupHeight(this, AdaptiveContent, Root.Padding, () => _themes.ReduceMotion);
+        InitializeShelfZoom();
+        Root.SizeChanged += (_, _) => UpdateWindowSurfaceClip();
+        _resizeSurface = new ShelfResizeSurface(this, Root, keepWindowShape: true, settled: RefreshShelfClientGlass);
+        _adaptiveHeight = new AdaptivePopupHeight(this, AdaptiveContent, Root.Padding, () => _themes.ReduceMotion,
+            resize: ResizeShelfWindow);
+        Feedback.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => UpdateShelfFeedback());
         AppWindow.IsShownInSwitchers = false;
+        Activated += (_, args) =>
+        {
+            KeepShelfOutOfSwitchers();
+            if (_presented && !_hiddenForSwitcher && args.WindowActivationState != WindowActivationState.Deactivated)
+            {
+                _receivedInputFocus = true;
+                RefreshShelfClientGlass();
+            }
+        };
+        AppWindow.Changed += (_, args) =>
+        {
+            if (args.DidSizeChange && IsDetached && !_previewOnly && !IsResizingPreview) RepositionFloatingShelf();
+        };
 
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
@@ -72,13 +95,13 @@ public sealed partial class QuickAccessWindow : Window
             presenter.IsAlwaysOnTop = true;
         }
 
-        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar) as PanelBackdrop;
+        _backdrop = CreateShelfBackdrop();
         SystemBackdrop = _backdrop;
         _backdropKey = _themes.GetTopBarMaterialKey();
 
         // Схема подписей читается по фону под панелью, а он известен только после показа
         // и раскладки: до этого ActualWidth ещё нулевой.
-        Root.Loaded += (_, _) => _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
+        Root.Loaded += (_, _) => ApplyShelfPalette();
 
         // Панель забирает фокус при показе, поэтому любой клик вне её — по рабочему столу,
         // верхней панели или приложению — уводит фокус. Таймер замечает это и закрывает
@@ -93,8 +116,62 @@ public sealed partial class QuickAccessWindow : Window
             ReleaseAllWebsiteTabs();
             _closed = true;
             _dismissTimer?.Stop();
+            _switcherExclusion?.Dispose();
+            _resizeSurface.Dispose();
             _backdrop?.Dispose();
         };
+    }
+
+    internal void SetSwitcherOverlayVisible(bool visible)
+    {
+        if (_closed || visible == _hiddenForSwitcher) return;
+        _hiddenForSwitcher = visible;
+        if (!_presented) return;
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        if (visible)
+        {
+            EndShelfDrag(commitResize: false);
+            ShelfAudioFlyout.Hide();
+            OverlayWindow.HideWithoutActivation(hwnd);
+            SetFullScreen(false, returnFocus: false);
+        }
+        else if (IsOpenOrOpening)
+        {
+            KeepShelfOutOfSwitchers();
+            ShowShelfSurface(hwnd);
+            _receivedInputFocus = OverlayWindow.IsActiveWindow(hwnd);
+            _shownAtTick = Environment.TickCount64;
+        }
+    }
+
+    private void ShowShelfSurface(nint hwnd)
+    {
+        AppWindow.Show(false);
+        OverlayWindow.ShowWithoutActivation(hwnd);
+        RefreshShelfClientGlass();
+    }
+
+    private void KeepShelfOutOfSwitchers()
+    {
+        if (_closed) return;
+        if (AppWindow.IsShownInSwitchers) AppWindow.IsShownInSwitchers = false;
+        OverlayWindow.EnsureToolWindowIsHiddenFromSwitchers(WinRT.Interop.WindowNative.GetWindowHandle(this));
+    }
+
+    private void UpdateWindowSurfaceClip()
+    {
+        if (Root.ActualWidth <= 0 || Root.ActualHeight <= 0) return;
+        if (_windowSurfaceClip is null)
+        {
+            var visual = ElementCompositionPreview.GetElementVisual(Root);
+            _windowSurfaceClip = visual.Compositor.CreateRoundedRectangleGeometry();
+            visual.Clip = visual.Compositor.CreateGeometricClip(_windowSurfaceClip);
+        }
+
+        var width = (float)Root.ActualWidth;
+        var height = (float)Root.ActualHeight;
+        _windowSurfaceClip.Size = new Vector2(width, height);
+        _windowSurfaceClip.CornerRadius = new Vector2(Math.Min(IsFullScreen ? 0 : _previewOnly ? 22 : 18, Math.Min(width, height) / 2));
     }
 
     private void OnPreviewHostSizeChanged(object sender, SizeChangedEventArgs args)
@@ -112,10 +189,20 @@ public sealed partial class QuickAccessWindow : Window
 
         var width = (float)args.NewSize.Width;
         var height = (float)args.NewSize.Height;
+        if (IsWebsitePreview && !IsFullScreen && !IsResizingPreview && args.PreviousSize.Width != args.NewSize.Width)
+        {
+            var fittedHeight = ShelfPreviewSize.WebHeight(width);
+            if (Math.Abs(viewport.Height - fittedHeight) > 0.25)
+            {
+                viewport.Height = fittedHeight;
+                _adaptiveHeight.RequestMeasure();
+            }
+        }
         var inner = (float)(PreviewFrame.CornerRadius.TopLeft - PreviewFrame.BorderThickness.Left - PreviewFrame.Padding.Left);
         var radius = Math.Clamp(inner, 0, MathF.Min(width, height) * 0.5f);
         _previewClip.Size = new Vector2(width, height);
         _previewClip.CornerRadius = new Vector2(radius);
+        UpdateSnapshotZoom();
     }
 
     /// <summary>Пересоздаёт Acrylic-фон при смене прозрачности или темы.</summary>
@@ -126,16 +213,50 @@ public sealed partial class QuickAccessWindow : Window
             return;
         }
 
-        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
         var key = _themes.GetTopBarMaterialKey();
-        if (_backdropKey == key) return;
+        if (_backdropKey == key)
+        {
+            ApplyShelfPalette();
+            return;
+        }
         _backdropKey = key;
 
+        // The native client is clear; this panel's own tint/opacity comes from the XAML palette.
+        if (_backdrop is not { UsesClientGlass: true } || key.Transparency < 0)
+            ReplaceShelfBackdrop();
+        ApplyShelfPalette();
+    }
+
+    private void ReplaceShelfBackdrop(nint refreshFrame = 0)
+    {
         var previous = _backdrop;
         SystemBackdrop = null;
         previous?.Dispose();
-        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar) as PanelBackdrop;
+        if (refreshFrame != 0)
+        {
+            OverlayWindow.MakeTopMostToolWindow(refreshFrame, useRedirectionBitmap: true);
+            KeepShelfOutOfSwitchers();
+        }
+        _backdrop = CreateShelfBackdrop();
         SystemBackdrop = _backdrop;
+    }
+
+    private PanelBackdrop? CreateShelfBackdrop() =>
+        _themes.CreatePanelBackdrop(PanelSurface.TopBar, materialChanged: () =>
+        {
+            _ = DispatcherQueue.TryEnqueue(ApplyShelfPalette);
+        }, bindClientBrushFirst: true) as PanelBackdrop;
+
+    private void ApplyShelfPalette()
+    {
+        if (!_closed)
+            _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample,
+                matchTopBarGlass: !RunningMode, popupGlassAvailable: _backdrop is { HasGlass: true });
+    }
+
+    private void RefreshShelfClientGlass()
+    {
+        if (!_closed && _presented && !_hiddenForSwitcher) _backdrop?.RefreshClientGlass();
     }
 
     /// <summary>
@@ -149,26 +270,35 @@ public sealed partial class QuickAccessWindow : Window
     private async Task PrepareCoreAsync(double scale)
     {
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        OverlayWindow.MakeTopMostToolWindow(hwnd);
-        OverlayWindow.UseRoundedCorners(hwnd);
+        OverlayWindow.MakeTopMostToolWindow(hwnd, useRedirectionBitmap: true);
+        _switcherExclusion = SwitcherExcludedWindow.TryAttach(hwnd);
+        KeepShelfOutOfSwitchers();
+        OverlayWindow.UseSquareCorners(hwnd);
         OverlayWindow.SetNonActivating(hwnd, true);
 
         _preparedWidth = Math.Max(1, (int)Math.Round(WidthDips * scale));
         _preparedHeight = Math.Max(1, (int)Math.Round(HeightDips * scale));
 
         AppWindow.MoveAndResize(new RectInt32(OffscreenX, OffscreenY, _preparedWidth, _preparedHeight));
-        AppWindow.Show();
+        AppWindow.Show(false);
         OverlayWindow.ShowWithoutActivation(hwnd);
 
         // Пауза нужна, чтобы контроллер Acrylic успел подключиться к цели: подключение
         // асинхронное, и без ожидания первый кадр на экране будет уже без стекла.
         await Task.Delay(PreloadMilliseconds);
+        if (_closed || _backdrop is not { UsesClientGlass: true }) return;
+
+        // The first WinUI surface can retain an opaque redirection buffer even when DWM reports
+        // success. Reconnect once after the HWND has rendered, before moving it onto the screen.
+        ReplaceShelfBackdrop(hwnd);
+        await Task.Delay(150);
     }
 
     /// <summary>Закрывает панель: окно уезжает за экран и остаётся готовым к следующему показу.</summary>
-    public void ClosePanel(bool immediate = false)
+    public void ClosePanel(bool immediate = false, bool restorePreviousFocus = true)
     {
         if (_closed) return;
+        EndShelfDrag(commitResize: false);
         StopShelfPreview();
         _viewVersion++;
         _adaptiveHeight.Stop();
@@ -182,14 +312,16 @@ public sealed partial class QuickAccessWindow : Window
         }
 
         Root.IsHitTestVisible = false;
-        TopBarPopupMotion.Hide(Root, immediate || _themes.ReduceMotion, () =>
+        TopBarPopupMotion.Hide(Root, immediate || IsFullScreen || _hiddenForSwitcher || _themes.ReduceMotion, () =>
         {
             if (_closed || _anchor.WantsOpen ||
                 (version is { } stamp && !_anchor.IsCurrent(stamp))) return;
 
             _presented = false;
+            SetFullScreen(false, returnFocus: false);
+            _resizeSurface.Reset();
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            var restoreFocus = !immediate && OverlayWindow.IsActiveWindow(hwnd) ? _returnFocus : 0;
+            var restoreFocus = restorePreviousFocus && !immediate && OverlayWindow.IsActiveWindow(hwnd) ? _returnFocus : 0;
             _returnFocus = 0;
             AppWindow.MoveAndResize(new RectInt32(OffscreenX, OffscreenY, _preparedWidth, _preparedHeight));
             if (restoreFocus != 0) OverlayWindow.RestoreForegroundWindow(restoreFocus);
@@ -201,12 +333,14 @@ public sealed partial class QuickAccessWindow : Window
 
     public void ShiftBy(int deltaPx, int deltaX = 0)
     {
-        if (_closed || (deltaPx == 0 && deltaX == 0) || !_presented)
+        if (_closed || IsFullScreen || IsDetached || (deltaPx == 0 && deltaX == 0) || !_presented)
         {
             return;
         }
 
         var bounds = AppWindow.Position;
+        if (IsResizingPreview)
+            _dragWindowOrigin = new PointInt32(_dragWindowOrigin.X + deltaX, _dragWindowOrigin.Y + deltaPx);
         AppWindow.Move(new PointInt32(bounds.X + deltaX, bounds.Y + deltaPx));
         _adaptiveHeight.RequestMeasure();
     }
@@ -220,7 +354,8 @@ public sealed partial class QuickAccessWindow : Window
         }
 
         // Панели нужно время получить фокус после Show: пока идёт грейс-период, не трогаем.
-        if (Environment.TickCount64 - _shownAtTick <= 800)
+        if (_hiddenForSwitcher || (IsPinned && !IsFullScreen) || OverlayWindow.IsLeftButtonDown() || OverlayWindow.IsRightButtonDown() ||
+            Environment.TickCount64 - _shownAtTick <= 800)
         {
             return;
         }
@@ -232,13 +367,15 @@ public sealed partial class QuickAccessWindow : Window
         }
 
         var panelHwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        if (hwnd == panelHwnd || processId == _ownProcessId)
+        if (hwnd == panelHwnd)
         {
+            _receivedInputFocus = true;
             return;
         }
+        if (processId == _ownProcessId) return;
 
-        // Фокус на рабочем столе или в чужом приложении — панель закрывается.
-        ClosePanel();
+        if (IsFullScreen) SetFullScreen(false, returnFocus: false);
+        else if (_receivedInputFocus) ClosePanel();
     }
 
     /// <summary>Показывает панель под индикатором Bluetooth.</summary>
@@ -259,27 +396,37 @@ public sealed partial class QuickAccessWindow : Window
         if (!_presented && OverlayWindow.TryGetForegroundWindow(out var foreground, out _) && foreground != hwnd)
             _returnFocus = foreground;
 
-        var width = Math.Clamp((int)Math.Round((RunningMode ? RunningWidthDips : WidthDips) * scale), 1, screenWidth);
+        var width = Math.Clamp((int)Math.Round(ShelfWidthDips * scale), 1, screenWidth);
         var margin = Math.Min((int)Math.Round(8 * scale), (screenWidth - width) / 2);
         var x = Math.Clamp(iconX - (width / 2), screenLeft + margin, screenLeft + screenWidth - width - margin);
         _previewScale = scale;
+
         var height = _adaptiveHeight.InitialHeight(width, x, popupTop, scale);
+        var position = ResolveShelfPosition(x, popupTop, width, height);
         if (!_presented && _themes.TransparencyEnabled && !_themes.HighContrast)
-            _backdropSample = GlazeShell.Windows.SystemStatus.ScreenLuminance.Sample(x, popupTop, width, height);
+            _backdropSample = GlazeShell.Windows.SystemStatus.ScreenLuminance.Sample(position.X, position.Y, width, height);
         PopupAnchorX = x;
-        AppWindow.MoveAndResize(new RectInt32(x, popupTop, width, height));
+        ResizeShelfWindow(new RectInt32(position.X, position.Y, width, height));
         _preparedWidth = Math.Max(1, width);
         _preparedHeight = Math.Max(1, height);
         Root.IsHitTestVisible = true;
         _presented = true;
         _adaptiveHeight.Start();
-        TopBarPopupMotion.Show(Root, _themes.ReduceMotion);
+        ShelfPlacementChanged?.Invoke();
         _shownAtTick = Environment.TickCount64;
-        OverlayWindow.SetNonActivating(hwnd, false);
-        Activate();
-        OverlayWindow.ActivateForInput(hwnd);
+        _receivedInputFocus = false;
+        if (_hiddenForSwitcher) OverlayWindow.HideWithoutActivation(hwnd);
+        else
+        {
+            OverlayWindow.SetNonActivating(hwnd, false);
+            ShowShelfSurface(hwnd);
+            Activate();
+            _ = OverlayWindow.ActivateForInput(hwnd);
+            _receivedInputFocus |= OverlayWindow.IsActiveWindow(hwnd);
+        }
+        TopBarPopupMotion.Show(Root, _themes.ReduceMotion);
         _dismissTimer?.Start();
-        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
+        ApplyShelfPalette();
 
     }
 }

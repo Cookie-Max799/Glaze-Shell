@@ -26,7 +26,10 @@ public sealed partial class QuickAccessWindow
 
     private async Task ActivateShelfSelectionAsync()
     {
-        StopShelfPreview();
+        var selected = CurrentSlot;
+        var keepTemporary = selected is { Entry.IsWebsite: true } &&
+            _websiteTabs.TryGetValue(selected.Number, out var savedTab) && ReferenceEquals(savedTab.Preview, _webPreview);
+        StopShelfPreview(keepTemporary);
         var version = _previewVersion;
         if (_closed || RunningMode || !IsOpenOrOpening || CurrentSlot is not { } slot) return;
         try
@@ -35,8 +38,10 @@ public sealed partial class QuickAccessWindow
             {
                 if (QuickAccessEntry.ParseWebsite(slot.Entry.Target) is not { } uri) return;
                 _webPreview = GetWebsiteTab(slot.Number);
+                var audio = WebsiteAudio(slot.Number);
+                _webPreview.SetPreviewAudio(audio.Volume / 100d, audio.Muted);
                 if (slot.GetWebsiteProfileName() is { } profileName)
-                    await _webPreview.ShowAsync(uri, profileName, slot.RemembersWebsite);
+                    await _webPreview.ShowAsync(uri, profileName, slot.RemembersWebsite, slot.GetWebsiteNavigationName());
                 return;
             }
 
@@ -82,11 +87,13 @@ public sealed partial class QuickAccessWindow
                         if (!StoreShelf(_layout.Put(bound))) return;
                         _slotWindows[slot.Number] = (item.Id, chosen);
                         PreviewWindowChoices.Children.Clear();
+                        PreviewWindowChoices.Visibility = Visibility.Collapsed;
                         StartWindowPreview(slot.Number);
                     }
                 }));
             }
             PreviewWindowChoices.Children.Add(ShelfButton("Обновить окна", () => _ = ActivateShelfSelectionAsync()));
+            PreviewWindowChoices.Visibility = _previewOnly ? Visibility.Collapsed : Visibility.Visible;
             _adaptiveHeight.RequestMeasure();
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
@@ -106,7 +113,7 @@ public sealed partial class QuickAccessWindow
                 {
                     if (!IsVisibleWebsiteSlot(slotNumber)) return;
                     WebsiteOrigin.Text = address;
-                    WebsiteOrigin.Visibility = string.IsNullOrEmpty(address) ? Visibility.Collapsed : Visibility.Visible;
+                    WebsiteOrigin.Visibility = _previewOnly || string.IsNullOrEmpty(address) ? Visibility.Collapsed : Visibility.Visible;
                 }), 0);
         }
 
@@ -150,6 +157,7 @@ public sealed partial class QuickAccessWindow
         _previewTimer ??= MakePreviewTimer();
         _previewTimer.Start();
         _ = RefreshWindowPreviewAsync(number);
+        _ = RefreshWindowAudioAsync();
     }
 
     private DispatcherQueueTimer MakePreviewTimer()
@@ -164,22 +172,26 @@ public sealed partial class QuickAccessWindow
         return timer;
     }
 
-    private void StopShelfPreview()
+    private void StopShelfPreview(bool keepTemporary = false)
     {
         _previewVersion++;
+        InvalidateShelfAudio();
         _previewTimer?.Stop();
         _webPreview?.Hide();
-        if (_webPreview is { IsTemporary: true } temporary)
+        if (!keepTemporary && _webPreview is { IsTemporary: true } temporary)
         {
             var owned = _websiteTabs.FirstOrDefault(pair => ReferenceEquals(pair.Value.Preview, temporary));
             if (owned.Key != 0) ReleaseWebsiteTab(owned.Key);
         }
+        WebsiteOrigin.Text = string.Empty;
         WebsiteOrigin.Visibility = Visibility.Collapsed;
         _livePreview?.Dispose();
         _livePreview = null;
         SnapshotImage.Source = null;
+        ResetWindowPreviewZoom();
         PreviewStatus.Text = "";
         PreviewWindowChoices.Children.Clear();
+        PreviewWindowChoices.Visibility = Visibility.Collapsed;
     }
 
     private async void OnOpenPreviewExternally(object sender, RoutedEventArgs args)
@@ -196,8 +208,8 @@ public sealed partial class QuickAccessWindow
                 opened = await _applications.GetAsync(slot.Entry.Target) is { } app && (await _launcher.LaunchAsync(app.Id)).Started;
 
             if (_closed || CurrentSlot != slot) return;
-            if (opened) ClosePanel(immediate: true);
-            else Feedback.Text = "Не удалось открыть: попробуй запустить приложение вручную и обновить слот.";
+            if (opened && !IsPinned) ClosePanel(immediate: true);
+            else if (!opened) Feedback.Text = "Не удалось открыть: попробуй запустить приложение вручную и обновить слот.";
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         { if (!_closed && CurrentSlot == slot) Feedback.Text = "Не удалось открыть отдельно."; }
