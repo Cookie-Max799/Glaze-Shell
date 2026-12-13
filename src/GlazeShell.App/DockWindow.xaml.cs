@@ -197,6 +197,7 @@ public sealed partial class DockWindow : Window
         var initialSettings = settings.GetSettings();
         _hideInOwnProcess = initialSettings.HidePanelsInGlazeShell;
         _dockSizePercent = initialSettings.DockSizePercent;
+        _dockMonochromeIcons = initialSettings.DockMonochromeIcons;
         _dockMaxWidthPercent = initialSettings.DockMaxWidthPercent;
 
         ViewModel = new DockViewModel(applications, launcher, windows, settings, events, DispatcherQueue);
@@ -811,8 +812,10 @@ public sealed partial class DockWindow : Window
             return;
         }
 
+        _dockMonochromeIcons = changed.Settings.DockMonochromeIcons;
         _themes.ApplyFromSettings(Root, Root, PanelSurface.Dock);
         RefreshDockContrast();
+        QueueIdleArtworkRefresh();
         _fallbackArtwork.Clear();
         ApplyBackdrop();
         WarmFallbackArtwork();
@@ -868,13 +871,20 @@ public sealed partial class DockWindow : Window
         _dockTint = _themes.ApplyDockContrast(Root, _themes.TransparencyEnabled ? _dockLightBackground : null, _dockSample);
         (SystemBackdrop as PanelBackdrop)?.UpdateTint(_dockTint);
         PaintDockTint();
+        if (_dockMonochromeIcons &&
+            Root.Resources["GlazeDockTipText"] is SolidColorBrush iconInk && _dockIconInk != iconInk.Color)
+        {
+            _dockIconInk = iconInk.Color;
+            _monochromeDockArtwork.Clear();
+            QueueIdleArtworkRefresh();
+        }
     }
 
     private void PaintDockTint()
     {
         if (_closed) return;
         _dockTintBrush.Color = AppPalette.WithAlpha(_dockTint, SystemBackdrop is PanelBackdrop { HasGlass: true }
-            ? AppPalette.GlassAlphaFor(_themes.DockTransparency) : byte.MaxValue);
+            ? _themes.DockGlassOpacity : byte.MaxValue);
     }
 
     private void SampleDockContrast(bool pointerInside)

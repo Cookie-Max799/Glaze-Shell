@@ -120,10 +120,12 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
             {
                 _hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(environment.AppWindowId);
                 if (Environment.OSVersion.Version.Build == 26300 && TransparencyAllowed() &&
+                    (_bindClientBrushFirst || !WindowsCompositionQueue.OwnsCurrentThread) &&
                     TransparentPanelClient.TryAttach(_hwnd) is { } client)
                 {
                     try
                     {
+                        if (_bindClientBrushFirst) WindowsCompositionQueue.EnsureOnCurrentThread();
                         _nativeCompositor = new global::Windows.UI.Composition.Compositor();
                         _nativeBrush = _nativeCompositor.CreateColorBrush(Microsoft.UI.Colors.Transparent);
                         connectedTarget.SystemBackdrop = _nativeBrush;

@@ -156,6 +156,46 @@ public sealed class SettingsCatalogTests
     }
 
     [TestMethod]
+    public void MatteTogglesFollowTheirSlidersAndRemainIndependent()
+    {
+        var ids = new[] { "topBar", "dock", "startMenu" };
+        var settings = new UserSettings(topBarTransparency: 90, dockTransparency: 65, startMenuTransparency: 25);
+        var page = SettingsCatalog.ForPage(SettingsCatalog.TransparencyPageId).ToArray();
+        foreach (var id in ids)
+        {
+            var slider = Array.FindIndex(page, setting => setting.Id == id + "Transparency");
+            var toggle = page[slider + 1];
+            Assert.AreEqual(id + "Matte", toggle.Id);
+            Assert.AreEqual("Матовость", toggle.Title);
+            Assert.AreEqual(SettingKind.Toggle, toggle.Kind);
+            Assert.AreEqual("transparencyEnabled", toggle.IsEnabledBy);
+            Assert.IsTrue((bool)toggle.Read(settings)!);
+
+            var edited = toggle.Write(settings, false);
+            foreach (var other in ids)
+                Assert.AreEqual(other != id, (bool)page.Single(s => s.Id == other + "Matte").Read(edited)!);
+            Assert.AreEqual(90, edited.TopBarTransparency);
+            Assert.AreEqual(65, edited.DockTransparency);
+            Assert.AreEqual(25, edited.StartMenuTransparency);
+        }
+    }
+
+    [TestMethod]
+    public void MattePreservesTheSliderRangeButDensifiesTheGlass()
+    {
+        for (var level = 0; level <= UserSettings.MaxTransparency; level++)
+        {
+            var clear = GlazeShell.Core.Theming.GlazePalette.PanelGlassAlphaFor(level, false);
+            var matte = GlazeShell.Core.Theming.GlazePalette.PanelGlassAlphaFor(level, true);
+            Assert.AreEqual(GlazeShell.Core.Theming.GlazePalette.GlassAlphaFor(level), clear);
+            if (level == 0) Assert.AreEqual(byte.MaxValue, matte);
+            else Assert.IsGreaterThan(clear, matte);
+            if (level > 0) Assert.IsLessThan(
+                GlazeShell.Core.Theming.GlazePalette.PanelGlassAlphaFor(level - 1, true), matte);
+        }
+    }
+
+    [TestMethod]
     public void TransparencySettingsAreFoundBySearch()
     {
         Assert.IsTrue(
@@ -410,6 +450,16 @@ public sealed class SettingsCatalogTests
 
         Assert.IsTrue(byTitle.Any(definition => definition.Id == "recoveryHotkeyEnabled"));
         Assert.IsTrue(byKeyword.Any(definition => definition.Id == "safeModeEnabled"));
+    }
+
+    [TestMethod]
+    public void MonochromeDockIconsAreOptInAndSurviveOtherEdits()
+    {
+        var definition = SettingsCatalog.All.Single(item => item.Id == "dockMonochromeIcons");
+        Assert.IsFalse(UserSettings.CreateDefault().DockMonochromeIcons);
+        var enabled = definition.Write(UserSettings.CreateDefault(), true);
+        Assert.IsTrue(UserSettingsEditor.With(enabled, dockEnabled: false).DockMonochromeIcons);
+        Assert.IsFalse(definition.Write(enabled, false).DockMonochromeIcons);
     }
 
     [TestMethod]

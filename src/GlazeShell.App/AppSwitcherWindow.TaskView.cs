@@ -92,7 +92,7 @@ internal sealed partial class AppSwitcherWindow
         var stops = _taskDesktopTrayFill.GradientStops;
         var tint = highContrast ? fill : attachedFill ?? fill;
         var alpha = highContrast || !_themes.TransparencyEnabled ? byte.MaxValue :
-            attachedFill?.A ?? GlazeShell.App.Theming.GlazePalette.GlassAlphaFor(_themes.TopBarTransparency);
+            attachedFill?.A ?? _themes.TopBarGlassOpacity;
         stops[0].Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(tint, (byte)(alpha * 0.72));
         stops[1].Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(tint, alpha);
         stops[2].Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(tint, (byte)(alpha + (255 - alpha) * 0.16));

@@ -120,7 +120,8 @@ public sealed record UserSettings
         int dockSizePercent = DefaultDockSizePercent,
         int dockMaxWidthPercent = DefaultDockMaxWidthPercent,
         StartMenuPosition? startMenuPosition = null, bool overviewDesktopDrag = true, bool edgeDesktopDrag = true,
-        bool overviewHints = false, StartMenuEdge startMenuEdge = StartMenuEdge.Right)
+        bool overviewHints = false, StartMenuEdge startMenuEdge = StartMenuEdge.Right,
+        bool topBarMatte = true, bool dockMatte = true, bool startMenuMatte = true, bool dockMonochromeIcons = false)
     {
         Language = ModelValidation.Required(language, nameof(language));
         ActiveThemeId = ModelValidation.Optional(activeThemeId, nameof(activeThemeId));
@@ -130,6 +131,7 @@ public sealed record UserSettings
         BaseColorId = NormalizeAccent(baseColorId);
         TopBarEnabled = topBarEnabled;
         DockEnabled = dockEnabled;
+        DockMonochromeIcons = dockMonochromeIcons;
         DockSizePercent = Math.Clamp(dockSizePercent, MinDockSizePercent, MaxDockSizePercent);
         DockMaxWidthPercent = Math.Clamp(dockMaxWidthPercent, MinDockMaxWidthPercent, MaxDockMaxWidthPercent);
         DockPinnedApps = NormalizeDockPinnedApps(dockPinnedApps);
@@ -145,6 +147,9 @@ public sealed record UserSettings
         TopBarTransparency = NormalizeTransparency(topBarTransparency);
         DockTransparency = NormalizeTransparency(dockTransparency);
         StartMenuTransparency = NormalizeTransparency(startMenuTransparency);
+        TopBarMatte = topBarMatte;
+        DockMatte = dockMatte;
+        StartMenuMatte = startMenuMatte;
         StartMenuPosition = startMenuPosition;
         StartMenuEdge = Enum.IsDefined(startMenuEdge) ? startMenuEdge : StartMenuEdge.Right;
         OverviewDesktopDrag = overviewDesktopDrag;
@@ -212,6 +217,8 @@ public sealed record UserSettings
     public bool DockEnabled { get; }
 
     public int DockSizePercent { get; }
+
+    public bool DockMonochromeIcons { get; }
 
     public int DockMaxWidthPercent { get; }
 
@@ -293,6 +300,12 @@ public sealed record UserSettings
     /// что это большая панель посреди экрана, а не полоса у кромки.
     /// </summary>
     public int StartMenuTransparency { get; }
+
+    public bool TopBarMatte { get; }
+
+    public bool DockMatte { get; }
+
+    public bool StartMenuMatte { get; }
 
     public StartMenuPosition? StartMenuPosition { get; }
     public StartMenuEdge StartMenuEdge { get; }

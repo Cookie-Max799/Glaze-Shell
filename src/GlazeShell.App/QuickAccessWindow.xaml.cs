@@ -251,7 +251,7 @@ public sealed partial class QuickAccessWindow : Window
     {
         if (!_closed)
             _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample,
-                matchTopBarGlass: !RunningMode, popupGlassAvailable: _backdrop is { HasGlass: true });
+                popupGlassAvailable: _backdrop is { HasGlass: true });
     }
 
     private void RefreshShelfClientGlass()

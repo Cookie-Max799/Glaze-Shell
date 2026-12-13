@@ -9,6 +9,16 @@ namespace GlazeShell.Data.Tests;
 public sealed class SettingsDocumentMapperTests
 {
     [TestMethod]
+    public void MonochromeDockIconsRoundTrip()
+    {
+        var document = SettingsDocument.FromSettings(
+            GlazeShell.Core.Settings.UserSettingsEditor.With(UserSettings.CreateDefault(), dockMonochromeIcons: true));
+        Assert.IsTrue(SettingsDocumentMapper.TryMap(document, out var settings, out _));
+        Assert.IsNotNull(settings);
+        Assert.IsTrue(settings.DockMonochromeIcons);
+    }
+
+    [TestMethod]
     public void MapsDefaultDocument()
     {
         var document = new SettingsDocument();
@@ -500,6 +510,24 @@ public sealed class SettingsDocumentMapperTests
         Assert.AreEqual(65, restored.DockTransparency);
         Assert.AreEqual(40, restored.StartMenuTransparency);
         Assert.IsFalse(restored.TransparencyEnabled);
+    }
+
+    [TestMethod]
+    public void PanelMatteDefaultsToOnForOldSettingsAndRemembersExplicitOff()
+    {
+        var originalDocument = new SettingsDocument { TopBarTransparency = 90, DockTransparency = 20 };
+        Assert.IsTrue(SettingsDocumentMapper.TryMap(originalDocument, out var previous, out _));
+        Assert.IsTrue(previous!.TopBarMatte);
+        Assert.IsTrue(previous.DockMatte);
+        Assert.IsTrue(previous.StartMenuMatte);
+        Assert.AreEqual(90, previous.TopBarTransparency);
+
+        var mixed = new UserSettings(topBarMatte: false, dockMatte: true, startMenuMatte: false);
+        var document = SettingsDocument.FromSettings(mixed);
+        Assert.IsTrue(SettingsDocumentMapper.TryMap(document, out var restored, out _));
+        Assert.IsFalse(restored!.TopBarMatte);
+        Assert.IsTrue(restored.DockMatte);
+        Assert.IsFalse(restored.StartMenuMatte);
     }
 
     [TestMethod]

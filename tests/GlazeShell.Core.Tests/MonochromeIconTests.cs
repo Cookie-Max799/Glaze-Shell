@@ -6,6 +6,24 @@ namespace GlazeShell.Core.Tests;
 public sealed class MonochromeIconTests
 {
     [TestMethod]
+    public void DockMonochromeKeepsAlphaAndShading()
+    {
+        byte[] source = [0, 0, 0, 0, 20, 20, 20, 255, 180, 180, 180, 255, 32, 24, 16, 64];
+        foreach (var ink in new byte[] { 24, 233 })
+        {
+            var result = MonochromeIcon.KeepRelief(source, ink, ink, ink);
+            for (var i = 0; i < result.Length; i += 4)
+            {
+                Assert.AreEqual(source[i + 3], result[i + 3]);
+                Assert.AreEqual(result[i], result[i + 1]);
+                Assert.AreEqual(result[i], result[i + 2]);
+                Assert.IsLessThanOrEqualTo(result[i + 3], result[i]);
+            }
+            Assert.IsLessThan(result[8], result[4]);
+        }
+    }
+
+    [TestMethod]
     public void UsesOneInkAndPreservesTransparentEdgesForSolidArtwork()
     {
         var result = MonochromeIcon.Tint([12, 35, 40, 255, 12, 35, 40, 127, 12, 35, 40, 0], 200, 190, 180);

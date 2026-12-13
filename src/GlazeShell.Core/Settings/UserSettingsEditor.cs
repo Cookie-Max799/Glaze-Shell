@@ -63,10 +63,12 @@ public static class UserSettingsEditor
         IReadOnlyList<string>? dockPinnedApps = null,
         IReadOnlyList<string>? explorerFavorites = null,
         int? dockSizePercent = null,
+        bool? dockMonochromeIcons = null,
         int? dockMaxWidthPercent = null,
         StartMenuPosition? startMenuPosition = null,
         bool clearStartMenuPosition = false, bool? overviewDesktopDrag = null, bool? edgeDesktopDrag = null,
-        bool? overviewHints = null, StartMenuEdge? startMenuEdge = null)
+        bool? overviewHints = null, StartMenuEdge? startMenuEdge = null,
+        bool? topBarMatte = null, bool? dockMatte = null, bool? startMenuMatte = null)
     {
         ArgumentNullException.ThrowIfNull(source);
 
@@ -108,11 +110,15 @@ public static class UserSettingsEditor
             altTabPanelDelayMs: altTabPanelDelayMs ?? source.AltTabPanelDelayMs,
             altTabRestoreMinimized: altTabRestoreMinimized ?? source.AltTabRestoreMinimized,
             dockSizePercent: dockSizePercent ?? source.DockSizePercent,
+            dockMonochromeIcons: dockMonochromeIcons ?? source.DockMonochromeIcons,
             dockMaxWidthPercent: dockMaxWidthPercent ?? source.DockMaxWidthPercent,
             startMenuPosition: clearStartMenuPosition ? null : startMenuPosition ?? source.StartMenuPosition,
             startMenuEdge: startMenuEdge ?? source.StartMenuEdge,
             overviewDesktopDrag: overviewDesktopDrag ?? source.OverviewDesktopDrag,
             edgeDesktopDrag: edgeDesktopDrag ?? source.EdgeDesktopDrag,
-            overviewHints: overviewHints ?? source.OverviewHints);
+            overviewHints: overviewHints ?? source.OverviewHints,
+            topBarMatte: topBarMatte ?? source.TopBarMatte,
+            dockMatte: dockMatte ?? source.DockMatte,
+            startMenuMatte: startMenuMatte ?? source.StartMenuMatte);
     }
 }

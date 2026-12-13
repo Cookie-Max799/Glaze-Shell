@@ -133,6 +133,12 @@ public static class GlazePalette
         return (byte)Math.Round(255 * (1 - (limited / 100.0)));
     }
 
+    public static byte PanelGlassAlphaFor(int transparency, bool matte)
+    {
+        var clearAlpha = GlassAlphaFor(transparency);
+        return matte ? (byte)(clearAlpha + (255 - clearAlpha) * 2 / 5) : clearAlpha;
+    }
+
     /// <summary>
     /// Предел прозрачности всплывающих панелей верхней панели (popover «Центр
     /// управления», календарь и результаты Glance). Панель может следовать за ползунком,

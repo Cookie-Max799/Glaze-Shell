@@ -2,6 +2,31 @@ namespace GlazeShell.Core.Display;
 
 public static class MonochromeIcon
 {
+    /// <summary>Recolors premultiplied BGRA without flattening the icon's alpha or shading.</summary>
+    public static byte[] KeepRelief(ReadOnlySpan<byte> pixels, byte red, byte green, byte blue)
+    {
+        if (pixels.Length % 4 != 0)
+            throw new ArgumentException("Expected premultiplied BGRA pixels.", nameof(pixels));
+
+        var result = pixels.ToArray();
+        var lightInk = (54 * red + 183 * green + 19 * blue) >= 128 * 256;
+        for (var i = 0; i < result.Length; i += 4)
+        {
+            var alpha = result[i + 3];
+            if (alpha == 0) continue;
+            var luminance = Math.Min(255, (54 * result[i + 2] + 183 * result[i + 1] + 19 * result[i]) / alpha);
+            var strength = lightInk ? 158 + luminance * 97 / 255 : 255 - luminance * 76 / 255;
+            var end = lightInk ? 0 : 255;
+            result[i] = Shade(blue, end, strength, alpha);
+            result[i + 1] = Shade(green, end, strength, alpha);
+            result[i + 2] = Shade(red, end, strength, alpha);
+        }
+        return result;
+
+        static byte Shade(int ink, int end, int strength, int alpha) =>
+            (byte)(((ink * strength + end * (255 - strength)) * alpha + 32512) / 65025);
+    }
+
     public static byte[] Tint(ReadOnlySpan<byte> bgra, byte red, byte green, byte blue)
     {
         if (bgra.Length % 4 != 0) throw new ArgumentException("Expected BGRA.", nameof(bgra));

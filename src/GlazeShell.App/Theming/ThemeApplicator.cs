@@ -139,6 +139,10 @@ public sealed class ThemeApplicator
     /// </summary>
     public int StartMenuTransparency { get; private set; } = UserSettings.DefaultStartMenuTransparency;
 
+    internal byte TopBarGlassOpacity { get; private set; } = CorePalette.PanelGlassAlphaFor(UserSettings.DefaultTopBarTransparency, true);
+
+    internal byte DockGlassOpacity { get; private set; } = CorePalette.PanelGlassAlphaFor(UserSettings.DefaultDockTransparency, true);
+
     /// <summary>
     /// Действует ли режим высокой контрастности: стекло отключено, цвета системные.
     /// </summary>
@@ -161,7 +165,7 @@ public sealed class ThemeApplicator
     /// он бывает противоположен фону под полосой, и подписи панели выбираются отдельно.
     /// </param>
     public void ApplyFromSettings(FrameworkElement root, FrameworkElement? panel, PanelSurface surface = PanelSurface.TopBar,
-        GlassBackdrop? backdropSample = null, bool matchTopBarGlass = false, bool? popupGlassAvailable = null)
+        GlassBackdrop? backdropSample = null, bool? popupGlassAvailable = null)
     {
         var settings = _settings.GetSettings();
         var system = SystemAccessibilityProvider.GetInfo();
@@ -170,7 +174,9 @@ public sealed class ThemeApplicator
             system.HighContrast,
             system.AnimationsEnabled);
 
-        Apply(root, panel, settings.ThemeMode, settings.AccentId, settings.BaseColorId, settings.TransparencyEnabled, settings.TopBarTransparency, settings.DockTransparency, settings.StartMenuTransparency, accessibility, system.Palette, surface, backdropSample, matchTopBarGlass, popupGlassAvailable);
+        Apply(root, panel, settings.ThemeMode, settings.AccentId, settings.BaseColorId, settings.TransparencyEnabled, settings.TopBarTransparency, settings.DockTransparency, settings.StartMenuTransparency,
+            settings.TopBarMatte, settings.DockMatte, settings.StartMenuMatte, accessibility, system.Palette,
+            surface, backdropSample, popupGlassAvailable);
     }
 
     /// <summary>
@@ -214,7 +220,8 @@ public sealed class ThemeApplicator
             system.HighContrast,
             system.AnimationsEnabled);
 
-        Apply(root, panel: null, mode, accentId, settings.BaseColorId, settings.TransparencyEnabled, settings.TopBarTransparency, settings.DockTransparency, settings.StartMenuTransparency, accessibility, system.Palette);
+        Apply(root, panel: null, mode, accentId, settings.BaseColorId, settings.TransparencyEnabled, settings.TopBarTransparency, settings.DockTransparency, settings.StartMenuTransparency,
+            settings.TopBarMatte, settings.DockMatte, settings.StartMenuMatte, accessibility, system.Palette);
     }
 
     /// <summary>
@@ -231,11 +238,14 @@ public sealed class ThemeApplicator
         int topBarTransparency,
         int dockTransparency,
         int startMenuTransparency,
+        bool topBarMatte,
+        bool dockMatte,
+        bool startMenuMatte,
         AccessibilityState accessibility,
         SystemAccessibilityPalette palette,
         PanelSurface surface = PanelSurface.TopBar,
         GlassBackdrop? backdropSample = null,
-        bool matchTopBarGlass = false, bool? popupGlassAvailable = null)
+        bool? popupGlassAvailable = null)
     {
         var light = ThemeModeResolver.Resolve(mode, SystemUsesLightTheme()) == ThemeMode.Light;
 
@@ -264,7 +274,7 @@ public sealed class ThemeApplicator
                 SetBarTooltip(root, ToColor(palette.Background), ToColor(palette.Foreground));
                 SetLocalBrush(root, "GlazeBarCardFillBrush", ToColor(palette.Surface));
                 ApplyBarCardStates(root, ToCore(ToColor(palette.Surface)), ToCore(ToColor(palette.Foreground)),
-                    ToCore(ToColor(palette.Highlight)), highContrast: true);
+                    ToCore(ToColor(palette.Highlight)), highContrast: true, pillSurface: ToCore(ToColor(palette.Background)));
             }
             if (surface == PanelSurface.Popup) SetPopupBackground(root, ToColor(palette.Background), 255);
             ApplyLocalTheme(root, theme, ToColor(palette.Surface), panel == root,
@@ -283,13 +293,13 @@ public sealed class ThemeApplicator
             // выключена или система не умеет Acrylic, панели остаются плотными.
             var backdropAvailable = transparencyEnabled && PanelBackdrop.IsSupported();
             var topBarAlpha = backdropAvailable
-                ? GlazePalette.GlassAlphaFor(topBarTransparency)
+                ? CorePalette.PanelGlassAlphaFor(topBarTransparency, topBarMatte)
                 : (byte)0xFF;
             var dockAlpha = backdropAvailable
-                ? GlazePalette.GlassAlphaFor(dockTransparency)
+                ? CorePalette.PanelGlassAlphaFor(dockTransparency, dockMatte)
                 : (byte)0xFF;
             var startMenuAlpha = backdropAvailable
-                ? GlazePalette.GlassAlphaFor(startMenuTransparency)
+                ? CorePalette.PanelGlassAlphaFor(startMenuTransparency, startMenuMatte)
                 : (byte)0xFF;
 
             // Фон читается по области той поверхности, для которой собираются подписи:
@@ -318,32 +328,21 @@ public sealed class ThemeApplicator
             {
                 var popup = surface == PanelSurface.Popup;
                 var alpha = popup ? (popupGlassAvailable == false ? byte.MaxValue : topBarAlpha) : startMenuAlpha;
-                var material = sample?.Resolve(surfaceInset, alpha) ??
-                    CorePalette.ResolveReadingSurface(surfaceInset, alpha, panelLuminance, compactPopup: popup);
+                var material = ResolvePanelPaint(surfaceInset, alpha, panelLuminance, sample);
                 surfaceInset = material.Theme;
                 surfaceText = GlazePalette.FromCore(material.Theme);
-                if (popup && matchTopBarGlass)
-                {
-                    var tint = sample is { } glass
-                        ? GlazeColor.Mix(coreTheme.Glass, glass.Average, 0.10 * (1 - alpha / 255.0))
-                        : coreTheme.Glass;
-                    var visible = alpha == byte.MaxValue ? tint.RelativeLuminance :
-                        sample?.Under(tint.WithAlpha(alpha)).Average.RelativeLuminance ?? panelLuminance;
-                    if (visible is { } shelfLuminance)
-                        surfaceInset = CorePalette.Create(shelfLuminance >= 0.179, baseColorId, accentId, 0);
-                    surfaceText = GlazePalette.FromCore(surfaceInset);
-                    SetPopupBackground(root, ToColor(tint), alpha);
-                }
-                else if (popup) SetPopupBackground(root, surfaceText.Glass, material.Opacity);
+                if (popup) SetPopupBackground(root, surfaceText.Glass, material.Opacity);
                 else ReadingMaterials.AddOrUpdate(root, new ReadingMaterial(surfaceText, material.Opacity));
             }
             if (pillBrush is not null)
             {
-                var barTint = barSample is { } backdrop
-                    ? GlazeColor.Mix(coreTheme.Glass, backdrop.Average, 0.10 * (1 - topBarAlpha / 255.0))
-                    : coreTheme.Glass;
-                SetLocalBrush(root, TopBarGlassKey, ToColor(barTint.WithAlpha(topBarAlpha)));
-                var behindPills = barSample?.Under(barTint.WithAlpha(topBarAlpha));
+                var barLuminance = backdropAvailable
+                    ? barSample?.Average.RelativeLuminance ?? DesktopWallpaper.Luminance : null;
+                var barTheme = CorePalette.ResolveInsetTheme(coreTheme, baseColorId, accentId, barLuminance);
+                var barPaint = ResolvePanelPaint(barTheme, topBarAlpha, barLuminance, barSample);
+                var barColor = barPaint.Theme.Glass.WithAlpha(barPaint.Opacity);
+                SetLocalBrush(root, TopBarGlassKey, ToColor(barColor));
+                var behindPills = barSample?.Under(barColor);
                 var luminance = backdropAvailable
                     ? behindPills?.Average.RelativeLuminance ?? DesktopWallpaper.Luminance : null;
                 var pillTheme = CorePalette.ResolveInsetTheme(coreTheme, baseColorId, accentId, luminance);
@@ -360,7 +359,8 @@ public sealed class ThemeApplicator
                 SetBarTooltip(root, ToColor(tooltip.Glass), ToColor(tooltip.TextPrimary));
                 SetLocalBrush(root, "GlazeBarCardFillBrush", pillText.Glass);
                 ApplyBarCardStates(root, pillPaint.Theme.Glass, ToCore(pillText.TextSecondary),
-                    ToCore(pillText.AccentForeground), highContrast: false);
+                    ToCore(pillText.AccentForeground), highContrast: false,
+                    pillSurface: behindPills?.Under(ToCore(pillBrush.Color)).Average ?? pillPaint.Theme.Glass);
                 surfaceText = pillText with { TextMuted = pillText.TextSecondary };
             }
 
@@ -373,8 +373,7 @@ public sealed class ThemeApplicator
             }
             if (panel is not null && panel != root)
             {
-                var material = sample?.Resolve(surfaceInset, topBarAlpha) ??
-                    CorePalette.ResolveReadingSurface(surfaceInset, topBarAlpha, null, compactPopup: true);
+                var material = ResolvePanelPaint(surfaceInset, topBarAlpha, panelLuminance, sample);
                 surfaceInset = material.Theme;
                 var popupTheme = GlazePalette.FromCore(material.Theme);
                 panel.RequestedTheme = ResolveElementTheme(popupTheme);
@@ -398,6 +397,8 @@ public sealed class ThemeApplicator
         TopBarTransparency = topBarTransparency;
         DockTransparency = dockTransparency;
         StartMenuTransparency = startMenuTransparency;
+        TopBarGlassOpacity = CorePalette.PanelGlassAlphaFor(topBarTransparency, topBarMatte);
+        DockGlassOpacity = CorePalette.PanelGlassAlphaFor(dockTransparency, dockMatte);
         HighContrast = accessibility.HighContrast;
         ReduceMotion = accessibility.ReduceMotion;
     }
@@ -546,19 +547,13 @@ public sealed class ThemeApplicator
         var accentForeground = theme.AccentForeground;
         var selection = GlazePalette.WithAlpha(accent, SelectionAlpha);
 
-        // Popover, результаты Glance и стеклянные карточки следуют за ползунком, но не
-        // становятся прозрачнее предела: на пёстром рабочем столе их содержимое должно
-        // оставаться читаемым. Верхний стоп градиента совпадает с плотностью полосы,
-        // поэтому панель переливается в неё без резкой границы.
-        var overlayAlpha = Math.Max(topBarAlpha, GlazePalette.OverlayAlphaFor(topBarTransparency));
-
         SetBrush(BackgroundKey, theme.Background);
         SetBrush(SurfaceKey, theme.Surface);
         SetBrush(ElevatedKey, theme.Elevated);
         SetBrush(BorderKey, theme.Border);
         SetOverlayGlass(
             GlazePalette.WithAlpha(theme.Glass, topBarAlpha),
-            GlazePalette.WithAlpha(theme.Glass, overlayAlpha));
+            GlazePalette.WithAlpha(theme.Glass, topBarAlpha));
         SetBrush(TopBarGlassKey, GlazePalette.WithAlpha(theme.Glass, topBarAlpha));
         SetBrush(DockGlassKey, GlazePalette.WithAlpha(theme.Glass, dockAlpha));
         SetBrush(StartMenuGlassKey, GlazePalette.WithAlpha(theme.Glass, startMenuAlpha));
@@ -634,7 +629,8 @@ public sealed class ThemeApplicator
         var light = ThemeModeResolver.Resolve(settings.ThemeMode, SystemUsesLightTheme()) == ThemeMode.Light;
         var theme = CorePalette.Create(light, settings.BaseColorId, settings.AccentId, 0);
         var backdrop = settings.TransparencyEnabled ? screen : null;
-        var opacity = Math.Max((byte)64, GlazePalette.SurfaceAlphaFor(settings.TopBarTransparency));
+        var opacity = !settings.TransparencyEnabled ? byte.MaxValue :
+            Math.Max((byte)64, CorePalette.PanelGlassAlphaFor(settings.TopBarTransparency, settings.TopBarMatte));
         var (colors, alpha) = TooltipContrast.Resolve(theme, settings.BaseColorId, settings.AccentId, backdrop, opacity);
         return (ToColor(colors.Glass.WithAlpha(alpha)), ToColor(colors.TextPrimary),
             ToColor(OverviewContrast.Separator(colors.Glass, colors.TextPrimary)));
@@ -652,6 +648,10 @@ public sealed class ThemeApplicator
     internal static ReadingMaterial? GetReadingMaterial(FrameworkElement root) => ReadingMaterials.TryGetValue(root, out var material) ? material : null;
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FrameworkElement, SolidColorBrush> PopupBackgrounds = new();
+
+    private static (GlazeShell.Core.Theming.GlazeTheme Theme, byte Opacity) ResolvePanelPaint(
+        GlazeShell.Core.Theming.GlazeTheme theme, byte alpha, double? luminance, GlassBackdrop? sample) =>
+        sample?.Resolve(theme, alpha) ?? CorePalette.ResolveReadingSurface(theme, alpha, luminance, compactPopup: false);
 
     private static void SetPopupBackground(FrameworkElement panel, Color tint, byte alpha)
     {
@@ -710,14 +710,15 @@ public sealed class ThemeApplicator
 
         var light = lightBackdrop ?? (ThemeModeResolver.Resolve(settings.ThemeMode, SystemUsesLightTheme()) == ThemeMode.Light);
         var core = CorePalette.Create(light, settings.BaseColorId, settings.AccentId, 0);
+        var opacity = CorePalette.PanelGlassAlphaFor(settings.DockTransparency, settings.DockMatte);
         if (sample is { } behind && settings.TransparencyEnabled)
-            core = behind.Resolve(core, CorePalette.GlassAlphaFor(settings.DockTransparency)).Theme;
+            core = behind.Resolve(core, opacity).Theme;
         var colors = DockContrast.Resolve(core);
         root.RequestedTheme = light ? ElementTheme.Light : ElementTheme.Dark;
         var focus = colors.Focus;
         if (sample is { } dockBackdrop && settings.TransparencyEnabled)
         {
-            var actual = dockBackdrop.Under(core.Glass.WithAlpha(CorePalette.GlassAlphaFor(settings.DockTransparency)));
+            var actual = dockBackdrop.Under(core.Glass.WithAlpha(opacity));
             focus = focus.EnsureContrastAgainst([actual.Average, actual.Dark, actual.Bright], 3, towardWhite: !light);
         }
         SetDockResources(ToColor(colors.TipFill), ToColor(colors.TipText), ToColor(colors.Separator), ToColor(focus));
@@ -737,13 +738,22 @@ public sealed class ThemeApplicator
 
     private static Color ToColor(GlazeColor color) => Color.FromArgb(color.A, color.R, color.G, color.B);
 
-    private static void ApplyBarCardStates(FrameworkElement root, GlazeColor fill, GlazeColor text, GlazeColor accent, bool highContrast)
+    private static void ApplyBarCardStates(FrameworkElement root, GlazeColor fill, GlazeColor text, GlazeColor accent,
+        bool highContrast, GlazeColor pillSurface)
     {
         var selected = highContrast ? fill : OverviewContrast.ButtonState(fill, text, accent, 0.26);
         SetLocalBrush(root, "GlazeBarCardSelectedBrush", ToColor(selected));
         SetLocalBrush(root, "GlazeBarCardAccentBrush", ToColor(OverviewContrast.SelectionMarker(accent, fill, selected)));
-        SetLocalBrush(root, "GlazeBarActionHoverBrush", ToColor(OverviewContrast.ButtonState(fill, text, accent, 0.12)));
-        SetLocalBrush(root, "GlazeBarActionPressedBrush", ToColor(OverviewContrast.ButtonState(fill, text, accent, 0.20)));
+        ApplyAction("Hover", 0.20);
+        ApplyAction("Pressed", 0.32);
+
+        void ApplyAction(string state, double strength)
+        {
+            var surface = highContrast ? pillSurface : OverviewContrast.ButtonState(pillSurface, text, accent, strength);
+            var outline = OverviewContrast.SelectionMarker(highContrast ? text : accent, pillSurface, surface);
+            SetLocalBrush(root, $"GlazeBarAction{state}Brush", ToColor(surface));
+            SetLocalBrush(root, $"GlazeBarAction{state}OutlineBrush", ToColor(outline));
+        }
     }
 
     private static void ApplyPanelGlassText(GlazeTheme glassText)

@@ -74,10 +74,18 @@ public sealed class SettingsDocument
 
     public int? DockSizePercent { get; set; }
 
+    public bool? DockMonochromeIcons { get; set; }
+
     public int? DockMaxWidthPercent { get; set; }
 
     /// <summary>Прозрачность меню «Пуск» в процентах (0–90).</summary>
     public int? StartMenuTransparency { get; set; }
+
+    public bool? TopBarMatte { get; set; }
+
+    public bool? DockMatte { get; set; }
+
+    public bool? StartMenuMatte { get; set; }
 
     public StartMenuPosition? StartMenuPosition { get; set; }
     public StartMenuEdge StartMenuEdge { get; set; }
@@ -179,8 +187,12 @@ public sealed class SettingsDocument
             TopBarTransparency = settings.TopBarTransparency,
             DockTransparency = settings.DockTransparency,
             DockSizePercent = settings.DockSizePercent,
+            DockMonochromeIcons = settings.DockMonochromeIcons,
             DockMaxWidthPercent = settings.DockMaxWidthPercent,
             StartMenuTransparency = settings.StartMenuTransparency,
+            TopBarMatte = settings.TopBarMatte,
+            DockMatte = settings.DockMatte,
+            StartMenuMatte = settings.StartMenuMatte,
             StartMenuPosition = settings.StartMenuPosition,
             StartMenuEdge = settings.StartMenuEdge,
             OverviewDesktopDrag = settings.OverviewDesktopDrag,
@@ -329,7 +341,9 @@ public static class SettingsDocumentMapper
             document.DockSizePercent ?? UserSettings.DefaultDockSizePercent,
             document.DockMaxWidthPercent ?? UserSettings.DefaultDockMaxWidthPercent,
             document.StartMenuPosition, document.OverviewDesktopDrag ?? true, document.EdgeDesktopDrag ?? true,
-            document.OverviewHints ?? false, document.StartMenuEdge);
+            document.OverviewHints ?? false, document.StartMenuEdge,
+            document.TopBarMatte ?? true, document.DockMatte ?? true, document.StartMenuMatte ?? true,
+            dockMonochromeIcons: document.DockMonochromeIcons ?? false);
         diagnostics = Array.Empty<string>();
         return true;
     }

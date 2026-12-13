@@ -18,6 +18,9 @@ namespace GlazeShell.App;
 public sealed partial class DockWindow
 {
     private readonly HashSet<FrameworkElement> _raisedDockTiles = [];
+    private readonly ConditionalWeakTable<DockArtworkMipMap, DockArtworkMipMap> _monochromeDockArtwork = new();
+    private bool _dockMonochromeIcons;
+    private global::Windows.UI.Color _dockIconInk;
     private readonly ConditionalWeakTable<WriteableBitmap, DockArtworkMipMap> _dockIconPixels = new();
     private readonly ConditionalWeakTable<FrameworkElement, CapturedDockArtwork> _fallbackArtwork = new();
     private readonly HashSet<FrameworkElement> _capturingArtwork = [];
@@ -108,12 +111,14 @@ public sealed partial class DockWindow
         // motion reaches exactly 1.0x. Motion no longer changes visual owners.
         for (var index = 0; index < ViewModel.Items.Count; index++)
         {
-            if (ViewModel.Items[index].IsSeparator ||
+            var item = ViewModel.Items[index];
+            if (item.IsSeparator ||
                 TileAt(index) is not { IsLoaded: true, Child: Grid content } tile) continue;
             foreach (var child in content.Children)
             {
                 if (child is FrameworkElement element)
-                    RenderAvailableDockArtwork(tile, element, viewport, side, topReserve);
+                    RenderAvailableDockArtwork(tile, element, viewport, side, topReserve,
+                        _dockMonochromeIcons && item.Kind == DockItemKind.Application);
             }
         }
         if (_artworkTargets.Count == 0)
@@ -185,25 +190,27 @@ public sealed partial class DockWindow
     private void OnArtworkElementChanged(DependencyObject sender, DependencyProperty property) =>
         QueueIdleArtworkRefresh();
     private void RenderAvailableDockArtwork(Border tile, FrameworkElement element, DrawingRect viewport,
-        int side, int topReserve)
+        int side, int topReserve, bool monochrome)
     {
         if (element is Image { Name: "ApplicationIcon", Visibility: Visibility.Visible,
                 Source: WriteableBitmap image })
         {
-            RenderDockArtwork(tile, element, _dockIconPixels.GetValue(image, ReadArtwork), viewport, side, topReserve);
+            RenderDockArtwork(tile, element, _dockIconPixels.GetValue(image, ReadArtwork), viewport, side, topReserve, monochrome);
         }
         else if (NeedsArtworkCapture(element))
         {
             if (TryGetCapturedArtwork(element, out var saved))
-                RenderDockArtwork(tile, element, saved, viewport, side, topReserve);
+                RenderDockArtwork(tile, element, saved, viewport, side, topReserve, monochrome);
             else
                 QueueFallbackArtwork(element);
         }
     }
 
     private void RenderDockArtwork(Border tile, FrameworkElement element, DockArtworkMipMap artwork,
-        DrawingRect viewport, int side, int topReserve)
+        DrawingRect viewport, int side, int topReserve, bool monochrome)
     {
+        if (monochrome)
+            artwork = _monochromeDockArtwork.GetValue(artwork, RecolorDockArtwork);
         var area = element.TransformToVisual(Root).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
         var scale = Math.Min(area.Width / artwork.Width, area.Height / artwork.Height);
         var width = artwork.Width * scale;
@@ -220,6 +227,13 @@ public sealed partial class DockWindow
             _frameMirrors.Add(element);
             _artworkTargets.Add(tile);
         }
+    }
+
+    private DockArtworkMipMap RecolorDockArtwork(DockArtworkMipMap artwork)
+    {
+        var source = artwork.SelectLevel(artwork.Width, artwork.Height);
+        return new DockArtworkMipMap(source.Width, source.Height,
+            MonochromeIcon.KeepRelief(source.Pixels, _dockIconInk.R, _dockIconInk.G, _dockIconInk.B));
     }
 
     private void WarmFallbackArtwork()

@@ -159,7 +159,7 @@ public static class SettingsCatalog
             "topBarTransparency",
             TransparencyPageId,
             "Прозрачность верхней панели",
-            "0 % — плотная заливка, 90 % — панель почти растворяется в рабочем столе.",
+            "0 % — плотная заливка, 90 % — максимум прозрачности для выбранной матовости.",
             ["прозрачность", "верхняя панель", "top bar", "transparency", "стекло", "фон"],
             SettingKind.Range,
             settings => (double)settings.TopBarTransparency,
@@ -172,10 +172,22 @@ public static class SettingsCatalog
             IsEnabledBy: "transparencyEnabled"),
 
         new(
+            "topBarMatte",
+            TransparencyPageId,
+            "Матовость",
+            "Матовая тонировка верхней панели и её всплывающих плашек.",
+            ["матовость", "верхняя панель", "календарь", "стекло", "frost"],
+            SettingKind.Toggle,
+            settings => settings.TopBarMatte,
+            (settings, value) => UserSettingsEditor.With(settings, topBarMatte: AsBool(value)),
+            [],
+            IsEnabledBy: "transparencyEnabled"),
+
+        new(
             "dockTransparency",
             TransparencyPageId,
             "Прозрачность нижней панели",
-            "0 % — плотная капсула, 90 % — dock почти сливается с рабочим столом.",
+            "0 % — плотная заливка, 90 % — максимум прозрачности для выбранной матовости.",
             ["прозрачность", "нижняя панель", "док", "dock", "transparency", "стекло", "фон"],
             SettingKind.Range,
             settings => (double)settings.DockTransparency,
@@ -188,10 +200,22 @@ public static class SettingsCatalog
             IsEnabledBy: "transparencyEnabled"),
 
         new(
+            "dockMatte",
+            TransparencyPageId,
+            "Матовость",
+            "Матовая тонировка нижней панели.",
+            ["матовость", "нижняя панель", "док", "dock", "frost"],
+            SettingKind.Toggle,
+            settings => settings.DockMatte,
+            (settings, value) => UserSettingsEditor.With(settings, dockMatte: AsBool(value)),
+            [],
+            IsEnabledBy: "transparencyEnabled"),
+
+        new(
             "startMenuTransparency",
             TransparencyPageId,
             "Прозрачность меню «Пуск»",
-            "0 % — плотное меню, 90 % — панель почти растворяется в рабочем столе.",
+            "0 % — плотная заливка, 90 % — максимум прозрачности для выбранной матовости.",
             ["прозрачность", "меню", "пуск", "start", "start menu", "transparency", "стекло", "фон"],
             SettingKind.Range,
             settings => (double)settings.StartMenuTransparency,
@@ -201,6 +225,18 @@ public static class SettingsCatalog
             [],
             Maximum: UserSettings.MaxTransparency,
             Unit: "%",
+            IsEnabledBy: "transparencyEnabled"),
+
+        new(
+            "startMenuMatte",
+            TransparencyPageId,
+            "Матовость",
+            "Матовая тонировка меню «Пуск».",
+            ["матовость", "пуск", "меню", "start", "frost"],
+            SettingKind.Toggle,
+            settings => settings.StartMenuMatte,
+            (settings, value) => UserSettingsEditor.With(settings, startMenuMatte: AsBool(value)),
+            [],
             IsEnabledBy: "transparencyEnabled"),
 
         // Dock.
@@ -230,6 +266,18 @@ public static class SettingsCatalog
             settings => settings.DockEnabled,
             (settings, value) => UserSettingsEditor.With(settings, dockEnabled: AsBool(value)),
             []),
+
+        new(
+            "dockMonochromeIcons",
+            DockPageId,
+            "Однотонные значки приложений",
+            "Подстраивает цвет значков под фон Dock, сохраняя их форму, детали и тени.",
+            ["док", "dock", "цвет", "значки", "иконки", "монохром"],
+            SettingKind.Toggle,
+            settings => settings.DockMonochromeIcons,
+            (settings, value) => UserSettingsEditor.With(settings, dockMonochromeIcons: AsBool(value)),
+            [],
+            IsEnabledBy: "dockEnabled"),
 
         new(
             "dockSizePercent",

@@ -32,6 +32,8 @@
             <SolidColorBrush x:Key="GlazeBarCardSelectedBrush" Color="#DDD6F1" />
             <SolidColorBrush x:Key="GlazeBarActionHoverBrush" Color="#EAE4F6" />
             <SolidColorBrush x:Key="GlazeBarActionPressedBrush" Color="#E1D9F3" />
+            <SolidColorBrush x:Key="GlazeBarActionHoverOutlineBrush" Color="#605C68" />
+            <SolidColorBrush x:Key="GlazeBarActionPressedOutlineBrush" Color="#37323F" />
             <SolidColorBrush x:Key="GlazeBarCardAccentBrush" Color="#5B3BE8" />
             <SolidColorBrush x:Key="GlazeBarTooltipFillBrush" Color="#F5F2FC" />
             <SolidColorBrush x:Key="GlazeBarTooltipTextBrush" Color="#201C28" />
@@ -71,11 +73,13 @@
                                         <VisualState x:Name="PointerOver">
                                             <VisualState.Setters>
                                                 <Setter Target="Highlight.Background" Value="{StaticResource GlazeBarActionHoverBrush}" />
+                                                <Setter Target="Highlight.BorderBrush" Value="{StaticResource GlazeBarActionHoverOutlineBrush}" />
                                             </VisualState.Setters>
                                         </VisualState>
                                         <VisualState x:Name="Pressed">
                                             <VisualState.Setters>
                                                 <Setter Target="Highlight.Background" Value="{StaticResource GlazeBarActionPressedBrush}" />
+                                                <Setter Target="Highlight.BorderBrush" Value="{StaticResource GlazeBarActionPressedOutlineBrush}" />
                                             </VisualState.Setters>
                                         </VisualState>
                                         <VisualState x:Name="Disabled">
