@@ -19,6 +19,8 @@ public sealed class PersistingSettingsManager : ISettingsManager
     private readonly IEventManager? _eventManager;
     private readonly PersistenceErrorReporter? _errorReporter;
     private readonly object _sync = new();
+    private readonly object _writeSync = new();
+    private UserSettings? _saved;
     private UserSettings _settings;
 
     public PersistingSettingsManager(
@@ -55,8 +57,8 @@ public sealed class PersistingSettingsManager : ISettingsManager
             _settings = settings;
         }
 
-        _eventManager?.Publish(new SettingsChanged(settings));
-        TrySave(settings);
+        try { _eventManager?.Publish(new SettingsChanged(settings)); }
+        finally { SaveLatest(); }
     }
 
     /// <summary>
@@ -75,15 +77,26 @@ public sealed class PersistingSettingsManager : ISettingsManager
         return result;
     }
 
-    private void TrySave(UserSettings settings)
+    private void SaveLatest()
     {
-        try
+        Exception? failure = null;
+        lock (_writeSync)
         {
-            _store.SaveSettings(settings);
+            // A UI subscriber can apply a second setting while the first change is
+            // being published. Save the current snapshot, never the older outer one.
+            var latest = GetSettings();
+            if (ReferenceEquals(latest, _saved)) return;
+            try
+            {
+                _store.SaveSettings(latest);
+                _saved = latest;
+            }
+            catch (Exception exception) when (exception is PersistenceException or IOException or UnauthorizedAccessException)
+            {
+                failure = exception;
+            }
         }
-        catch (Exception exception) when (exception is PersistenceException or IOException or UnauthorizedAccessException)
-        {
-            _errorReporter?.Invoke("The user settings could not be saved.", exception);
-        }
+
+        if (failure is not null) _errorReporter?.Invoke("The user settings could not be saved.", failure);
     }
 }

@@ -90,6 +90,7 @@ public sealed partial class TopBarWindow : Window
 
     /// <summary>Скрывать ли панель, пока активно окно Glaze Shell (настройка этапа 4).</summary>
     private bool _hideInOwnProcess;
+    private GlazeShell.Core.Models.UserSettings _lastTopBarSettings;
 
     /// <summary>
     /// Разрешено ли полосе закрываться при открытом «Центре управления» (настройка
@@ -143,7 +144,8 @@ public sealed partial class TopBarWindow : Window
         _themes = themes ?? throw new ArgumentNullException(nameof(themes));
         _owner = owner ?? throw new ArgumentNullException(nameof(owner));
         _monitorTarget = new ShellMonitorTarget(monitors);
-        _hideInOwnProcess = settings.GetSettings().HidePanelsInGlazeShell;
+        _lastTopBarSettings = settings.GetSettings();
+        _hideInOwnProcess = _lastTopBarSettings.HidePanelsInGlazeShell;
         _topBarHidesWithQuickSettings = settings.GetSettings().TopBarHidesWithQuickSettings;
 
         ViewModel = new TopBarViewModel(
@@ -1190,6 +1192,7 @@ public sealed partial class TopBarWindow : Window
         }
 
         UpdateForegroundState();
+        ObserveBarUnderlay();
         var bounds = new PixelRect(_screenLeft, _screenTop, _screenWidth, (int)Math.Round(BarHeight * _scale));
         var foreground = _foregroundHwnd;
         _autoHide = (_ownForeground && _hideInOwnProcess) ||
@@ -2628,7 +2631,8 @@ public sealed partial class TopBarWindow : Window
     private void ApplyPanelTheme()
     {
         var panel = OpenPanel();
-        _themes.ApplyFromSettings(Root, panel);
+        _themes.ApplyFromSettings(Root, panel, popupGlassAvailable: _backdrop?.HasGlass == true,
+            barUnderlay: _barUnderlay, barLightTone: _barLightTone);
         if (ReferenceEquals(panel, CalendarPanel))
             ThemeApplicator.ApplyPopoverChildPalette(CalendarPanel, PlannerPane);
     }
@@ -2769,17 +2773,27 @@ public sealed partial class TopBarWindow : Window
             return;
         }
 
-        ApplyPanelTheme();
-        ApplyBackdrop();
-        _networkPanel?.RefreshBackdrop();
-        _bluetoothPanel?.RefreshBackdrop();
-        RefreshUtilityPanels();
+        var prior = _lastTopBarSettings;
+        _lastTopBarSettings = changed.Settings;
+        var impact = Core.Settings.SettingsImpacts.Between(prior, changed.Settings);
+        if ((impact & (Core.Settings.SettingsImpact.TopBarMaterial | Core.Settings.SettingsImpact.Motion)) != 0)
+        {
+            ApplyPanelTheme();
+            ApplyBackdrop();
+            _networkPanel?.RefreshBackdrop();
+            _bluetoothPanel?.RefreshBackdrop();
+            RefreshUtilityPanels();
+        }
         _hideInOwnProcess = changed.Settings.HidePanelsInGlazeShell;
         _topBarHidesWithQuickSettings = changed.Settings.TopBarHidesWithQuickSettings;
         ViewModel.ShowVolumeCount = changed.Settings.TopBarVolumePercent;
         ViewModel.ShowAppIcons = changed.Settings.GlanceAppIcons;
         ViewModel.DeviceRowLimit = changed.Settings.TopBarDeviceRowLimit;
-        _ = DispatcherQueue.TryEnqueue(() => UpdateOverlayBounds());
+        if (prior.TopBarVolumePercent != changed.Settings.TopBarVolumePercent ||
+            prior.TopBarDeviceRowLimit != changed.Settings.TopBarDeviceRowLimit ||
+            prior.TopBarHidesWithQuickSettings != changed.Settings.TopBarHidesWithQuickSettings ||
+            impact.HasFlag(Core.Settings.SettingsImpact.TopBarMaterial))
+            QueueOverlayBoundsUpdate();
     }
 
     /// <summary>
@@ -2805,11 +2819,9 @@ public sealed partial class TopBarWindow : Window
         if (_backdropKey == key) return false;
         _backdropKey = key;
 
-        var previous = _backdrop;
-        SystemBackdrop = null;
-        previous?.Dispose();
-        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar) as PanelBackdrop;
-        SystemBackdrop = _backdrop;
+        var prior = _backdrop;
+        _backdrop = _themes.ReconcilePanelBackdrop(this, PanelSurface.TopBar, materialChanged: QueueGlassTextRefresh);
+        if (!ReferenceEquals(prior, _backdrop)) QueueGlassTextRefresh();
         return true;
     }
 }

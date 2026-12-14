@@ -128,13 +128,23 @@ public sealed partial class StartMenuWindow : Window
         Root.Loaded += (_, _) => RefreshAppearance();
         Root.SizeChanged += (_, _) => QueueArrangedRegion();
 
-        _settingsChanged = events.Subscribe<SettingsChanged>(_ =>
+        var lastSettings = settings.GetSettings();
+        _settingsChanged = events.Subscribe<SettingsChanged>(changed =>
         {
-            if (IsShown) RefreshAppearance();
-            if (PinnedButton.IsChecked == true)
+            void Refresh()
             {
-                ApplyFilter(SearchBox.Text);
+                if (_closed) return;
+                var prior = lastSettings;
+                var current = settings.GetSettings();
+                lastSettings = current;
+                var impact = Core.Settings.SettingsImpacts.Between(prior, current);
+                if (IsShown && (impact & (Core.Settings.SettingsImpact.StartMaterial | Core.Settings.SettingsImpact.Motion)) != 0)
+                    RefreshAppearance();
+                if (PinnedButton.IsChecked == true && !prior.DockPinnedApps.SequenceEqual(current.DockPinnedApps, StringComparer.OrdinalIgnoreCase))
+                    ApplyFilter(SearchBox.Text);
             }
+            if (DispatcherQueue.HasThreadAccess) Refresh();
+            else _ = DispatcherQueue.TryEnqueue(Refresh);
         });
 
         _animation = new UiFrameLoop(DispatcherQueue, RenderAnimation);
@@ -1047,12 +1057,13 @@ public sealed partial class StartMenuWindow : Window
         if (_backdropKey != key)
         {
             _backdropKey = key;
-            var previous = _backdrop;
-            _backdrop = null;
-            SystemBackdrop = null;
-            previous?.Dispose();
-            _backdrop = _themes.CreatePanelBackdrop(PanelSurface.StartMenu, _panelTint, OnMaterialChanged) as PanelBackdrop;
-            SystemBackdrop = _backdrop;
+            if (!_themes.TransparencyEnabled || _themes.HighContrast)
+            {
+                _materialFade?.Stop();
+                _materialFade = null;
+                _panelFill.Color = _panelTint;
+            }
+            _backdrop = _themes.ReconcilePanelBackdrop(this, PanelSurface.StartMenu, _panelTint, OnMaterialChanged);
         }
         _backdrop?.UpdateTint(_panelTint);
         UpdatePanelFill();

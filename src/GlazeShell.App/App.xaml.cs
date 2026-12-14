@@ -7,6 +7,7 @@ using GlazeShell.Core.Diagnostics;
 using GlazeShell.Core.Discovery;
 using GlazeShell.Core.Events;
 using GlazeShell.Core.Interfaces;
+using GlazeShell.Core.Settings;
 using GlazeShell.Core.Persistence;
 using GlazeShell.Core.Recovery;
 using GlazeShell.Core.Services;
@@ -411,7 +412,7 @@ public partial class App : Application
         {
             if (_settingsWindow is null)
             {
-                _settingsWindow = new SettingsWindow(settingsManager, eventManager, themeApplicator);
+                _settingsWindow = new SettingsWindow(settingsManager, eventManager, themeApplicator, discovery);
 
                 _settingsWindow.Closed += (_, _) => _settingsWindow = null;
                 _settingsWindow.Activate();
@@ -496,6 +497,8 @@ public partial class App : Application
             }
         }
 
+        void UpdateDesktopDockBounds() => _desktopLayer?.UpdateDockBounds(_dock?.OverviewBounds);
+
         void ApplyDock(bool enabled)
         {
             if (enabled)
@@ -518,7 +521,8 @@ public partial class App : Application
                     _dock.WindowPreviewInvoked += OnDockWindowPreviewInvoked;
                     _dock.SetTaskViewHidden(_taskViewVisible);
                     _dock.SetOverviewVisible(_windowOverviewVisible && !_taskViewVisible);
-                    _dock.BoundsChanged += () => _desktopLayer?.UpdateDockBounds(_dock?.OverviewBounds);
+                    _dock.BoundsChanged -= UpdateDesktopDockBounds;
+                    _dock.BoundsChanged += UpdateDesktopDockBounds;
                 }
             }
             else
@@ -527,6 +531,7 @@ public partial class App : Application
                 {
                     _dock.StartRequested -= OnDockStartRequested;
                     _dock.WindowPreviewInvoked -= OnDockWindowPreviewInvoked;
+                    _dock.BoundsChanged -= UpdateDesktopDockBounds;
                 }
 
                 _dock?.Close();
@@ -791,8 +796,7 @@ public partial class App : Application
             ApplyTaskbarReplacement(IsShellUiActive);
 
             ApplyDesktopLayer(!_safeMode && current.GlazeDesktopLayerEnabled);
-            _desktopLayer?.UpdateAppearance(current.TopBarEnabled, current.DockEnabled);
-            _desktopLayer?.UpdateDockBounds(_dock?.OverviewBounds);
+            RefreshDesktopAppearance(current);
             if (!_safeMode) ApplyAppSwitcher(current.AltTabSwitcherEnabled || IsShellUiActive,
                 replaceAltTab: current.AltTabSwitcherEnabled);
             ApplySystemMenuReplacement(IsShellUiActive, _replaceTaskbar, _appSwitcher is not null);
@@ -819,6 +823,12 @@ public partial class App : Application
             UpdateSearchHotkey();
         }
 
+        void RefreshDesktopAppearance(Core.Models.UserSettings current)
+        {
+            _desktopLayer?.UpdateAppearance(current.TopBarEnabled, current.DockEnabled, SettingsImpacts.HideDesktopIcons(current));
+            UpdateDesktopDockBounds();
+        }
+
         _applyUiMode = ApplyUiMode;
         ApplyUiMode();
         ApplySystemAppearance();
@@ -828,12 +838,18 @@ public partial class App : Application
         RegisterRecoveryHotkey(settings);
         StartWatchdog();
 
+        var appliedSettings = settingsManager.GetSettings();
         _settingsChangedSubscription = eventManager.Subscribe<SettingsChanged>(
-            changed => RunOnUiThread(() =>
+            _ => RunOnUiThread(() =>
             {
-                ApplyUiMode();
-                ApplySystemAppearance();
-                RegisterRecoveryHotkey(changed.Settings);
+                var current = settingsManager.GetSettings();
+                var impact = SettingsImpacts.Between(appliedSettings, current);
+                appliedSettings = current;
+                if (impact.HasFlag(SettingsImpact.ShellIntegration)) ApplyUiMode();
+                else if ((impact & (SettingsImpact.Palette | SettingsImpact.DesktopIcons | SettingsImpact.Motion)) != 0)
+                    RefreshDesktopAppearance(current);
+                if (impact.HasFlag(SettingsImpact.WindowsAppearance)) ApplySystemAppearance();
+                if (impact.HasFlag(SettingsImpact.Recovery)) RegisterRecoveryHotkey(current);
             }));
 
         if (_safeMode)

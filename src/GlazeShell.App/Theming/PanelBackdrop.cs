@@ -21,7 +21,7 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
     private global::Windows.UI.Composition.Compositor? _nativeCompositor;
     private global::Windows.UI.Composition.CompositionColorBrush? _nativeBrush;
     private Color _tint;
-    private readonly double _tintOpacity;
+    private double _tintOpacity;
     private readonly bool _bindClientBrushFirst;
     private readonly Action<SystemBackdropState>? _reportState;
     private SystemBackdropState? _lastState;
@@ -60,8 +60,29 @@ public sealed class PanelBackdrop : SystemBackdrop, IDisposable
         if (_tint == tint) return;
         _tint = tint;
         if (_controller is not { } controller) return;
-        controller.TintColor = tint;
-        controller.FallbackColor = FallbackTint;
+        try
+        {
+            controller.TintColor = tint;
+            controller.FallbackColor = FallbackTint;
+        }
+        catch (System.Runtime.InteropServices.COMException exception)
+        {
+            System.Diagnostics.Trace.WriteLine($"GlazeShell.PanelBackdrop: could not update the acrylic color: {exception.Message}");
+        }
+    }
+
+    internal void UpdateMaterial(Color tint, double opacity)
+    {
+        UpdateTint(tint);
+        opacity = Math.Clamp(opacity, 0, 1);
+        if (_tintOpacity == opacity) return;
+        _tintOpacity = opacity;
+        if (_controller is not { } controller) return;
+        try { controller.LuminosityOpacity = (float)(opacity * 0.12); }
+        catch (System.Runtime.InteropServices.COMException exception)
+        {
+            System.Diagnostics.Trace.WriteLine($"GlazeShell.PanelBackdrop: could not update the acrylic opacity: {exception.Message}");
+        }
     }
 
     /// <summary>Поддерживает ли система Acrylic за окном.</summary>

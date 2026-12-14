@@ -221,9 +221,11 @@ public sealed partial class QuickAccessWindow : Window
         }
         _backdropKey = key;
 
-        // The native client is clear; this panel's own tint/opacity comes from the XAML palette.
-        if (_backdrop is not { UsesClientGlass: true } || key.Transparency < 0)
-            ReplaceShelfBackdrop();
+        if (key.Transparency < 0) ApplyShelfPalette();
+        _backdrop = _themes.ReconcilePanelBackdrop(this, PanelSurface.TopBar, materialChanged: () =>
+        {
+            _ = DispatcherQueue.TryEnqueue(ApplyShelfPalette);
+        }, bindClientBrushFirst: true);
         ApplyShelfPalette();
     }
 

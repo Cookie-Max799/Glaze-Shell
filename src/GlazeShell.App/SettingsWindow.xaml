@@ -124,7 +124,7 @@
                 </Button>
             </Grid>
 
-            <Grid Grid.Row="2">
+            <Grid x:Name="SettingsPageBody" Grid.Row="2">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
@@ -151,10 +151,24 @@
                     </StackPanel>
                 </Border>
 
-                <ScrollViewer Grid.Row="1"
+                <ScrollViewer x:Name="SettingsPageScroll" Grid.Row="1"
                     HorizontalScrollBarVisibility="Disabled"
                     VerticalScrollBarVisibility="Auto">
-                    <ItemsControl ItemsSource="{x:Bind ViewModel.Settings}">
+                    <StackPanel>
+                    <Border Margin="0,0,0,10" Padding="18,14" CornerRadius="12"
+                            Background="{StaticResource GlazeElevatedBrush}"
+                            Visibility="{x:Bind ViewModel.ShowDockGroupEditor, Mode=OneWay}">
+                        <StackPanel Spacing="6">
+                            <TextBlock FontSize="15" FontWeight="SemiBold" Text="Нижние плашки: приложения и папки" />
+                            <TextBlock FontSize="12.5" TextWrapping="Wrap"
+                                       Text="Назови группы, выбери сторону Dock и добавь приложения или папки." />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Click="OnEditDockGroupsClick" Content="Создать или настроить плашку" />
+                                <Button Click="OnAddDownloadsShelfClick" Content="Добавить «Загрузки»" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                    <ItemsControl ItemsSource="{x:Bind ViewModel.Settings, Mode=OneWay}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="p:SettingRowViewModel">
                                 <Border
@@ -249,6 +263,7 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
+                    </StackPanel>
                 </ScrollViewer>
 
                 <TextBlock

@@ -165,7 +165,8 @@ public sealed class ThemeApplicator
     /// он бывает противоположен фону под полосой, и подписи панели выбираются отдельно.
     /// </param>
     public void ApplyFromSettings(FrameworkElement root, FrameworkElement? panel, PanelSurface surface = PanelSurface.TopBar,
-        GlassBackdrop? backdropSample = null, bool? popupGlassAvailable = null)
+        GlassBackdrop? backdropSample = null, bool? popupGlassAvailable = null,
+        GlassBackdrop? barUnderlay = null, bool? barLightTone = null)
     {
         var settings = _settings.GetSettings();
         var system = SystemAccessibilityProvider.GetInfo();
@@ -176,7 +177,7 @@ public sealed class ThemeApplicator
 
         Apply(root, panel, settings.ThemeMode, settings.AccentId, settings.BaseColorId, settings.TransparencyEnabled, settings.TopBarTransparency, settings.DockTransparency, settings.StartMenuTransparency,
             settings.TopBarMatte, settings.DockMatte, settings.StartMenuMatte, accessibility, system.Palette,
-            surface, backdropSample, popupGlassAvailable);
+            surface, backdropSample, popupGlassAvailable, barUnderlay, barLightTone);
     }
 
     /// <summary>
@@ -245,7 +246,7 @@ public sealed class ThemeApplicator
         SystemAccessibilityPalette palette,
         PanelSurface surface = PanelSurface.TopBar,
         GlassBackdrop? backdropSample = null,
-        bool? popupGlassAvailable = null)
+        bool? popupGlassAvailable = null, GlassBackdrop? barUnderlay = null, bool? barLightTone = null)
     {
         var light = ThemeModeResolver.Resolve(mode, SystemUsesLightTheme()) == ThemeMode.Light;
 
@@ -305,8 +306,7 @@ public sealed class ThemeApplicator
             // Фон читается по области той поверхности, для которой собираются подписи:
             // под полосой и под раскрытым popover он разный, и общая схема на окно
             // делала часть подписей нечитаемой.
-            var barSample = backdropAvailable && pillBrush is not null
-                ? ReadSurface(root, SurfaceProbe.BelowTopBar) : null;
+            var barSample = backdropAvailable && pillBrush is not null ? barUnderlay : null;
             var sample = !backdropAvailable || panel is null ? null : backdropSample ??
                 (panel != root ? ReadSurface(panel, SurfaceProbe.Panel) : null);
             var panelLuminance = !backdropAvailable || panel is null ? null :
@@ -336,17 +336,22 @@ public sealed class ThemeApplicator
             }
             if (pillBrush is not null)
             {
-                var barLuminance = backdropAvailable
+                var barGlassAvailable = backdropAvailable && popupGlassAvailable != false;
+                if (!barGlassAvailable) barSample = null;
+                var barLuminance = barGlassAvailable
                     ? barSample?.Average.RelativeLuminance ?? DesktopWallpaper.Luminance : null;
-                var barTheme = CorePalette.ResolveInsetTheme(coreTheme, baseColorId, accentId, barLuminance);
-                var barPaint = ResolvePanelPaint(barTheme, topBarAlpha, barLuminance, barSample);
-                var barColor = barPaint.Theme.Glass.WithAlpha(barPaint.Opacity);
+                var lightBar = barGlassAvailable
+                    ? barLightTone ?? TopBarMaterial.PickLight(coreTheme.IsLight, null, barLuminance)
+                    : coreTheme.IsLight;
+                var barTheme = lightBar == coreTheme.IsLight ? coreTheme : CorePalette.Create(lightBar, baseColorId, accentId, 0);
+                var barColor = TopBarMaterial.Backing(barTheme, topBarTransparency, topBarMatte, barGlassAvailable);
                 SetLocalBrush(root, TopBarGlassKey, ToColor(barColor));
                 var behindPills = barSample?.Under(barColor);
-                var luminance = backdropAvailable
-                    ? behindPills?.Average.RelativeLuminance ?? DesktopWallpaper.Luminance : null;
-                var pillTheme = CorePalette.ResolveInsetTheme(coreTheme, baseColorId, accentId, luminance);
-                var pillAlpha = backdropAvailable ? GlazePalette.SurfaceAlphaFor(topBarTransparency) : byte.MaxValue;
+                var luminance = barGlassAvailable ? behindPills?.Average.RelativeLuminance ?? barLuminance : null;
+                var pillTheme = barTheme;
+                var clearPillAlpha = GlazePalette.SurfaceAlphaFor(topBarTransparency);
+                var pillAlpha = !barGlassAvailable ? byte.MaxValue :
+                    topBarMatte ? (byte)(clearPillAlpha + (255 - clearPillAlpha) / 7) : clearPillAlpha;
                 var pillBase = pillTheme with { Glass = CorePalette.InsetSurface(pillTheme) };
                 var pillPaint = behindPills?.Resolve(pillBase, pillAlpha) ??
                     CorePalette.ResolveReadingSurface(pillBase, pillAlpha, luminance, compactPopup: false);
@@ -437,6 +442,37 @@ public sealed class ThemeApplicator
             return null;
         }
 
+        var (tint, transparency) = PanelMaterial(surface, tintOverride);
+        return new PanelBackdrop(tint, 1 - transparency / 100.0, state =>
+        {
+            _materialLog?.Write(GlazeShell.Infrastructure.Logging.GlazeLogLevel.Information,
+                "Acrylic", $"{surface}: {state} (transparency {transparency}%).");
+            materialChanged?.Invoke();
+        }, bindClientBrushFirst);
+    }
+
+    internal PanelBackdrop? ReconcilePanelBackdrop(Window window, PanelSurface surface, Color? tintOverride = null,
+        Action? materialChanged = null, bool bindClientBrushFirst = false)
+    {
+        if (window.SystemBackdrop is PanelBackdrop current)
+        {
+            if (!HighContrast && TransparencyEnabled)
+            {
+                var (tint, transparency) = PanelMaterial(surface, tintOverride);
+                current.UpdateMaterial(tint, 1 - transparency / 100.0);
+                return current;
+            }
+            window.SystemBackdrop = null;
+            current.Dispose();
+            return null;
+        }
+        var next = CreatePanelBackdrop(surface, tintOverride, materialChanged, bindClientBrushFirst) as PanelBackdrop;
+        if (next is not null) window.SystemBackdrop = next;
+        return next;
+    }
+
+    private (Color Tint, int Transparency) PanelMaterial(PanelSurface surface, Color? tintOverride)
+    {
         var light = ThemeModeResolver.Resolve(Mode, SystemUsesLightTheme()) == ThemeMode.Light;
         var transparency = Math.Clamp(
             surface switch
@@ -453,15 +489,7 @@ public sealed class ThemeApplicator
         // а не альфа-канал краски.
         var theme = GlazePalette.Create(light, BaseColorId, AccentId, 0);
         var tint = tintOverride ?? theme.Glass;
-        var opacity = 1 - (transparency / 100.0);
-
-        return new PanelBackdrop(Color.FromArgb(0xFF, tint.R, tint.G, tint.B), opacity,
-            state =>
-            {
-                _materialLog?.Write(GlazeShell.Infrastructure.Logging.GlazeLogLevel.Information,
-                    "Acrylic", $"{surface}: {state} (transparency {transparency}%).");
-                materialChanged?.Invoke();
-            }, bindClientBrushFirst);
+        return (Color.FromArgb(0xFF, tint.R, tint.G, tint.B), transparency);
     }
 
     private static GlassBackdrop? ReadSurface(FrameworkElement root, SurfaceProbe surface)

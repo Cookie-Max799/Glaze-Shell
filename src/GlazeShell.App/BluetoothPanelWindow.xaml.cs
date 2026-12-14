@@ -77,13 +77,13 @@ public sealed partial class BluetoothPanelWindow : Window
             presenter.IsAlwaysOnTop = true;
         }
 
-        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar) as PanelBackdrop;
+        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar, materialChanged: QueueBackdropPalette) as PanelBackdrop;
         SystemBackdrop = _backdrop;
         _backdropKey = _themes.GetTopBarMaterialKey();
 
         // Схема подписей читается по фону под панелью, а он известен только после показа
         // и раскладки: до этого ActualWidth ещё нулевой.
-        Root.Loaded += (_, _) => _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
+        Root.Loaded += (_, _) => ApplyBackdropPalette();
 
         // Панель забирает фокус при показе, поэтому любой клик вне её — по рабочему столу,
         // верхней панели или приложению — уводит фокус. Таймер замечает это и закрывает
@@ -107,16 +107,21 @@ public sealed partial class BluetoothPanelWindow : Window
             return;
         }
 
-        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
+        ApplyBackdropPalette();
         var key = _themes.GetTopBarMaterialKey();
         if (_backdropKey == key) return;
         _backdropKey = key;
 
-        var previous = _backdrop;
-        SystemBackdrop = null;
-        previous?.Dispose();
-        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar) as PanelBackdrop;
-        SystemBackdrop = _backdrop;
+        _backdrop = _themes.ReconcilePanelBackdrop(this, PanelSurface.TopBar, materialChanged: QueueBackdropPalette);
+        ApplyBackdropPalette();
+    }
+
+    private void QueueBackdropPalette() => _ = DispatcherQueue.TryEnqueue(ApplyBackdropPalette);
+
+    private void ApplyBackdropPalette()
+    {
+        if (!_closed) _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample,
+            popupGlassAvailable: _backdrop?.HasGlass == true);
     }
 
     /// <summary>
@@ -258,7 +263,7 @@ public sealed partial class BluetoothPanelWindow : Window
         Activate();
         OverlayWindow.ActivateForInput(hwnd);
         _dismissTimer?.Start();
-        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
+        ApplyBackdropPalette();
 
         _openVersion = version;
         SetMessage(null);
@@ -296,7 +301,7 @@ public sealed partial class BluetoothPanelWindow : Window
             device.CanPair ? "Нажмите для сопряжения" : "Включите режим сопряжения на устройстве")).ToList();
         _loading = false;
         RefreshControls();
-        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
+        ApplyBackdropPalette();
     }
 
     private sealed record DeviceRow(BluetoothPanelDevice Device, string Name, string Status)

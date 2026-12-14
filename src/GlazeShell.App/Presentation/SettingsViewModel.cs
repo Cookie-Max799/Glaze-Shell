@@ -102,6 +102,7 @@ public sealed class SettingRowViewModel : INotifyPropertyChanged, IDisposable
         get => _value is double number ? number : 0;
         set
         {
+            if (_suppress) return;
             if (_value is double number && Math.Abs(number - value) < double.Epsilon)
             {
                 return;
@@ -138,7 +139,7 @@ public sealed class SettingRowViewModel : INotifyPropertyChanged, IDisposable
         get => _value is true;
         set
         {
-            if (_value is true == value)
+            if (_suppress || _value is true == value)
             {
                 return;
             }
@@ -186,14 +187,30 @@ public sealed class SettingRowViewModel : INotifyPropertyChanged, IDisposable
     /// </summary>
     public void Refresh(object? value)
     {
+        if (_pendingRangeValue is not null || Equals(_value, value)) return;
         _suppress = true;
-        _value = value;
-        OnPropertyChanged(nameof(ToggleValue));
-        OnPropertyChanged(nameof(SelectedChoice));
-        OnPropertyChanged(nameof(TextValue));
-        OnPropertyChanged(nameof(RangeValue));
-        OnPropertyChanged(nameof(RangeLabel));
-        _suppress = false;
+        try
+        {
+            _value = value;
+            NotifyValue();
+        }
+        finally { _suppress = false; }
+    }
+
+    internal void CancelPendingRange() => _pendingRangeValue = null;
+
+    private void NotifyValue()
+    {
+        switch (_definition.Kind)
+        {
+            case SettingKind.Toggle: OnPropertyChanged(nameof(ToggleValue)); break;
+            case SettingKind.Choice: OnPropertyChanged(nameof(SelectedChoice)); break;
+            case SettingKind.Text: OnPropertyChanged(nameof(TextValue)); break;
+            case SettingKind.Range:
+                OnPropertyChanged(nameof(RangeValue));
+                OnPropertyChanged(nameof(RangeLabel));
+                break;
+        }
     }
 
     /// <summary>
@@ -208,14 +225,10 @@ public sealed class SettingRowViewModel : INotifyPropertyChanged, IDisposable
 
     private void Set(object newValue)
     {
-        if (_apply(_definition, newValue))
+        if (_apply(_definition, newValue) && !Equals(_value, newValue))
         {
             _value = newValue;
-            OnPropertyChanged(nameof(ToggleValue));
-            OnPropertyChanged(nameof(SelectedChoice));
-            OnPropertyChanged(nameof(TextValue));
-            OnPropertyChanged(nameof(RangeValue));
-            OnPropertyChanged(nameof(RangeLabel));
+            NotifyValue();
         }
     }
 
@@ -280,6 +293,11 @@ public sealed class SettingsViewModel : INotifyPropertyChanged, IDisposable
     private readonly ISettingsManager _settings;
     private readonly IDisposable _settingsChanged;
     private readonly List<SettingRowViewModel> _allRows = [];
+    private readonly Dictionary<string, SettingDefinition> _definitions;
+    private readonly Dictionary<string, SettingRowViewModel> _rows;
+    private readonly Dictionary<string, SettingRowViewModel[]> _pageRows;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueue? _ui = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+    private bool _disposed;
     private SettingsPageItemViewModel? _selectedPage;
     private string _searchText = string.Empty;
     private string _emptyHint = "На этой странице нет настроек.";
@@ -297,8 +315,15 @@ public sealed class SettingsViewModel : INotifyPropertyChanged, IDisposable
             _allRows.Add(new SettingRowViewModel(definition, definition.Read(_settings.GetSettings()), Apply));
         }
 
-        Settings = new ObservableCollection<SettingRowViewModel>();
-        _settingsChanged = events.Subscribe<SettingsChanged>(_ => ReloadFromSettings());
+        _definitions = SettingsCatalog.All.ToDictionary(definition => definition.Id, StringComparer.Ordinal);
+        _rows = _allRows.ToDictionary(row => row.Id, StringComparer.Ordinal);
+        _pageRows = Pages.ToDictionary(page => page.Id,
+            page => SettingsCatalog.ForPage(page.Id).Select(definition => _rows[definition.Id]).ToArray(), StringComparer.Ordinal);
+        _settingsChanged = events.Subscribe<SettingsChanged>(changed =>
+        {
+            if (_ui is { HasThreadAccess: false }) _ = _ui.TryEnqueue(ReloadFromSettings);
+            else ReloadFromSettings();
+        });
 
         _selectedPage = Pages.FirstOrDefault();
         ApplyFilter();
@@ -310,7 +335,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged, IDisposable
     public ObservableCollection<SettingsPageItemViewModel> Pages { get; }
 
     /// <summary>Настройки, показанные в панели, — уже отфильтрованные под поиск.</summary>
-    public ObservableCollection<SettingRowViewModel> Settings { get; }
+    public IReadOnlyList<SettingRowViewModel> Settings { get; private set; } = [];
 
     public SettingsPageItemViewModel? SelectedPage
     {
@@ -323,9 +348,13 @@ public sealed class SettingsViewModel : INotifyPropertyChanged, IDisposable
                 ApplyFilter();
                 OnPropertyChanged(nameof(SelectedPage));
                 OnPropertyChanged(nameof(SelectedPageTitle));
+                OnPropertyChanged(nameof(ShowDockGroupEditor));
             }
         }
     }
+
+    public bool ShowDockGroupEditor => (_selectedPage?.Id is SettingsCatalog.DockPageId or SettingsCatalog.DockGroupsPageId) &&
+        string.IsNullOrWhiteSpace(_searchText);
 
     public string SelectedPageTitle => _selectedPage?.Title ?? "Настройки";
 
@@ -339,6 +368,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged, IDisposable
                 _searchText = value ?? string.Empty;
                 ApplyFilter();
                 OnPropertyChanged(nameof(SearchText));
+                OnPropertyChanged(nameof(ShowDockGroupEditor));
             }
         }
     }
@@ -359,6 +389,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
 
+        foreach (var row in _pageRows[_selectedPage.Id]) row.CancelPendingRange();
         var reset = SettingsCatalog.Reset(_settings.GetSettings(), _selectedPage.Id);
         _settings.SetSettings(reset);
         ReloadFromSettings();
@@ -366,6 +397,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged, IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         _settingsChanged.Dispose();
 
         foreach (var row in _allRows)
@@ -393,7 +425,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged, IDisposable
         }
 
         _settings.SetSettings(updated);
-        RefreshEnabledStates();
         return true;
     }
 
@@ -415,18 +446,19 @@ public sealed class SettingsViewModel : INotifyPropertyChanged, IDisposable
                 continue;
             }
 
-            var controller = SettingsCatalog.All.FirstOrDefault(item => item.Id == controllerId);
+            var controller = _definitions.GetValueOrDefault(controllerId);
             row.IsEnabled = controller?.Read(settings) is not false;
         }
     }
 
     private void ReloadFromSettings()
     {
+        if (_disposed) return;
         var settings = _settings.GetSettings();
 
         foreach (var row in _allRows)
         {
-            var definition = SettingsCatalog.All.First(item => item.Id == row.Id);
+            var definition = _definitions[row.Id];
             row.Refresh(definition.Read(settings));
         }
 
@@ -443,19 +475,13 @@ public sealed class SettingsViewModel : INotifyPropertyChanged, IDisposable
         var query = _searchText.Trim();
         var searching = query.Length > 0;
 
-        IEnumerable<SettingRowViewModel> rows = searching
-            ? SettingsCatalog.Search(query)
-                .Select(definition => _allRows.First(row => row.Id == definition.Id))
-            : _selectedPage is null
-                ? []
-                : SettingsCatalog.ForPage(_selectedPage.Id)
-                    .Select(definition => _allRows.First(row => row.Id == definition.Id));
-
-        Settings.Clear();
-
-        foreach (var row in rows)
+        var rows = searching
+            ? SettingsCatalog.Search(query).Select(definition => _rows[definition.Id]).ToArray()
+            : _selectedPage is null ? [] : _pageRows[_selectedPage.Id];
+        if (!Settings.SequenceEqual(rows))
         {
-            Settings.Add(row);
+            Settings = rows;
+            OnPropertyChanged(nameof(Settings));
         }
 
         _emptyHint = searching

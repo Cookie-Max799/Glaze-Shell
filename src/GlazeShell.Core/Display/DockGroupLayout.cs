@@ -1,0 +1,65 @@
+using GlazeShell.Core.Models;
+
+namespace GlazeShell.Core.Display;
+
+public readonly record struct DockGroupSlot(int X, int Bottom, int Width)
+{
+    public bool Contains(int x, int y, int visibleHeight) =>
+        x >= X && x < X + Width && y >= Bottom - visibleHeight && y < Bottom;
+}
+
+public readonly record struct DockGroupPage(int First, int Count, int Page, int Pages, int StartX,
+    int Bottom, int Width, int Gap, DockGroupSlot? Pager)
+{
+    public DockGroupSlot SlotAt(int index) => new(StartX + index * (Width + Gap), Bottom, Width);
+}
+
+public static class DockGroupLayout
+{
+    public static DockGroupSlot? Fit(MonitorBounds screen, MonitorBounds work, int dockLeft,
+        int dockWidth, int dockArtworkReserve, double scale, DockGroupSide side) =>
+        Pack(screen, work, dockLeft, dockWidth, dockArtworkReserve, scale, side, 1, 0)?.SlotAt(0);
+
+    public static DockGroupPage? Pack(MonitorBounds screen, MonitorBounds work, int dockLeft,
+        int dockWidth, int dockArtworkReserve, double scale, DockGroupSide side, int count, int requestedPage)
+    {
+        if (dockWidth <= 0 || count <= 0 || !double.IsFinite(scale) || scale <= 0) return null;
+        int Px(double dips) => Math.Max(1, (int)Math.Ceiling(dips * scale));
+        var clearance = Math.Max(0, dockArtworkReserve) + Px(8);
+        var left = Math.Max(screen.X, work.X) + Px(12);
+        var right = Math.Min(screen.X + screen.Width, work.X + work.Width) - Px(12);
+        var onLeft = side == DockGroupSide.Left;
+        var start = onLeft ? left : Math.Max(left, dockLeft + dockWidth + clearance);
+        var end = onLeft ? Math.Min(right, dockLeft - clearance) : right;
+        var room = end - start;
+        var gap = Px(6);
+        var minimum = Px(96);
+        var crampedMinimum = Px(56);
+        if (room < crampedMinimum) return null;
+
+        // A normal page sizes labels for the available width. Only reserve a paging
+        // control when not all the cards can fit without making their labels unreadable.
+        var capacity = Math.Max(1, (room + gap) / (minimum + gap));
+        var pagerWidth = 0;
+        if (count > capacity)
+        {
+            pagerWidth = Math.Clamp(room - crampedMinimum - gap, 0, Px(52));
+            if (pagerWidth < Px(25)) pagerWidth = 0;
+            if (pagerWidth != 0) capacity = Math.Max(1, (room - pagerWidth) / (minimum + gap));
+        }
+
+        var pages = 1 + (count - 1) / capacity;
+        var page = Math.Clamp(requestedPage, 0, pages - 1);
+        var first = page * capacity;
+        var visible = Math.Min(capacity, count - first);
+        var columns = Math.Min(capacity, count);
+        var tilesRoom = room - (pagerWidth == 0 ? 0 : pagerWidth + gap);
+        var width = Math.Min(Px(320), (tilesRoom - (columns - 1) * gap) / columns);
+        var span = visible * width + (visible - 1) * gap;
+        var x = onLeft ? end - span : start;
+        var bottom = Math.Min(screen.Y + screen.Height, work.Y + work.Height);
+        var pager = pagerWidth == 0 ? (DockGroupSlot?)null :
+            new DockGroupSlot(onLeft ? x - gap - pagerWidth : x + span + gap, bottom, pagerWidth);
+        return new DockGroupPage(first, visible, page, pages, x, bottom, width, gap, pager);
+    }
+}

@@ -70,7 +70,7 @@ public sealed partial class AudioMixerWindow : Window
             presenter.IsAlwaysOnTop = true;
         }
 
-        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar) as PanelBackdrop;
+        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar, materialChanged: QueueBackdropPalette) as PanelBackdrop;
         SystemBackdrop = _backdrop;
         _key = _themes.GetTopBarMaterialKey();
         Root.Loaded += (_, _) => RefreshBackdrop();
@@ -92,14 +92,20 @@ public sealed partial class AudioMixerWindow : Window
     public void RefreshBackdrop()
     {
         if (_closed) return;
-        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _sample);
+        ApplyBackdropPalette();
         var key = _themes.GetTopBarMaterialKey();
         if (key == _key) return;
         _key = key;
-        SystemBackdrop = null;
-        _backdrop?.Dispose();
-        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar) as PanelBackdrop;
-        SystemBackdrop = _backdrop;
+        _backdrop = _themes.ReconcilePanelBackdrop(this, PanelSurface.TopBar, materialChanged: QueueBackdropPalette);
+        ApplyBackdropPalette();
+    }
+
+    private void QueueBackdropPalette() => _ = DispatcherQueue.TryEnqueue(ApplyBackdropPalette);
+
+    private void ApplyBackdropPalette()
+    {
+        if (!_closed) _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _sample,
+            popupGlassAvailable: _backdrop?.HasGlass == true);
     }
 
     public Task PrepareAsync(double scale) =>

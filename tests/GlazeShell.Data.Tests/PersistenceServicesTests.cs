@@ -75,6 +75,24 @@ public sealed class PersistingSettingsManagerTests
     }
 
     [TestMethod]
+    public void NestedSettingsChangeDoesNotSaveAnOlderSnapshot()
+    {
+        using var data = new TempUserData();
+        var store = data.CreateStore();
+        var events = new EventManager();
+        var manager = new PersistingSettingsManager(store, events);
+        using var subscription = events.Subscribe<SettingsChanged>(change =>
+        {
+            if (change.Settings.Language == "de-DE")
+                manager.SetSettings(TempUserData.CreateSettings(language: "ru-RU"));
+        });
+
+        manager.SetSettings(TempUserData.CreateSettings(language: "de-DE"));
+        Assert.AreEqual("ru-RU", manager.GetSettings().Language);
+        Assert.AreEqual("ru-RU", store.LoadSettings().Value.Language);
+    }
+
+    [TestMethod]
     public void NullSettingsAreRejected()
     {
         using var data = new TempUserData();

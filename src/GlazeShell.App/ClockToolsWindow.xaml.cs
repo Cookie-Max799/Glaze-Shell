@@ -67,11 +67,11 @@ public sealed partial class ClockToolsWindow : Window
             presenter.IsAlwaysOnTop = true;
         }
 
-        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar) as PanelBackdrop;
+        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar, materialChanged: QueueBackdropPalette) as PanelBackdrop;
         SystemBackdrop = _backdrop;
         _backdropKey = _themes.GetTopBarMaterialKey();
 
-        Root.Loaded += (_, _) => _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
+        Root.Loaded += (_, _) => ApplyBackdropPalette();
 
         _dismissTimer = DispatcherQueue.CreateTimer();
         _dismissTimer.Interval = TimeSpan.FromMilliseconds(120);
@@ -109,16 +109,21 @@ public sealed partial class ClockToolsWindow : Window
             return;
         }
 
-        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
+        ApplyBackdropPalette();
         var key = _themes.GetTopBarMaterialKey();
         if (_backdropKey == key) return;
         _backdropKey = key;
 
-        var previous = _backdrop;
-        SystemBackdrop = null;
-        previous?.Dispose();
-        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar) as PanelBackdrop;
-        SystemBackdrop = _backdrop;
+        _backdrop = _themes.ReconcilePanelBackdrop(this, PanelSurface.TopBar, materialChanged: QueueBackdropPalette);
+        ApplyBackdropPalette();
+    }
+
+    private void QueueBackdropPalette() => _ = DispatcherQueue.TryEnqueue(ApplyBackdropPalette);
+
+    private void ApplyBackdropPalette()
+    {
+        if (!_closed) _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample,
+            popupGlassAvailable: _backdrop?.HasGlass == true);
     }
 
     public Task PrepareAsync(double scale) =>
@@ -243,7 +248,7 @@ public sealed partial class ClockToolsWindow : Window
         Activate();
         OverlayWindow.ActivateForInput(hwnd);
         _dismissTimer?.Start();
-        _themes.ApplyFromSettings(Root, Root, PanelSurface.Popup, _backdropSample);
+        ApplyBackdropPalette();
 
         TickClock();
     }

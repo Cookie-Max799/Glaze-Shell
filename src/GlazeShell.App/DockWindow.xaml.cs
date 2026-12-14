@@ -110,6 +110,7 @@ public sealed partial class DockWindow : Window
 
     /// <summary>Скрывать ли dock, пока активно окно Glaze Shell (настройка этапа 4).</summary>
     private bool _hideInOwnProcess;
+    private GlazeShell.Core.Models.UserSettings _lastDockSettings;
 
     /// <summary>Активно окно оболочки Windows (рабочий стол, «Пуск», поиск, уведомления).</summary>
     private bool _shellForeground;
@@ -194,7 +195,10 @@ public sealed partial class DockWindow : Window
         _owner = owner ?? throw new ArgumentNullException(nameof(owner));
         _themes = themes ?? throw new ArgumentNullException(nameof(themes));
         _monitorTarget = new ShellMonitorTarget(monitors);
+        _groupApplications = applications;
+        _groupLauncher = launcher;
         var initialSettings = settings.GetSettings();
+        _lastDockSettings = initialSettings;
         _hideInOwnProcess = initialSettings.HidePanelsInGlazeShell;
         _dockSizePercent = initialSettings.DockSizePercent;
         _dockMonochromeIcons = initialSettings.DockMonochromeIcons;
@@ -238,11 +242,13 @@ public sealed partial class DockWindow : Window
         Activated += OnActivated;
 
         ConfigureOverlay();
+        UpdateGroupConfig(initialSettings);
 
         Closed += (_, _) =>
         {
             _closed = true;
             _cursorWatch.Stop();
+            CloseGroupShelves();
             DisposeRecycleHint();
             StopRecycleMotion();
             DisposeDockMinimizeMotion();
@@ -505,6 +511,7 @@ public sealed partial class DockWindow : Window
         var scale = target?.ScaleFactor ?? OverlayWindow.GetScaleFactor(_hwnd);
 
         _deviceScale = scale > 0 ? scale : 1;
+        _groupNextWorkArea = 0;
         _lastCursorX = null;
         var screen = DisplayArea.Primary.OuterBounds;
         var screenWidth = target?.Bounds.Width ?? screen.Width;
@@ -812,14 +819,24 @@ public sealed partial class DockWindow : Window
             return;
         }
 
+        var prior = _lastDockSettings;
+        _lastDockSettings = changed.Settings;
+        var impact = Core.Settings.SettingsImpacts.Between(prior, changed.Settings);
+        var repaint = (impact & (Core.Settings.SettingsImpact.DockMaterial | Core.Settings.SettingsImpact.Motion)) != 0;
         _dockMonochromeIcons = changed.Settings.DockMonochromeIcons;
-        _themes.ApplyFromSettings(Root, Root, PanelSurface.Dock);
-        RefreshDockContrast();
-        QueueIdleArtworkRefresh();
-        _fallbackArtwork.Clear();
-        ApplyBackdrop();
-        WarmFallbackArtwork();
+        if (repaint)
+        {
+            _themes.ApplyFromSettings(Root, Root, PanelSurface.Dock);
+            RefreshDockContrast();
+            ApplyBackdrop();
+        }
+        else if (prior.DockMonochromeIcons != _dockMonochromeIcons)
+        {
+            RefreshDockContrast();
+            QueueIdleArtworkRefresh();
+        }
         _hideInOwnProcess = changed.Settings.HidePanelsInGlazeShell;
+        UpdateGroupConfig(changed.Settings, repaint);
         if (_dockSizePercent != changed.Settings.DockSizePercent ||
             _dockMaxWidthPercent != changed.Settings.DockMaxWidthPercent)
         {
@@ -828,7 +845,7 @@ public sealed partial class DockWindow : Window
             UpdateDockSize();
         }
 
-        if (_themes.ReduceMotion)
+        if (repaint && _themes.ReduceMotion)
         {
             ResetTiles();
         }
@@ -857,10 +874,8 @@ public sealed partial class DockWindow : Window
             return;
         }
 
-        var previous = SystemBackdrop as PanelBackdrop;
-        SystemBackdrop = null;
-        previous?.Dispose();
-        SystemBackdrop = _themes.CreatePanelBackdrop(PanelSurface.Dock, _dockTint,
+        if (!_themes.TransparencyEnabled || _themes.HighContrast) _dockTintBrush.Color = _dockTint;
+        _ = _themes.ReconcilePanelBackdrop(this, PanelSurface.Dock, _dockTint,
             () => _ = DispatcherQueue.TryEnqueue(PaintDockTint));
         PaintDockTint();
     }
@@ -1234,7 +1249,8 @@ public sealed partial class DockWindow : Window
         ObserveFileDragHover(screenX, screenY, inside);
         var previewHovered = ObserveWindowPreviews(screenX, screenY, inside);
         SampleDockContrast(inside);
-        var interval = inside || previewHovered ? ActiveCursorInterval : IdleCursorInterval;
+        var groupHovered = ObserveGroupShelves(cursorAvailable, screenX, screenY);
+        var interval = inside || previewHovered || groupHovered ? ActiveCursorInterval : IdleCursorInterval;
         if (_cursorWatch.Interval != interval)
         {
             _cursorWatch.Interval = interval;

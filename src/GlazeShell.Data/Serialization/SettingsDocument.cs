@@ -2,6 +2,15 @@ using GlazeShell.Core.Models;
 
 namespace GlazeShell.Data.Serialization;
 
+public sealed class DockAppGroupDocument
+{
+    public Guid Id { get; set; }
+    public string? Name { get; set; }
+    public DockGroupSide Side { get; set; }
+    public List<string>? AppIds { get; set; }
+    public List<string>? Folders { get; set; }
+}
+
 /// <summary>
 /// Документ настроек пользователя (`settings.json`).
 /// </summary>
@@ -75,6 +84,12 @@ public sealed class SettingsDocument
     public int? DockSizePercent { get; set; }
 
     public bool? DockMonochromeIcons { get; set; }
+
+    public bool? DockGroupsEnabled { get; set; }
+
+    public bool? HideGroupedDesktopIcons { get; set; }
+
+    public List<DockAppGroupDocument?>? DockAppGroups { get; set; }
 
     public int? DockMaxWidthPercent { get; set; }
 
@@ -188,6 +203,12 @@ public sealed class SettingsDocument
             DockTransparency = settings.DockTransparency,
             DockSizePercent = settings.DockSizePercent,
             DockMonochromeIcons = settings.DockMonochromeIcons,
+            DockGroupsEnabled = settings.DockGroupsEnabled,
+            HideGroupedDesktopIcons = settings.HideGroupedDesktopIcons,
+            DockAppGroups = settings.DockAppGroups.Select(group => (DockAppGroupDocument?)new DockAppGroupDocument
+            {
+                Id = group.Id, Name = group.Name, Side = group.Side, AppIds = group.AppIds.ToList(), Folders = group.Folders.ToList(),
+            }).ToList(),
             DockMaxWidthPercent = settings.DockMaxWidthPercent,
             StartMenuTransparency = settings.StartMenuTransparency,
             TopBarMatte = settings.TopBarMatte,
@@ -343,9 +364,26 @@ public static class SettingsDocumentMapper
             document.StartMenuPosition, document.OverviewDesktopDrag ?? true, document.EdgeDesktopDrag ?? true,
             document.OverviewHints ?? false, document.StartMenuEdge,
             document.TopBarMatte ?? true, document.DockMatte ?? true, document.StartMenuMatte ?? true,
-            dockMonochromeIcons: document.DockMonochromeIcons ?? false);
+            dockMonochromeIcons: document.DockMonochromeIcons ?? false,
+            dockGroupsEnabled: document.DockGroupsEnabled ?? false,
+            hideGroupedDesktopIcons: document.HideGroupedDesktopIcons ?? false,
+            dockAppGroups: ReadDockGroups(document.DockAppGroups));
         diagnostics = Array.Empty<string>();
         return true;
+    }
+
+    private static List<DockAppGroup> ReadDockGroups(List<DockAppGroupDocument?>? documents)
+    {
+        var groups = new List<DockAppGroup>();
+        var seen = new HashSet<Guid>();
+        foreach (var document in documents ?? [])
+        {
+            if (document is not { Name: { } name } || document.Id == Guid.Empty ||
+                !Enum.IsDefined(document.Side) || name.Trim().Length is 0 or > DockAppGroup.MaxName ||
+                name.Any(char.IsControl) || !seen.Add(document.Id)) continue;
+            groups.Add(new DockAppGroup(document.Id, name, document.Side, document.AppIds, document.Folders));
+        }
+        return groups;
     }
 
     private static Dictionary<string, string> MapMonitorNames(

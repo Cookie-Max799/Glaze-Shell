@@ -20,6 +20,8 @@ public static class SettingsCatalog
     /// <summary>Идентификатор страницы «Dock».</summary>
     public const string DockPageId = "dock";
 
+    public const string DockGroupsPageId = "dockGroups";
+
     /// <summary>Идентификатор страницы «Верхняя панель».</summary>
     public const string TopBarPageId = "topbar";
 
@@ -46,6 +48,7 @@ public static class SettingsCatalog
         new(AppearancePageId, "Оформление", "\uE790", "Основные"),
         new(TransparencyPageId, "Прозрачность", "\uE8A7", "Основные"),
         new(DockPageId, "Dock", "\uE8FC", "Интерфейс"),
+        new(DockGroupsPageId, "Нижние плашки", "\uE8B7", "Интерфейс"),
         new(TopBarPageId, "Верхняя панель", "\uE7C4", "Интерфейс"),
         new(SwitcherPageId, "Переключение", "\uE8AB", "Интерфейс"),
         new(ExplorerPageId, "Проводник", "\uE8B7", "Интерфейс"),
@@ -266,6 +269,30 @@ public static class SettingsCatalog
             settings => settings.DockEnabled,
             (settings, value) => UserSettingsEditor.With(settings, dockEnabled: AsBool(value)),
             []),
+
+        new(
+            "dockGroupsEnabled",
+            DockGroupsPageId,
+            "Показывать нижние плашки",
+            "Показывает на рабочем столе выдвижные группы приложений рядом с Dock.",
+            ["группы", "плашки", "приложения", "док", "ярлыки"],
+            SettingKind.Toggle,
+            settings => settings.DockGroupsEnabled,
+            (settings, value) => UserSettingsEditor.With(settings, dockGroupsEnabled: AsBool(value)),
+            [],
+            IsEnabledBy: "dockEnabled"),
+
+        new(
+            "hideGroupedDesktopIcons",
+            DockGroupsPageId,
+            "Скрыть значки на рабочем столе Glaze",
+            "Прячет значки, не удаляя ярлыки. Действует на слое рабочего стола Glaze, пока включены группы.",
+            ["группы", "рабочий стол", "значки", "ярлыки"],
+            SettingKind.Toggle,
+            settings => settings.HideGroupedDesktopIcons,
+            (settings, value) => UserSettingsEditor.With(settings, hideGroupedDesktopIcons: AsBool(value)),
+            [],
+            IsEnabledBy: "dockGroupsEnabled"),
 
         new(
             "dockMonochromeIcons",

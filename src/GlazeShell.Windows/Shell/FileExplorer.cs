@@ -64,12 +64,16 @@ public static class FileExplorer
         }
     });
 
-    private static IReadOnlyList<WindowInfo>? FindDownloadsWindows()
+    public static string? TryGetDownloadsDirectory()
     {
         var result = Shell32.SHGetKnownFolderPath(in DownloadsFolder, Shell32.KfFlagDefault, 0, out var pointer);
-        string? downloads;
-        try { downloads = result >= 0 ? Marshal.PtrToStringUni(pointer) : null; }
+        try { return result >= 0 ? Marshal.PtrToStringUni(pointer) : null; }
         finally { ComApartment.CoTaskMemFree(pointer); }
+    }
+
+    private static IReadOnlyList<WindowInfo>? FindDownloadsWindows()
+    {
+        var downloads = TryGetDownloadsDirectory();
 
         var shellWindowsType = Type.GetTypeFromCLSID(ShellWindowsClass);
         if (shellWindowsType is null || Activator.CreateInstance(shellWindowsType) is not { } shellWindows)

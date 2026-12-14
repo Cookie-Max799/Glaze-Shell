@@ -58,10 +58,20 @@ public sealed partial class ExplorerWindow : Window
 
         _themes.ApplyFromSettings(Root);
         _themes.ApplyTitleBar(this);
-        _settingsChanged = events.Subscribe<SettingsChanged>(_ =>
+        var applied = settings.GetSettings();
+        _settingsChanged = events.Subscribe<SettingsChanged>(changed =>
         {
-            _themes.ApplyFromSettings(Root);
-            _themes.ApplyTitleBar(this);
+            void Refresh()
+            {
+                var current = settings.GetSettings();
+                var impact = Core.Settings.SettingsImpacts.Between(applied, current);
+                applied = current;
+                if (!impact.HasFlag(Core.Settings.SettingsImpact.Palette)) return;
+                _themes.ApplyFromSettings(Root);
+                _themes.ApplyTitleBar(this);
+            }
+            if (DispatcherQueue.HasThreadAccess) Refresh();
+            else _ = DispatcherQueue.TryEnqueue(Refresh);
         });
 
         // Значки запрашиваются в пикселях отображения: масштаб известен только после загрузки

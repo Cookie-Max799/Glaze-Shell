@@ -134,13 +134,18 @@ public sealed partial class DesktopLayerWindow : Window
     internal Func<string, RectInt32?>? GetDockTileBounds { get; set; }
     internal bool DockAvailable { get; private set; }
 
-    internal void UpdateAppearance(bool topBar, bool dock)
+    internal void UpdateAppearance(bool topBar, bool dock, bool hideIcons)
     {
-        _topInset = topBar ? 50 : 20;
+        var inset = topBar ? 50 : 20;
+        var visibility = hideIcons ? Visibility.Collapsed : Visibility.Visible;
+        var geometryChanged = _topInset != inset || DockAvailable != dock;
+        var iconsChanged = IconsHost.Visibility != visibility;
+        _topInset = inset;
         DockAvailable = dock;
+        if (iconsChanged) IconsHost.Visibility = visibility;
         _themes.ApplyFromSettings(Root);
-        UpdateGridInsets();
-        UpdatePlacement();
+        if (geometryChanged || iconsChanged) UpdateGridInsets();
+        if (geometryChanged) UpdatePlacement();
     }
 
     private void UpdateGridInsets()

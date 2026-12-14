@@ -121,7 +121,8 @@ public sealed record UserSettings
         int dockMaxWidthPercent = DefaultDockMaxWidthPercent,
         StartMenuPosition? startMenuPosition = null, bool overviewDesktopDrag = true, bool edgeDesktopDrag = true,
         bool overviewHints = false, StartMenuEdge startMenuEdge = StartMenuEdge.Right,
-        bool topBarMatte = true, bool dockMatte = true, bool startMenuMatte = true, bool dockMonochromeIcons = false)
+        bool topBarMatte = true, bool dockMatte = true, bool startMenuMatte = true, bool dockMonochromeIcons = false,
+        bool dockGroupsEnabled = false, bool hideGroupedDesktopIcons = false, IReadOnlyList<DockAppGroup>? dockAppGroups = null)
     {
         Language = ModelValidation.Required(language, nameof(language));
         ActiveThemeId = ModelValidation.Optional(activeThemeId, nameof(activeThemeId));
@@ -132,6 +133,9 @@ public sealed record UserSettings
         TopBarEnabled = topBarEnabled;
         DockEnabled = dockEnabled;
         DockMonochromeIcons = dockMonochromeIcons;
+        DockGroupsEnabled = dockGroupsEnabled;
+        HideGroupedDesktopIcons = hideGroupedDesktopIcons;
+        DockAppGroups = Array.AsReadOnly((dockAppGroups ?? []).DistinctBy(group => group.Id).ToArray());
         DockSizePercent = Math.Clamp(dockSizePercent, MinDockSizePercent, MaxDockSizePercent);
         DockMaxWidthPercent = Math.Clamp(dockMaxWidthPercent, MinDockMaxWidthPercent, MaxDockMaxWidthPercent);
         DockPinnedApps = NormalizeDockPinnedApps(dockPinnedApps);
@@ -219,6 +223,12 @@ public sealed record UserSettings
     public int DockSizePercent { get; }
 
     public bool DockMonochromeIcons { get; }
+
+    public bool DockGroupsEnabled { get; }
+
+    public bool HideGroupedDesktopIcons { get; }
+
+    public IReadOnlyList<DockAppGroup> DockAppGroups { get; }
 
     public int DockMaxWidthPercent { get; }
 
