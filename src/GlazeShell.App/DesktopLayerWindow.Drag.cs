@@ -11,6 +11,8 @@ namespace GlazeShell.App;
 
 internal static class DesktopFileDrag
 {
+    internal const string GroupApplicationFormat = "GlazeShell.DockGroup.ApplicationSelection";
+    internal static IReadOnlyList<string> GroupApplicationIds { get; set; } = [];
     internal static bool IsActive { get; private set; }
     internal static WriteableBitmap? Icon { get; set; }
     internal static event Action<bool>? ActiveChanged;
@@ -37,9 +39,9 @@ public sealed partial class DesktopLayerWindow
         Root.DragLeave += (_, _) => { if (_nativeFileDrag) DragGuide.Visibility = Visibility.Collapsed; };
     }
 
-    private bool TryStartFileDrag(PointerPoint pointer)
+    private bool TryStartFileDrag(PointerPoint pointer, bool overShelf)
     {
-        if (_nativeFileDrag || _fileDragAttempted || DesktopFileDrag.IsActive || _pressedIcon?.IsDesktopFile != true ||
+        if (_nativeFileDrag || _fileDragAttempted || DesktopFileDrag.IsActive || (_pressedIcon?.IsDesktopFile != true && !overShelf) ||
             (_gridMouseGesture && !OverlayWindow.IsLeftButtonDown())) return false;
 
         _fileDragAttempted = true;
@@ -54,6 +56,8 @@ public sealed partial class DesktopLayerWindow
         try
         {
             DesktopFileDrag.Icon = _dragSelection.Length == 1 ? _pressedIcon?.Icon as WriteableBitmap : null;
+            DesktopFileDrag.GroupApplicationIds = _dragSelection.Where(icon => !icon.IsDesktopFile)
+                .Select(icon => icon.Path).OfType<string>().ToArray();
             DesktopFileDrag.SetActive(true);
             DragGuide.Visibility = Visibility.Collapsed;
             _lastClickedKey = null;
@@ -69,6 +73,7 @@ public sealed partial class DesktopLayerWindow
             _fileDragArtwork = null;
             _nativeFileDrag = false;
             DesktopFileDrag.Icon = null;
+            DesktopFileDrag.GroupApplicationIds = [];
             try
             {
                 DesktopFileDrag.SetActive(false);
@@ -111,7 +116,7 @@ public sealed partial class DesktopLayerWindow
         {
             var paths = _dragSelection.Where(icon => icon.IsDesktopFile).Select(icon => icon.Id).ToArray();
             var items = await ReadStorageItemsAsync(paths);
-            if (items.Length == 0 || _closed)
+            if ((items.Length == 0 && DesktopFileDrag.GroupApplicationIds.Count == 0) || _closed)
             {
                 e.Cancel = true;
                 return;
@@ -121,7 +126,9 @@ public sealed partial class DesktopLayerWindow
             // never implicitly delete them from the desktop folder.
             e.AllowedOperations = DataPackageOperation.Copy;
             e.Data.RequestedOperation = DataPackageOperation.Copy;
-            e.Data.SetStorageItems(items, readOnly: true);
+            if (items.Length != 0) e.Data.SetStorageItems(items, readOnly: true);
+            if (DesktopFileDrag.GroupApplicationIds.Count != 0)
+                e.Data.SetData(DesktopFileDrag.GroupApplicationFormat, "1");
 
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)

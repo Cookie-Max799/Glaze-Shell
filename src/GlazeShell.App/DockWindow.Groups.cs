@@ -1,6 +1,8 @@
 using GlazeShell.Core.Display;
 using GlazeShell.Core.Interfaces;
 using GlazeShell.Core.Models;
+using GlazeShell.Core.Settings;
+using GlazeShell.Windows.Shell;
 using GlazeShell.Windows.WindowManagement;
 using Microsoft.UI.Windowing;
 
@@ -8,6 +10,7 @@ namespace GlazeShell.App;
 
 public sealed partial class DockWindow
 {
+    private readonly ISettingsManager _groupSettings;
     private readonly IApplicationManager _groupApplications;
     private readonly IApplicationLauncher _groupLauncher;
     private readonly ShelfBank _leftShelves = new(DockGroupSide.Left);
@@ -16,9 +19,14 @@ public sealed partial class DockWindow
     private MonitorBounds? _groupScreen;
     private MonitorBounds? _groupWork;
     private long _groupNextWorkArea;
+    private bool _groupEdgeOverWindows;
+
+    private (bool? Light, GlazeShell.Core.Theming.GlassBackdrop? Sample) ReadDockGroupPalette() =>
+        (_dockLightBackground, _dockSample);
 
     private void UpdateGroupConfig(UserSettings settings, bool repaint = true)
     {
+        _groupEdgeOverWindows = settings.DockGroupsEdgeOverWindows;
         var next = settings.DockEnabled && settings.DockGroupsEnabled ? settings.DockAppGroups : [];
         if (!_groupConfig.SequenceEqual(next))
         {
@@ -27,11 +35,7 @@ public sealed partial class DockWindow
             SetGroups(_rightShelves);
         }
 
-        if (!repaint) return;
-        foreach (var shelf in _leftShelves.Shelves.Values) shelf.RefreshTheme();
-        foreach (var shelf in _rightShelves.Shelves.Values) shelf.RefreshTheme();
-        _leftShelves.Pager?.RefreshTheme();
-        _rightShelves.Pager?.RefreshTheme();
+        if (repaint) RefreshGroupPalette();
 
         void SetGroups(ShelfBank bank)
         {
@@ -43,12 +47,22 @@ public sealed partial class DockWindow
         }
     }
 
+    private void RefreshGroupPalette()
+    {
+        foreach (var shelf in _leftShelves.Shelves.Values) shelf.RefreshTheme();
+        foreach (var shelf in _rightShelves.Shelves.Values) shelf.RefreshTheme();
+        _leftShelves.Pager?.RefreshTheme();
+        _rightShelves.Pager?.RefreshTheme();
+    }
+
     private bool ObserveGroupShelves(bool cursorAvailable, int x, int y)
     {
         if (_groupConfig.Count == 0) return false;
-        var allow = _desktopForeground && !_foreignForeground && !DesktopFileDrag.IsActive && !_suppressed &&
+        // Like the Dock, reserve only the shelf's own footprint, not the whole desktop.
+        var allow = !_suppressed && !_nativeHiddenForHandoff &&
             !_overviewVisible && !_taskViewHidden && !_windowSwitch.Pending && !_windowSwitch.Closing &&
-            _movingWindow == 0 && Microsoft.UI.Xaml.Application.Current is not App { IsStartMenuOpen: true };
+            !(_foreignForeground && (_foregroundHwnd == 0 || ShellForeground.IsTaskSwitchUi(_foregroundHwnd))) &&
+            Microsoft.UI.Xaml.Application.Current is not App { IsStartMenuOpen: true };
         if (!allow)
         {
             _leftShelves.Hide();
@@ -76,7 +90,7 @@ public sealed partial class DockWindow
         bool Check(ShelfBank bank)
         {
             if (bank.Groups.Length == 0) return false;
-            var next = DockGroupLayout.Pack(screen, work, _dockLeft, _dockWidth, ArtworkSideReserve, _deviceScale,
+            var next = DockGroupLayout.Pack(screen, work, _dockLeft, _dockWidth, _deviceScale,
                 bank.Side, bank.Groups.Length, bank.Page);
             if (next is not { } page)
             {
@@ -93,11 +107,36 @@ public sealed partial class DockWindow
             for (var i = 0; i < page.Count; i++)
             {
                 var shelf = bank.Shelves[bank.Groups[page.First + i].Id];
-                over |= shelf.Observe(page.SlotAt(i), _deviceScale, height, cursorAvailable, x, y, now);
+                over |= ObserveSlot(shelf, page.SlotAt(i), DockGroupShelf.StripHeight);
             }
             if (page.Pager is { } pager && bank.Pager is not null)
-                over |= bank.Pager.Observe(pager, _deviceScale, height, cursorAvailable, x, y, now);
+                over |= ObserveSlot(bank.Pager, pager, DockGroupShelf.PagerHeight);
             return over;
+        }
+
+        bool ObserveSlot(DockGroupShelf shelf, DockGroupSlot slot, double collapsedHeight)
+        {
+            if (shelf.IsDragging) return true;
+            var pixels = Math.Max(2, (int)Math.Round(collapsedHeight * _deviceScale));
+            var visible = PanelOcclusion.VisibleBottomSpan(new PixelRect(slot.X, slot.Bottom - pixels, slot.Width, pixels),
+                _movingWindow, _movingBounds, preferRight: shelf.IsLeftSide);
+            var interactive = cursorAvailable && _movingWindow == 0;
+            var edgeZone = Math.Max(2, (int)Math.Round(14 * _deviceScale));
+            var dockReveal = _revealUntil > DateTimeOffset.UtcNow;
+            var overWindows = shelf.EdgeReveal.Observe(_groupEdgeOverWindows && visible.Width < slot.Width,
+                dockReveal || (interactive && slot.Contains(x, y, edgeZone)),
+                interactive && shelf.HitsPoint(x, y, includePager: true), now);
+            if (overWindows)
+                return shelf.Observe(slot, _deviceScale, height, interactive, x, y, now,
+                    allowOccludedPointer: true, allowTitle: shelf.EdgeReveal.TitleAllowed(now));
+
+            if (visible.Width < Math.Round(32 * _deviceScale))
+            {
+                shelf.Hide();
+                return false;
+            }
+            var exposed = new DockGroupSlot(visible.X, slot.Bottom, visible.Width);
+            return shelf.Observe(exposed, _deviceScale, height, cursorAvailable && _movingWindow == 0, x, y, now);
         }
     }
 
@@ -125,7 +164,8 @@ public sealed partial class DockWindow
             var group = bank.Groups[page.First + index];
             if (!bank.Shelves.TryGetValue(group.Id, out var shelf))
             {
-                shelf = new DockGroupShelf(_themes, _groupApplications, _groupLauncher, bank.Side);
+                shelf = new DockGroupShelf(_themes, _groupApplications, _groupLauncher, bank.Side, ReadDockGroupPalette);
+                shelf.SaveDrop = AddToGroup;
                 bank.Shelves.Add(group.Id, shelf);
             }
             shelf.SetGroup(group, page.Pages > 1 ? ChangePage : null);
@@ -133,7 +173,7 @@ public sealed partial class DockWindow
 
         if (page.Pager is not null)
         {
-            bank.Pager ??= new DockGroupShelf(_themes, _groupApplications, _groupLauncher, bank.Side);
+            bank.Pager ??= new DockGroupShelf(_themes, _groupApplications, _groupLauncher, bank.Side, ReadDockGroupPalette);
             bank.Pager.SetPager(page.Page, page.Pages, ChangePage);
         }
         else if (bank.Pager is { } pager)
@@ -141,6 +181,22 @@ public sealed partial class DockWindow
             bank.Pager = null;
             pager.Close();
         }
+    }
+
+    internal bool IsPointerOverGroup() => OverlayWindow.TryGetCursorScreenPosition(out var x, out var y) &&
+        (_leftShelves.Shelves.Values.Any(shelf => shelf.HitsPoint(x, y)) ||
+            _rightShelves.Shelves.Values.Any(shelf => shelf.HitsPoint(x, y)));
+
+    private bool AddToGroup(Guid id, IReadOnlyList<string> apps, IReadOnlyList<string> folders)
+    {
+        var settings = _groupSettings.GetSettings();
+        var old = settings.DockAppGroups.FirstOrDefault(group => group.Id == id);
+        if (old is null || !settings.DockGroupsEnabled) return false;
+        var updated = new DockAppGroup(id, old.Name, old.Side, old.AppIds.Concat(apps), old.Folders.Concat(folders), old.OpenFolderDirectly);
+        if (updated.AppIds.Count == old.AppIds.Count && updated.Folders.Count == old.Folders.Count) return false;
+        _groupSettings.SetSettings(UserSettingsEditor.With(settings,
+            dockAppGroups: settings.DockAppGroups.Select(group => group.Id == id ? updated : group).ToArray()));
+        return true;
     }
 
     private void CloseGroupShelves()

@@ -244,8 +244,9 @@ public sealed partial class DesktopLayerWindow
         if (!UpdateGridDrag(panel, point)) return;
 
         // A layout move stays local. A file is offered to Windows only after entering a receiver.
-        if (_dragging && _pressedIcon?.IsDesktopFile == true && overAnotherWindow)
-            _ = TryStartFileDrag(pointer);
+        var overGroup = _dragging && Application.Current is App app && app.IsPointerOverDockGroup();
+        if (_dragging && (overGroup || (_pressedIcon?.IsDesktopFile == true && overAnotherWindow)))
+            _ = TryStartFileDrag(pointer, overGroup);
         e.Handled = true;
     }
 

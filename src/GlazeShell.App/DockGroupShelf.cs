@@ -23,10 +23,15 @@ namespace GlazeShell.App;
 
 internal sealed partial class DockGroupShelf : Window
 {
-    private const double LipHeight = 37;
+    internal const double StripHeight = 6;
+    internal const double PagerHeight = 24;
+    private const double LipHeight = 35;
+    private const double ApproachHeight = 25;
+    private const int OpenDelayMs = 260;
     private readonly ThemeApplicator _themes;
     private readonly IApplicationManager _catalog;
     private readonly IApplicationLauncher _launcher;
+    private readonly Func<(bool? Light, GlassBackdrop? Sample)>? _dockPalette;
     private readonly Grid _root = new();
     private readonly Button _handle = new()
     {
@@ -37,9 +42,13 @@ internal sealed partial class DockGroupShelf : Window
     private readonly TextBlock _label = new() { TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12 };
     private Action<int>? _cycle;
     private bool _paging;
+    private readonly SolidColorBrush _stripBrush = new();
+    private readonly Border _strip = new() { Height = StripHeight, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
+    private readonly ScrollViewer _content = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     private readonly StackPanel _body = new() { Spacing = 5, Padding = new Thickness(9, 3, 9, 10) };
     private readonly SolidColorBrush _background = new();
     private readonly UiFrameLoop _motion;
+    internal DockGroupEdgeReveal EdgeReveal { get; } = new();
     private readonly SwitcherExcludedWindow? _exclusion;
     private readonly nint _hwnd;
 
@@ -52,10 +61,13 @@ internal sealed partial class DockGroupShelf : Window
     private bool _shown;
     private bool _closed;
     private bool _targetOpen;
-    private double _fraction;
+    private bool _targetTitle;
+    private double _visibleDip = StripHeight;
     private double _animationFrom;
     private long _animationStart;
     private long _holdUntil;
+    private long _directSince;
+    private (int X, int Y)? _approachedAt;
     private Color _tint;
     private bool _busy;
     private bool _catalogPending;
@@ -63,20 +75,33 @@ internal sealed partial class DockGroupShelf : Window
     private CancellationTokenSource? _iconLoad;
     private readonly Dictionary<string, ImageSource?> _icons = new(StringComparer.OrdinalIgnoreCase);
 
-    internal DockGroupShelf(ThemeApplicator themes, IApplicationManager catalog, IApplicationLauncher launcher, DockGroupSide side)
+    internal DockGroupShelf(ThemeApplicator themes, IApplicationManager catalog, IApplicationLauncher launcher, DockGroupSide side,
+        Func<(bool? Light, GlassBackdrop? Sample)>? dockPalette = null)
     {
+        IsLeftSide = side == DockGroupSide.Left;
         _themes = themes;
         _catalog = catalog;
         _launcher = launcher;
+        _dockPalette = dockPalette;
         Title = side == DockGroupSide.Left ? "Glaze Shell — Группы слева" : "Glaze Shell — Группы справа";
         _root.Background = _background;
         _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(LipHeight) });
         _root.RowDefinitions.Add(new RowDefinition());
         _handle.Content = _label;
+        _handle.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        _handle.BorderThickness = new Thickness(0);
+        _handle.Resources["ButtonBackground"] = _handle.Background;
+        _handle.Resources["ButtonBackgroundPointerOver"] = _handle.Background;
+        _handle.Resources["ButtonBackgroundPressed"] = _handle.Background;
+        _strip.CornerRadius = new CornerRadius(3, 3, 0, 0);
         _handle.Click += (_, _) =>
         {
             if (_paging) _cycle?.Invoke(1);
-            else SetOpen(true);
+            else
+            {
+                _holdUntil = Environment.TickCount64 + 480;
+                SetReveal(title: true, open: true);
+            }
         };
         _handle.RightTapped += (_, args) =>
         {
@@ -92,11 +117,14 @@ internal sealed partial class DockGroupShelf : Window
             cycle(delta < 0 ? 1 : -1);
             args.Handled = true;
         };
-        var content = new ScrollViewer { Content = _body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        Grid.SetRow(content, 1);
+        _content.Content = _body;
+        Grid.SetRow(_content, 1);
+        _strip.Background = _stripBrush;
+        _root.Children.Add(_content);
         _root.Children.Add(_handle);
-        _root.Children.Add(content);
+        _root.Children.Add(_strip);
         Content = _root;
+        InitializeGroupDrop();
 
         AppWindow.IsShownInSwitchers = false;
         if (AppWindow.Presenter is OverlappedPresenter presenter)
@@ -142,6 +170,9 @@ internal sealed partial class DockGroupShelf : Window
     internal void SetPager(int page, int pages, Action<int> cycle)
     {
         _paging = true;
+        _visibleDip = PagerHeight;
+        _handle.Margin = new Thickness(0);
+        _root.RowDefinitions[0].Height = new GridLength(PagerHeight);
         _cycle = cycle;
         Title = "Glaze Shell — Страницы плашек";
         SetLabel("›", $"Плашки: {page + 1}/{pages}. Нажми для следующей страницы; правый клик для предыдущей.");
@@ -151,25 +182,25 @@ internal sealed partial class DockGroupShelf : Window
     {
         _label.Text = text;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_handle, accessible);
-        ToolTipService.SetToolTip(_handle, accessible);
+        ToolTipService.SetToolTip(_handle, _paging ? accessible : null);
     }
 
     internal void RefreshTheme()
     {
         if (_closed) return;
-        var sample = _shown ? null : SampleUnderShelf();
-        var light = sample?.Average.RelativeLuminance >= 0.179;
-        _tint = _themes.ApplyDockContrast(_root, sample is null ? null : light, sample);
+        var palette = _dockPalette?.Invoke() ?? default;
+        _tint = _themes.ApplyDockContrast(_root, _themes.TransparencyEnabled ? palette.Light : null, palette.Sample);
+        if (_root.Resources.TryGetValue("GlazeDockTipText", out var text) && text is SolidColorBrush labelInk)
+        {
+            _label.Foreground = labelInk;
+            _handle.Foreground = labelInk;
+        }
+        if (_root.Resources.TryGetValue("GlazeDockIndicator", out var value) && value is SolidColorBrush ink)
+            _stripBrush.Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(ink.Color, _themes.HighContrast ? (byte)255 : (byte)157);
         if (!_themes.TransparencyEnabled || _themes.HighContrast) _background.Color = _tint;
         _ = _themes.ReconcilePanelBackdrop(this, PanelSurface.Dock, _tint,
-            () => _ = DispatcherQueue.TryEnqueue(UpdateBackground));
+            () => _ = DispatcherQueue.TryEnqueue(UpdateBackground), bindClientBrushFirst: true);
         UpdateBackground();
-    }
-
-    private GlassBackdrop? SampleUnderShelf()
-    {
-        if (_slot.Width <= 0) return null;
-        return ScreenLuminance.Sample(_slot.X, _slot.Bottom - _lip, _slot.Width, Math.Max(_lip, 1));
     }
 
     private void UpdateBackground()
@@ -179,7 +210,8 @@ internal sealed partial class DockGroupShelf : Window
             SystemBackdrop is PanelBackdrop { HasGlass: true } ? _themes.DockGlassOpacity : byte.MaxValue);
     }
 
-    internal bool Observe(DockGroupSlot slot, double scale, double maxHeight, bool cursorAvailable, int x, int y, long now)
+    internal bool Observe(DockGroupSlot slot, double scale, double maxHeight, bool cursorAvailable, int x, int y, long now,
+        bool allowOccludedPointer = false, bool allowTitle = true)
     {
         if (_closed) return false;
         if (maxHeight < 116)
@@ -194,54 +226,92 @@ internal sealed partial class DockGroupShelf : Window
             _slot = slot;
             _scale = scale;
             _height = height;
-            _lip = (int)Math.Round(LipHeight * scale);
-            if (!wasShown) RefreshTheme();
+            _lip = Math.Max(2, (int)Math.Round((_paging ? PagerHeight : StripHeight) * scale));
+            if (_targetOpen && !_motion.IsRunning) _visibleDip = TargetHeight;
+            if (!wasShown || !_targetTitle) RefreshTheme();
             ApplyFrame();
             if (!wasShown)
             {
                 OverlayWindow.ShowWithoutActivation(_hwnd);
+                OverlayWindow.RaiseTopMost(_hwnd);
                 _shown = true;
             }
         }
 
         var over = cursorAvailable && _slot.Contains(x, y, _lastFrame.Height == 0 ? _lip :
             Math.Clamp(_slot.Bottom - _lastFrame.Y, _lip, _height)) &&
-            OverlayWindow.WindowAtScreenPoint(x, y) == _hwnd;
-        if (!_paging)
+            (allowOccludedPointer || OverlayWindow.WindowAtScreenPoint(x, y) == _hwnd ||
+             !PanelOcclusion.IntersectsWindow(new PixelRect(x, y, 1, 1)));
+        if (_paging || !allowTitle) return over;
+
+        // Rising under a stationary pointer must not turn a preview into a full open.
+        // Reaching the strip or moving onto the emerging title is the stronger gesture.
+        var near = cursorAvailable && !over &&
+            _slot.Contains(x, y, (int)Math.Round(ApproachHeight * scale)) &&
+            (allowOccludedPointer || !PanelOcclusion.IntersectsWindow(new PixelRect(x, y, 1, 1)));
+        if (near && !_targetTitle) _approachedAt = (x, y);
+        if (!near && !over) _approachedAt = null;
+        var onStrip = _slot.Contains(x, y, _lip);
+        var direct = over && (DesktopFileDrag.IsActive || _targetOpen || onStrip || _approachedAt is not { } origin ||
+            Math.Abs(origin.X - x) + Math.Abs(origin.Y - y) >= 4 * scale);
+        if (over) _holdUntil = now + 145;
+        if (direct)
         {
-            if (over) _holdUntil = now + 145;
-            if (over || now >= _holdUntil) SetOpen(over || DragInProgress);
+            if (_directSince == 0) _directSince = now;
         }
-        return over || _motion.IsRunning;
+        else
+        {
+            _directSince = 0;
+        }
+        var open = (direct && now - _directSince >= (DesktopFileDrag.IsActive ? 125 : OpenDelayMs)) ||
+            (_targetOpen && now < _holdUntil) || DragInProgress;
+        SetReveal(title: near || over || open || (_targetTitle && now < _holdUntil), open);
+
+        return near || over || _motion.IsRunning;
     }
 
+    internal bool IsLeftSide { get; }
     internal bool IsDragging => DragInProgress;
+    internal bool HitsPoint(int x, int y, bool includePager = false) => _shown && (includePager || !_paging) &&
+        _slot.Contains(x, y, Math.Clamp(_slot.Bottom - _lastFrame.Y, _lip, _height));
 
     internal void Hide()
     {
+        _ = EdgeReveal.Observe(false, false, false, 0);
         if (!_shown || DragInProgress) return;
         _shown = false;
         _targetOpen = false;
-        _fraction = 0;
+        _targetTitle = false;
+        _visibleDip = _paging ? PagerHeight : StripHeight;
         _holdUntil = 0;
+        _directSince = 0;
+        _approachedAt = null;
         _motion.Stop();
         _iconLoad?.Cancel();
         CancelFolderLoad();
         OverlayWindow.HideWithoutActivation(_hwnd);
     }
 
-    private void SetOpen(bool open)
+    private double TargetHeight => _targetOpen ? _height / _scale : _targetTitle ? LipHeight : StripHeight;
+
+    private void SetReveal(bool title, bool open)
     {
-        if (_paging || _targetOpen == open) return;
+        if (_paging || (_targetTitle == title && _targetOpen == open)) return;
+        var wasOpen = _targetOpen;
+        _targetTitle = title;
         _targetOpen = open;
-        _animationFrom = _fraction;
+        _animationFrom = _visibleDip;
         _animationStart = Stopwatch.GetTimestamp();
-        if (open && _active is { } group) ShowGroupContent(group);
-        if (!open) CancelFolderLoad();
+        if (open && !wasOpen && _active is { } group) ShowGroupContent(group);
+        if (!open && wasOpen)
+        {
+            CancelFolderLoad();
+            _iconLoad?.Cancel();
+        }
         if (_themes.ReduceMotion)
         {
             _motion.Stop();
-            _fraction = open ? 1 : 0;
+            _visibleDip = TargetHeight;
             ApplyFrame();
             return;
         }
@@ -250,34 +320,41 @@ internal sealed partial class DockGroupShelf : Window
 
     private void UpdateMotion()
     {
-        var progress = UiFrameLoop.Progress(_animationStart, _targetOpen ? 220 : 175);
-        _fraction = _animationFrom + ((_targetOpen ? 1.0 : 0.0) - _animationFrom) * UiFrameLoop.Ease(progress);
+        var target = TargetHeight;
+        var duration = _targetOpen ? 215 : _animationFrom > LipHeight ? 185 : 135;
+        var progress = UiFrameLoop.Progress(_animationStart, duration);
+        _visibleDip = _animationFrom + (target - _animationFrom) * UiFrameLoop.Ease(progress);
         ApplyFrame();
         if (progress >= 1) _motion.Stop();
     }
 
     private void ApplyFrame()
     {
-        var visible = _lip + (int)Math.Round((_height - _lip) * _fraction);
+        var titleOpacity = _paging ? 1 : Math.Clamp((_visibleDip - StripHeight - 4) / (LipHeight - StripHeight - 4), 0, 1);
+        _handle.Opacity = titleOpacity;
+        _handle.IsHitTestVisible = titleOpacity >= 0.65;
+        _strip.Opacity = _paging ? 0 : 1 - titleOpacity;
+        _content.IsHitTestVisible = _targetOpen;
+        var visible = Math.Clamp((int)Math.Round(_visibleDip * _scale), _lip, _height);
         var bounds = new RectInt32(_slot.X, _slot.Bottom - visible, _slot.Width, _height);
         if (_lastFrame == bounds) return;
         var clip = new PixelRect(0, 0, _slot.Width, visible);
-        var region = new PixelRegion(new PixelRect(0, 0, _slot.Width - 1, _height - 1), (int)Math.Round(13 * _scale));
+        var radius = visible <= _lip ? 0 : (int)Math.Round(13 * _scale);
         if (bounds.Width != _lastFrame.Width || bounds.Height != _lastFrame.Height)
         {
             AppWindow.MoveAndResize(bounds);
-            OverlayWindow.ApplyRoundedRegion(_hwnd, region, true, clip);
+            OverlayWindow.ApplyTopRoundedRegion(_hwnd, clip, radius);
         }
         else
         {
             if (bounds.Y < _lastFrame.Y)
             {
                 AppWindow.Move(new PointInt32(bounds.X, bounds.Y));
-                OverlayWindow.ApplyRoundedRegion(_hwnd, region, true, clip);
+                OverlayWindow.ApplyTopRoundedRegion(_hwnd, clip, radius);
             }
             else
             {
-                OverlayWindow.ApplyRoundedRegion(_hwnd, region, true, clip);
+                OverlayWindow.ApplyTopRoundedRegion(_hwnd, clip, radius);
                 AppWindow.Move(new PointInt32(bounds.X, bounds.Y));
             }
         }
@@ -288,7 +365,7 @@ internal sealed partial class DockGroupShelf : Window
     {
         CancelFolderLoad();
         _iconLoad?.Cancel();
-        if (group.AppIds.Count == 0 && group.Folders.Count == 1)
+        if (group.OpenFolderDirectly)
         {
             _ = ShowFolderAsync(group.Folders[0], allowBack: false);
             return;
@@ -304,18 +381,9 @@ internal sealed partial class DockGroupShelf : Window
         {
             var folder = MakeRow(SettingsWindow.FolderLabel(path), "\uE8B7");
             folder.Click += (_, _) => _ = ShowFolderAsync(path, allowBack: true);
-            var hovered = false;
-            folder.PointerEntered += async (_, _) =>
-            {
-                hovered = true;
-                await Task.Delay(230);
-                if (!_closed && _targetOpen && hovered && folder.IsLoaded)
-                    await ShowFolderAsync(path, allowBack: true);
-            };
-            folder.PointerExited += (_, _) => hovered = false;
             _body.Children.Add(folder);
         }
-        if (_apps is null && group.AppIds.Count > 0)
+        if (_apps is null && group.AppIds.Any(id => DockAppGroup.LocalEntryPath(id) is null))
         {
             AddStatus("Загружаю приложения…");
             if (!_catalogPending) _ = LoadCatalogAsync();
@@ -323,6 +391,17 @@ internal sealed partial class DockGroupShelf : Window
         }
         foreach (var id in group.AppIds)
         {
+            if (DockAppGroup.LocalEntryPath(id) is { } path)
+            {
+                var shortcut = MakeRow(DockAppGroup.LocalEntryLabel(path), "\uE8A7");
+                shortcut.Click += (_, _) =>
+                {
+                    if (File.Exists(path)) ShellTargets.Open(path);
+                    else AddStatus("Файл больше не находится по этому пути.");
+                };
+                _body.Children.Add(shortcut);
+                continue;
+            }
             if (_apps?.GetValueOrDefault(id) is not { } app)
             {
                 var missing = MakeRow("Недоступное приложение", "\uECAA");
@@ -338,7 +417,7 @@ internal sealed partial class DockGroupShelf : Window
             row.Click += async (_, _) => await LaunchAsync(app.Id);
             _body.Children.Add(row);
         }
-        if (_body.Children.Count == 0) AddStatus("Добавь приложения или папки в настройках Dock.");
+        if (_body.Children.Count == 0) AddStatus("Перетащи сюда приложение, файл или папку либо добавь их в настройках этой плашки.");
         _iconLoad?.Cancel();
         if (activeIcons.Count > 0)
         {

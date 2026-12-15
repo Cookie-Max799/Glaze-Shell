@@ -195,6 +195,7 @@ public sealed partial class DockWindow : Window
         _owner = owner ?? throw new ArgumentNullException(nameof(owner));
         _themes = themes ?? throw new ArgumentNullException(nameof(themes));
         _monitorTarget = new ShellMonitorTarget(monitors);
+        _groupSettings = settings;
         _groupApplications = applications;
         _groupLauncher = launcher;
         var initialSettings = settings.GetSettings();
@@ -886,6 +887,7 @@ public sealed partial class DockWindow : Window
         _dockTint = _themes.ApplyDockContrast(Root, _themes.TransparencyEnabled ? _dockLightBackground : null, _dockSample);
         (SystemBackdrop as PanelBackdrop)?.UpdateTint(_dockTint);
         PaintDockTint();
+        RefreshGroupPalette();
         if (_dockMonochromeIcons &&
             Root.Resources["GlazeDockTipText"] is SolidColorBrush iconInk && _dockIconInk != iconInk.Color)
         {

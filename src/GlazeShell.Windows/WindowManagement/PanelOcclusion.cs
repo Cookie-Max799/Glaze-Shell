@@ -19,6 +19,11 @@ public static class PanelOcclusion
     {
         if (panel.Width <= 0 || panel.Height <= 0) return false;
 
+        return IntersectsCurrent(panel, CurrentWindows(), movingWindow, liveBounds);
+    }
+
+    private static List<(nint Window, PixelRect Bounds)> CurrentWindows()
+    {
         var now = Environment.TickCount64;
         var windows = _windows ??= [];
         if (now >= _refreshAt)
@@ -30,10 +35,53 @@ public static class PanelOcclusion
                     windows.Add((hwnd, bounds));
                 return true;
             }, 0);
+            windows.Sort(static (a, b) => a.Bounds.X.CompareTo(b.Bounds.X));
             _refreshAt = now + RefreshMilliseconds;
         }
 
-        return IntersectsCurrent(panel, windows, movingWindow, liveBounds);
+        return windows;
+    }
+
+    public static PixelRect VisibleBottomSpan(PixelRect panel, nint movingWindow = 0,
+        PixelRect? liveBounds = null, bool preferRight = false) =>
+        UncoveredSpan(panel, CurrentWindows(), movingWindow, liveBounds, preferRight);
+
+    internal static PixelRect UncoveredSpan(PixelRect panel, List<(nint Window, PixelRect Bounds)> ordered,
+        nint movingWindow, PixelRect? liveBounds, bool preferRight)
+    {
+        if (panel.Width <= 0 || panel.Height <= 0) return default;
+        var useLive = movingWindow != 0 && liveBounds is { } moving && Intersects(panel, moving);
+        var blocker = liveBounds.GetValueOrDefault();
+        var end = panel.X + panel.Width;
+        var current = panel.X;
+        PixelRect best = default;
+        foreach (var (window, bounds) in ordered)
+        {
+            if (window == movingWindow || !Intersects(panel, bounds)) continue;
+            KeepFree(current, Math.Min(end, bounds.X));
+            current = Math.Max(current, bounds.X + bounds.Width);
+            if (current >= end) break;
+        }
+        KeepFree(current, end);
+        return best;
+
+        void KeepFree(int from, int to)
+        {
+            if (!useLive || blocker.X >= to || blocker.X + blocker.Width <= from)
+            {
+                Keep(from, to);
+                return;
+            }
+            Keep(from, blocker.X);
+            Keep(blocker.X + blocker.Width, to);
+        }
+
+        void Keep(int from, int to)
+        {
+            var width = to - from;
+            if (width > best.Width || (width > 0 && width == best.Width && preferRight))
+                best = new PixelRect(from, panel.Y, width, panel.Height);
+        }
     }
 
     internal static bool IntersectsCurrent(PixelRect panel,

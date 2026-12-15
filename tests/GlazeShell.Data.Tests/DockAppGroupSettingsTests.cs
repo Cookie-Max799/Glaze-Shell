@@ -11,20 +11,37 @@ public sealed class DockAppGroupSettingsTests
     public void RoundTripKeepsOrderNamesSidesAndFolderPaths()
     {
         var group = new DockAppGroup(Guid.NewGuid(), "Загрузки и почта", DockGroupSide.Right,
-            ["mail", "editor"], [@"D:\Входящие", @"C:\Users\me\Downloads"]);
+            ["mail", DockAppGroup.ShortcutId(@"C:\Users\me\Desktop\Editor.lnk")!], [@"D:\Входящие", @"C:\Users\me\Downloads"]);
         var source = UserSettingsEditor.With(new UserSettings(), dockAppGroups: [group],
-            dockGroupsEnabled: true, hideGroupedDesktopIcons: true);
+            dockGroupsEnabled: true, hideGroupedDesktopIcons: true, dockGroupsEdgeOverWindows: true);
         var document = SettingsDocument.FromSettings(source);
         Assert.IsTrue(SettingsDocumentMapper.TryMap(document, out var mapped, out _));
         Assert.IsNotNull(mapped);
         Assert.IsTrue(mapped.DockGroupsEnabled);
         Assert.IsTrue(mapped.HideGroupedDesktopIcons);
+        Assert.IsTrue(mapped.DockGroupsEdgeOverWindows);
         var result = mapped.DockAppGroups.Single();
         Assert.AreEqual(group.Id, result.Id);
         Assert.AreEqual(group.Name, result.Name);
         Assert.AreEqual(group.Side, result.Side);
         CollectionAssert.AreEqual(group.AppIds.ToArray(), result.AppIds.ToArray());
         CollectionAssert.AreEqual(group.Folders.ToArray(), result.Folders.ToArray());
+    }
+
+    [TestMethod]
+    public void OnlyExplicitSingleFolderGroupOpensFolderDirectly()
+    {
+        const string path = @"C:\Source";
+        var ordinary = new DockAppGroup(Guid.NewGuid(), "Обычная", DockGroupSide.Left, folders: [path]);
+        var direct = new DockAppGroup(Guid.NewGuid(), "Из папки", DockGroupSide.Right, folders: [path], openFolderDirectly: true);
+        var mixed = new DockAppGroup(Guid.NewGuid(), "Смешанная", DockGroupSide.Right,
+            ["editor"], [path], openFolderDirectly: true);
+        var settings = UserSettingsEditor.With(new UserSettings(), dockAppGroups: [ordinary, direct, mixed]);
+        Assert.IsTrue(SettingsDocumentMapper.TryMap(SettingsDocument.FromSettings(settings), out var mapped, out _));
+        Assert.IsNotNull(mapped);
+        Assert.IsFalse(mapped.DockAppGroups[0].OpenFolderDirectly);
+        Assert.IsTrue(mapped.DockAppGroups[1].OpenFolderDirectly);
+        Assert.IsFalse(mapped.DockAppGroups[2].OpenFolderDirectly);
     }
 
     [TestMethod]
@@ -49,6 +66,7 @@ public sealed class DockAppGroupSettingsTests
         Assert.IsTrue(SettingsDocumentMapper.TryMap(document, out var mapped, out _));
         Assert.IsNotNull(mapped);
         Assert.IsFalse(mapped.DockEnabled);
+        Assert.IsFalse(mapped.DockGroupsEdgeOverWindows);
         Assert.IsEmpty(mapped.DockAppGroups);
     }
 }

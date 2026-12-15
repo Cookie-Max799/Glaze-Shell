@@ -159,13 +159,12 @@
                             Background="{StaticResource GlazeElevatedBrush}"
                             Visibility="{x:Bind ViewModel.ShowDockGroupEditor, Mode=OneWay}">
                         <StackPanel Spacing="6">
-                            <TextBlock FontSize="15" FontWeight="SemiBold" Text="Нижние плашки: приложения и папки" />
+                            <TextBlock FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" Text="Нижние плашки: приложения и папки" />
                             <TextBlock FontSize="12.5" TextWrapping="Wrap"
                                        Text="Назови группы, выбери сторону Dock и добавь приложения или папки." />
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Button Click="OnEditDockGroupsClick" Content="Создать или настроить плашку" />
-                                <Button Click="OnAddDownloadsShelfClick" Content="Добавить «Загрузки»" />
-                            </StackPanel>
+                            <Button Click="OnEditDockGroupsClick">
+                                <TextBlock Text="Создать или настроить плашку" TextWrapping="Wrap" />
+                            </Button>
                         </StackPanel>
                     </Border>
                     <ItemsControl ItemsSource="{x:Bind ViewModel.Settings, Mode=OneWay}">

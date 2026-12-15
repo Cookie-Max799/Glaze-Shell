@@ -9,6 +9,7 @@ public sealed class DockAppGroupDocument
     public DockGroupSide Side { get; set; }
     public List<string>? AppIds { get; set; }
     public List<string>? Folders { get; set; }
+    public bool? OpenFolderDirectly { get; set; }
 }
 
 /// <summary>
@@ -86,6 +87,8 @@ public sealed class SettingsDocument
     public bool? DockMonochromeIcons { get; set; }
 
     public bool? DockGroupsEnabled { get; set; }
+
+    public bool? DockGroupsEdgeOverWindows { get; set; }
 
     public bool? HideGroupedDesktopIcons { get; set; }
 
@@ -204,10 +207,12 @@ public sealed class SettingsDocument
             DockSizePercent = settings.DockSizePercent,
             DockMonochromeIcons = settings.DockMonochromeIcons,
             DockGroupsEnabled = settings.DockGroupsEnabled,
+            DockGroupsEdgeOverWindows = settings.DockGroupsEdgeOverWindows,
             HideGroupedDesktopIcons = settings.HideGroupedDesktopIcons,
             DockAppGroups = settings.DockAppGroups.Select(group => (DockAppGroupDocument?)new DockAppGroupDocument
             {
                 Id = group.Id, Name = group.Name, Side = group.Side, AppIds = group.AppIds.ToList(), Folders = group.Folders.ToList(),
+                OpenFolderDirectly = group.OpenFolderDirectly,
             }).ToList(),
             DockMaxWidthPercent = settings.DockMaxWidthPercent,
             StartMenuTransparency = settings.StartMenuTransparency,
@@ -366,6 +371,7 @@ public static class SettingsDocumentMapper
             document.TopBarMatte ?? true, document.DockMatte ?? true, document.StartMenuMatte ?? true,
             dockMonochromeIcons: document.DockMonochromeIcons ?? false,
             dockGroupsEnabled: document.DockGroupsEnabled ?? false,
+            dockGroupsEdgeOverWindows: document.DockGroupsEdgeOverWindows ?? false,
             hideGroupedDesktopIcons: document.HideGroupedDesktopIcons ?? false,
             dockAppGroups: ReadDockGroups(document.DockAppGroups));
         diagnostics = Array.Empty<string>();
@@ -381,7 +387,7 @@ public static class SettingsDocumentMapper
             if (document is not { Name: { } name } || document.Id == Guid.Empty ||
                 !Enum.IsDefined(document.Side) || name.Trim().Length is 0 or > DockAppGroup.MaxName ||
                 name.Any(char.IsControl) || !seen.Add(document.Id)) continue;
-            groups.Add(new DockAppGroup(document.Id, name, document.Side, document.AppIds, document.Folders));
+            groups.Add(new DockAppGroup(document.Id, name, document.Side, document.AppIds, document.Folders, document.OpenFolderDirectly ?? false));
         }
         return groups;
     }

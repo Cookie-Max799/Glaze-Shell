@@ -274,13 +274,25 @@ public static class SettingsCatalog
             "dockGroupsEnabled",
             DockGroupsPageId,
             "Показывать нижние плашки",
-            "Показывает на рабочем столе выдвижные группы приложений рядом с Dock.",
+            "Показывает выдвижные группы рядом с Dock там, где их не перекрывают окна.",
             ["группы", "плашки", "приложения", "док", "ярлыки"],
             SettingKind.Toggle,
             settings => settings.DockGroupsEnabled,
             (settings, value) => UserSettingsEditor.With(settings, dockGroupsEnabled: AsBool(value)),
             [],
             IsEnabledBy: "dockEnabled"),
+
+        new(
+            "dockGroupsEdgeOverWindows",
+            DockGroupsPageId,
+            "Вызывать плашки поверх приложений",
+            "Подведи курсор к нижнему краю рядом с Dock, чтобы раскрыть плашку поверх окна, в том числе полноэкранного.",
+            ["полный экран", "плашки", "нижний край", "игры", "вызов"],
+            SettingKind.Toggle,
+            settings => settings.DockGroupsEdgeOverWindows,
+            (settings, value) => UserSettingsEditor.With(settings, dockGroupsEdgeOverWindows: AsBool(value)),
+            [],
+            IsEnabledBy: "dockGroupsEnabled"),
 
         new(
             "hideGroupedDesktopIcons",

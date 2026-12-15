@@ -71,7 +71,7 @@ public static class UserSettingsEditor
         StartMenuPosition? startMenuPosition = null,
         bool clearStartMenuPosition = false, bool? overviewDesktopDrag = null, bool? edgeDesktopDrag = null,
         bool? overviewHints = null, StartMenuEdge? startMenuEdge = null,
-        bool? topBarMatte = null, bool? dockMatte = null, bool? startMenuMatte = null)
+        bool? topBarMatte = null, bool? dockMatte = null, bool? startMenuMatte = null, bool? dockGroupsEdgeOverWindows = null)
     {
         ArgumentNullException.ThrowIfNull(source);
 
@@ -115,6 +115,7 @@ public static class UserSettingsEditor
             dockSizePercent: dockSizePercent ?? source.DockSizePercent,
             dockMonochromeIcons: dockMonochromeIcons ?? source.DockMonochromeIcons,
             dockGroupsEnabled: dockGroupsEnabled ?? source.DockGroupsEnabled,
+            dockGroupsEdgeOverWindows: dockGroupsEdgeOverWindows ?? source.DockGroupsEdgeOverWindows,
             hideGroupedDesktopIcons: hideGroupedDesktopIcons ?? source.HideGroupedDesktopIcons,
             dockAppGroups: dockAppGroups ?? source.DockAppGroups,
             dockMaxWidthPercent: dockMaxWidthPercent ?? source.DockMaxWidthPercent,

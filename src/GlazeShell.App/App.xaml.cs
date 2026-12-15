@@ -1382,6 +1382,8 @@ public partial class App : Application
     internal bool IsDesktopWindow(nint hwnd, uint processId) =>
         _desktopLayer?.OwnsWindow(hwnd) == true || ShellForeground.IsDesktop(hwnd, processId);
 
+    internal bool IsPointerOverDockGroup() => _dock?.IsPointerOverGroup() == true;
+
     internal bool IsPanelWindow(nint hwnd) =>
         (_topBar is { } topBar && hwnd == WinRT.Interop.WindowNative.GetWindowHandle(topBar)) ||
         (_dock is { } dock && hwnd == WinRT.Interop.WindowNative.GetWindowHandle(dock));

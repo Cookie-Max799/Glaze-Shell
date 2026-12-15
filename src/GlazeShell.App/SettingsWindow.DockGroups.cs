@@ -14,43 +14,6 @@ public sealed partial class SettingsWindow
 {
     private bool _editingDockGroups;
 
-    private async void OnAddDownloadsShelfClick(object sender, RoutedEventArgs args)
-    {
-        if (_editingDockGroups || Root.XamlRoot is null) return;
-        var current = _groupSettings.GetSettings();
-        var path = GlazeShell.Windows.Shell.FileExplorer.TryGetDownloadsDirectory();
-        if (path is null || !DockAppGroup.IsFolderPath(path) || !Directory.Exists(path))
-        {
-            await ShowGroupHintAsync("Папка «Загрузки» недоступна. Можно выбрать другую папку в редакторе.");
-            return;
-        }
-        if (current.DockAppGroups.Any(group => group.Folders.Contains(path, StringComparer.OrdinalIgnoreCase)))
-        {
-            if (!current.DockGroupsEnabled)
-                _groupSettings.SetSettings(UserSettingsEditor.With(current, dockGroupsEnabled: true));
-            await ShowGroupHintAsync("Папка уже добавлена. Плашки видны на рабочем столе.");
-            return;
-        }
-        try
-        {
-            var group = new DockAppGroup(Guid.NewGuid(), "Загрузки", DockGroupSide.Right, folders: [path]);
-            _groupSettings.SetSettings(UserSettingsEditor.With(current, dockGroupsEnabled: true,
-                dockAppGroups: [.. current.DockAppGroups, group]));
-            await ShowGroupHintAsync("«Загрузки» добавлены справа. Перейди на рабочий стол и наведи курсор на плашку.");
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
-        {
-            await ShowGroupHintAsync("Не удалось добавить «Загрузки».");
-        }
-    }
-
-    private async Task ShowGroupHintAsync(string text)
-    {
-        if (Root.XamlRoot is not { } root) return;
-        var dialog = new ContentDialog { XamlRoot = root, Title = "Нижние плашки", Content = text, CloseButtonText = "Понятно" };
-        _ = await dialog.ShowAsync();
-    }
-
     private async void OnEditDockGroupsClick(object sender, RoutedEventArgs args)
     {
         if (_editingDockGroups || _appCatalog is null || Root.XamlRoot is null) return;
@@ -101,7 +64,12 @@ public sealed partial class SettingsWindow
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(moveDown, "Позже на выбранной стороне");
         ToolTipService.SetToolTip(moveUp, "Раньше на выбранной стороне");
         ToolTipService.SetToolTip(moveDown, "Позже на выбранной стороне");
-        var addFolder = new Button { Content = "＋ Папка…" };
+        var addFolder = new Button { Content = "Выбрать папку…" };
+        var addFiles = new Button { Content = "Выбрать файлы…" };
+        var openFolder = new CheckBox
+        {
+            Content = new TextBlock { Text = "Показывать содержимое папки при открытии", TextWrapping = TextWrapping.Wrap },
+        };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
         var installed = new ListView { Height = 175, IsItemClickEnabled = true, SelectionMode = ListViewSelectionMode.None,
             DisplayMemberPath = nameof(GroupEntry.Label) };
@@ -113,6 +81,8 @@ public sealed partial class SettingsWindow
         var editor = new StackPanel { Spacing = 9 };
         editor.Children.Add(Row(name, side));
         editor.Children.Add(Row(new TextBlock { Text = "Порядок", VerticalAlignment = VerticalAlignment.Center }, moveUp, moveDown));
+        editor.Children.Add(Row(addFolder, addFiles));
+        editor.Children.Add(openFolder);
         editor.Children.Add(search);
         var lists = new Grid { ColumnSpacing = 12 };
         lists.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -127,7 +97,6 @@ public sealed partial class SettingsWindow
         lists.Children.Add(sources);
         lists.Children.Add(selected);
         editor.Children.Add(lists);
-        editor.Children.Add(addFolder);
 
         var root = new StackPanel { Spacing = 10 };
         root.Children.Add(Row(groupPicker, add, remove));
@@ -146,12 +115,14 @@ public sealed partial class SettingsWindow
         void RefreshLists()
         {
             if (current is null) return;
+            openFolder.IsEnabled = current.Folders.Count == 1 && current.AppIds.Count == 0;
+            openFolder.IsChecked = openFolder.IsEnabled && current.OpenFolderDirectly;
             var term = search.Text.Trim();
             installed.ItemsSource = catalog.Where(app => !current.AppIds.Contains(app.Id, StringComparer.OrdinalIgnoreCase) &&
                 app.Name.Contains(term, StringComparison.CurrentCultureIgnoreCase)).Take(100)
                 .Select(app => new GroupEntry(app.Id, app.Name, false)).ToArray();
             members.ItemsSource = current.Folders.Select(path => new GroupEntry(path, "📁  " + FolderLabel(path), true))
-                .Concat(current.AppIds.Select(id => new GroupEntry(id, names.GetValueOrDefault(id, "Недоступное приложение"), false)))
+                .Concat(current.AppIds.Select(id => new GroupEntry(id, DockAppGroup.LocalEntryPath(id) is { } path ? DockAppGroup.LocalEntryLabel(path) : names.GetValueOrDefault(id, "Недоступное приложение"), false)))
                 .ToArray();
         }
 
@@ -165,7 +136,7 @@ public sealed partial class SettingsWindow
             name.Text = current?.Name ?? "";
             side.SelectedIndex = current?.Side == DockGroupSide.Right ? 1 : 0;
             status.Text = current is null ? "Добавь первую плашку для рабочего стола." :
-                "Можно добавить приложения и локальные папки. Изменения применяются после сохранения.";
+                "Добавляй приложения, файлы и папки. Изменения применяются после сохранения.";
             RefreshLists();
             updating = false;
         }
@@ -208,6 +179,33 @@ public sealed partial class SettingsWindow
         moveUp.Click += (_, _) => Move(-1);
         moveDown.Click += (_, _) => Move(1);
         search.TextChanged += (_, _) => RefreshLists();
+        openFolder.Click += (_, _) =>
+        {
+            if (!updating && current is { } draft) draft.OpenFolderDirectly = openFolder.IsChecked == true;
+        };
+        addFiles.Click += async (_, _) =>
+        {
+            if (current is not { } draft) return;
+            addFiles.IsEnabled = false;
+            try
+            {
+                var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder };
+                picker.FileTypeFilter.Add("*");
+                InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+                var files = await picker.PickMultipleFilesAsync();
+                if (!list.Contains(draft)) return;
+                foreach (var file in files)
+                {
+                    if (draft.AppIds.Count >= DockAppGroup.MaxApps) break;
+                    if (DockAppGroup.LocalEntryId(file.Path) is { } id && !draft.AppIds.Contains(id, StringComparer.OrdinalIgnoreCase))
+                        draft.AppIds.Add(id);
+                }
+                RefreshLists();
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+            { status.Text = "Не удалось выбрать файлы."; }
+            finally { addFiles.IsEnabled = true; }
+        };
         add.Click += (_, _) =>
         {
             var draft = new GroupDraft(new DockAppGroup(Guid.NewGuid(), "Новая плашка", DockGroupSide.Left));
@@ -226,7 +224,7 @@ public sealed partial class SettingsWindow
         installed.ItemClick += (_, args) =>
         {
             if (current is not { } draft || args.ClickedItem is not GroupEntry item) return;
-            if (draft.AppIds.Count >= DockAppGroup.MaxApps) { status.Text = "В этой группе уже 48 приложений."; return; }
+            if (draft.AppIds.Count >= DockAppGroup.MaxApps) { status.Text = "В этой группе уже 48 приложений или файлов."; return; }
             draft.AppIds.Add(item.Id);
             RefreshLists();
         };
@@ -243,7 +241,7 @@ public sealed partial class SettingsWindow
             addFolder.IsEnabled = false;
             try
             {
-                var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.Downloads };
+                var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder };
                 picker.FileTypeFilter.Add("*");
                 InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
                 var folder = await picker.PickSingleFolderAsync();
@@ -268,7 +266,7 @@ public sealed partial class SettingsWindow
 
             try
             {
-                var groups = list.Select(group => new DockAppGroup(group.Id, group.Name, group.Side, group.AppIds, group.Folders)).ToArray();
+                var groups = list.Select(group => new DockAppGroup(group.Id, group.Name, group.Side, group.AppIds, group.Folders, group.OpenFolderDirectly)).ToArray();
                 var current = _groupSettings.GetSettings();
                 _groupSettings.SetSettings(UserSettingsEditor.With(current, dockAppGroups: groups,
                     dockGroupsEnabled: current.DockAppGroups.Count == 0 && groups.Length != 0 ? true : null));
@@ -316,6 +314,7 @@ public sealed partial class SettingsWindow
         internal DockGroupSide Side { get; set; } = group.Side;
         internal List<string> AppIds { get; } = [.. group.AppIds];
         internal List<string> Folders { get; } = [.. group.Folders];
+        internal bool OpenFolderDirectly { get; set; } = group.OpenFolderDirectly;
         public event PropertyChangedEventHandler? PropertyChanged;
     }
 }
