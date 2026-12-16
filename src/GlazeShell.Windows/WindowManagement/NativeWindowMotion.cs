@@ -33,25 +33,20 @@ public static class NativeWindowMotion
         var hwnd = window.Handle;
         if (!window.Exists || !User32.IsIconic(hwnd) || User32.IsHungAppWindow(hwnd)) return false;
 
-        // A visible iconic HWND gets the Windows taskbar flyout even under the
-        // opaque Genie frame, outside the restored bounds. Queue hide + restore
-        // to the same window thread while it is still iconic. No visible window
-        // is hidden, the native saved placement remains in force, and we never
-        // change desktop-wide animation settings or a foreign window's styles.
+        // Never queue SW_HIDE for an opening window. SW_SHOWNOACTIVATE
+        // restores the existing iconic window without relying on a two-message
+        // hide/show handoff. Preserve the saved maximize state where applicable.
         var placement = new WindowPlacement { Length = (uint)Marshal.SizeOf<WindowPlacement>() };
-        var show = User32.GetWindowPlacement(hwnd, ref placement) &&
-            (placement.Flags & User32.WpfRestoreToMaximized) != 0 ? User32.SwMaximize : User32.SwRestore;
-        var desktopAnimations = MinimizeAndRestoreEnabled();
-        var hiddenForRestore = desktopAnimations && User32.IsWindowVisible(hwnd) &&
-            window.Exists && User32.ShowWindowAsync(hwnd, User32.SwHide);
-        nativeAnimationMayPlay = desktopAnimations && !hiddenForRestore;
-        if (!window.Exists) return false;
-        if (User32.ShowWindowAsync(hwnd, show)) return true;
-
-        // A failed post did not enqueue a restore. If the hide was queued, make
-        // one best-effort recovery before allowing the caller's normal fallback.
-        return hiddenForRestore && window.Exists && User32.ShowWindowAsync(hwnd, show);
+        var maximize = User32.GetWindowPlacement(hwnd, ref placement) &&
+            (placement.Flags & User32.WpfRestoreToMaximized) != 0;
+        nativeAnimationMayPlay = maximize && MinimizeAndRestoreEnabled();
+        return window.Exists && User32.ShowWindowAsync(hwnd, maximize ? User32.SwMaximize : 4);
     }
+
+    public static bool IsDockRestoreComplete(PreviewWindowIdentity window) =>
+        window.Exists && DesktopThumbnail.CanUseLiveSource(window.Handle) &&
+        ApplicationActivationService.IsForeground(new GlazeShell.Core.Switching.SwitchableWindow(
+            (long)window.Handle, string.Empty, false, ProcessId: unchecked((int)window.ProcessId)));
 
     public static uint? ReadInputTime()
     {
@@ -65,8 +60,11 @@ public static class NativeWindowMotion
         var hwnd = window.Handle;
         if (!window.Exists || !User32.IsWindowVisible(hwnd) || User32.IsIconic(hwnd) ||
             User32.IsHungAppWindow(hwnd) || !stillOurClick()) return false;
-        if (User32.GetForegroundWindow() == hwnd || User32.SetForegroundWindow(hwnd)) return true;
-        return window.Exists && stillOurClick() && OverlayWindow.ActivateForInput(hwnd, focusTarget: false);
+        var target = new GlazeShell.Core.Switching.SwitchableWindow(
+            (long)hwnd, string.Empty, false, ProcessId: unchecked((int)window.ProcessId));
+        if (IsDockRestoreComplete(window)) return true;
+        return stillOurClick() && ApplicationActivationService.Activate(target, restoreMinimized: false, retry: true) &&
+            IsDockRestoreComplete(window);
     }
 
     [StructLayout(LayoutKind.Sequential)]

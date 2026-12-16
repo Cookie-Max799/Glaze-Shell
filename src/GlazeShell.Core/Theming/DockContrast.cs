@@ -2,6 +2,9 @@ namespace GlazeShell.Core.Theming;
 
 public static class DockContrast
 {
+    public static byte ShelfEdgeOpacity(byte dockGlassOpacity, bool highContrast) =>
+        highContrast ? byte.MaxValue : Math.Min(dockGlassOpacity, (byte)36);
+
     public static bool UseLightColors(double luminance, bool? previous) =>
         luminance >= (previous is null ? 0.30 : previous.Value ? 0.25 : 0.35);
 

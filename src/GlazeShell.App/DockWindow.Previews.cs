@@ -127,6 +127,7 @@ public sealed partial class DockWindow
         var minimized = DesktopThumbnail.IsMinimizedSource(identity.Handle);
         _previewBlockedTile = _previewKey;
         _previewSelectionPending = true;
+        BeginDockWindowGesture();
         try
         {
             DismissWindowPreviews(immediate: minimized || _overviewVisible);
@@ -141,6 +142,7 @@ public sealed partial class DockWindow
         finally
         {
             _previewSelectionPending = false;
+            EndDockWindowGesture();
         }
     }
 

@@ -15,6 +15,23 @@ public sealed class DockActivationTargetTests
     }
 
     [TestMethod]
+    public void LiveForegroundWinsEvenWhenTheSnapshotMarksTheWrongSibling()
+    {
+        var stale = new WindowInfo("stale", "Old", 1, state: WindowState.Normal, isForeground: true);
+        var active = new WindowInfo("active", "Current", 1, state: WindowState.Normal);
+        Assert.AreEqual(active, DockActivationTarget.Resolve([stale, active], stale.Id, active.Id));
+    }
+
+    [TestMethod]
+    [DataRow("origin", false, true)]
+    [DataRow("target", false, true)]
+    [DataRow(null, false, true)]
+    [DataRow("other", true, true)]
+    [DataRow("other", false, false)]
+    public void RetryDoesNotStealFocusAfterTheUserMovesOn(string? foreground, bool sameInput, bool expected) =>
+        Assert.AreEqual(expected, DockActivationTarget.MayContinue("origin", foreground, "target", sameInput));
+
+    [TestMethod]
     public void AClosedCachedWindowFallsBackToAnOpenSibling()
     {
         var minimized = new WindowInfo("min", "Minimized", 1, state: WindowState.Minimized);

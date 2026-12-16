@@ -35,24 +35,33 @@ public static class GlanceRanker
             return [];
         }
 
-        var scored = new List<(GlanceResult Result, int Score)>();
+        var titles = StringComparer.CurrentCultureIgnoreCase;
+        // The heap root is the worst retained match. Sequence preserves stable ordering
+        // for titles that compare equal in the current culture.
+        var worstFirst = Comparer<(int Score, string Title, long Sequence)>.Create((left, right) =>
+        {
+            var score = left.Score.CompareTo(right.Score);
+            if (score != 0) return score;
+            var title = titles.Compare(right.Title, left.Title);
+            return title != 0 ? title : right.Sequence.CompareTo(left.Sequence);
+        });
+        var best = new PriorityQueue<GlanceResult, (int Score, string Title, long Sequence)>(worstFirst);
+        long sequence = 0;
 
         foreach (var candidate in candidates)
         {
             var score = Score(candidate, terms);
+            if (score <= 0) continue;
 
-            if (score > 0)
-            {
-                scored.Add((candidate, score));
-            }
+            var priority = (score, candidate.Title, sequence++);
+            if (best.Count < limit) best.Enqueue(candidate, priority);
+            else best.EnqueueDequeue(candidate, priority);
         }
 
-        return scored
-            .OrderByDescending(entry => entry.Score)
-            .ThenBy(entry => entry.Result.Title, StringComparer.CurrentCultureIgnoreCase)
-            .Take(limit)
-            .Select(entry => entry.Result)
-            .ToArray();
+        if (best.Count == 0) return [];
+        var results = new GlanceResult[best.Count];
+        for (var index = results.Length - 1; index >= 0; index--) results[index] = best.Dequeue();
+        return results;
     }
 
     /// <summary>Оценка кандидата по всем словам запроса; 0 означает «не подходит».</summary>

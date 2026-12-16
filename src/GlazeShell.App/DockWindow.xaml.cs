@@ -71,7 +71,7 @@ public sealed partial class DockWindow : Window
     /// которые читались как дрожание.
     /// </summary>
     private static readonly TimeSpan RevealOpenDuration = TimeSpan.FromMilliseconds(260);
-    private static readonly TimeSpan RevealCloseDuration = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan RevealCloseDuration = TimeSpan.FromMilliseconds(245);
 
     /// <summary>Порог, ниже которого пересчёт визуала пропускается (меньше пиксельного шума).</summary>
     private const double MagnifyScaleEpsilon = 0.002;
@@ -289,6 +289,8 @@ public sealed partial class DockWindow : Window
         }
 
         _windowSwitch.Allow();
+        _transitionVisibility.RevealExplicitly();
+        _motionPointer = null;
         _suppressed = false;
         _revealUntil = DateTimeOffset.UtcNow + RevealHold;
         UpdateReveal();
@@ -328,6 +330,38 @@ public sealed partial class DockWindow : Window
     private readonly PanelEdgeReveal _suppressedEdge = new();
     private readonly PanelEdgeReveal _occupiedDockEdge = new();
     private bool _dockFootprintOccupied;
+    private readonly DockTransitionVisibility _transitionVisibility = new();
+    private (int X, int Y)? _motionPointer;
+
+    private void BeginDockWindowGesture()
+    {
+        _transitionVisibility.Begin();
+        RememberDockMotionPointer();
+        if (!_closed && !_suppressed && !_windowSwitch.Pending && _reveal > .05) SetRevealTarget(1);
+        UpdateReveal();
+    }
+
+    private void EndDockWindowGesture()
+    {
+        _transitionVisibility.End(Environment.TickCount64);
+        PanelOcclusion.RefreshOnNextCheck();
+        if (!_closed) UpdateReveal();
+    }
+
+    private void RememberDockMotionPointer()
+    {
+        _motionPointer = OverlayWindow.TryGetCursorScreenPosition(out var x, out var y) ? (x, y) : null;
+    }
+
+    private bool MotionPointerStillAtOrigin()
+    {
+        if (_motionPointer is not { } previous) return false;
+        if (!OverlayWindow.TryGetCursorScreenPosition(out var x, out var y)) return true;
+        var radius = Math.Max(5, (int)Math.Ceiling(7 * _deviceScale));
+        if (Math.Abs(x - previous.X) <= radius && Math.Abs(y - previous.Y) <= radius) return true;
+        _motionPointer = null;
+        return false;
+    }
 
     internal RectInt32? OverviewBounds => _dockWidth > 0 && _dockHeight > 0
         ? new RectInt32(_dockLeft, _dockTop, _dockWidth, _dockHeight)
@@ -455,7 +489,8 @@ public sealed partial class DockWindow : Window
         }
 
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        OverlayWindow.MakeTopMostToolWindow(_hwnd);
+        // The transparent client needs a redirected surface, as on the top bar and shelves.
+        OverlayWindow.MakeTopMostToolWindow(_hwnd, useRedirectionBitmap: true);
         OverlayWindow.SetNonActivating(_hwnd, true);
         ApplyBackdrop();
 
@@ -615,15 +650,25 @@ public sealed partial class DockWindow : Window
             return;
         }
 
-        if (placement.Width == _appliedPlacement.Width && placement.Height == _appliedPlacement.Height)
+        var previous = _appliedPlacement;
+        var translationOnly = placement.Width == previous.Width && placement.Height == previous.Height;
+        if (translationOnly)
             AppWindow.Move(new PointInt32(placement.X, placement.Y));
         else
             AppWindow.MoveAndResize(placement);
         _appliedPlacement = placement;
-        if (_dockArtwork is not null) RefreshDockArtwork(DockGlassRect);
+        if (_dockArtwork is not null &&
+            (!translationOnly || !MoveDockArtwork(placement.X - previous.X, placement.Y - previous.Y)))
+            RefreshDockArtwork(DockGlassRect);
     }
 
-    private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    private bool _motionLayoutDeferred;
+
+    private bool WindowMotionInProgress => _dockGenieLayer is not null || _closeMotionLayer is not null;
+
+    private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs e) => QueueMotionSafeDockLayout();
+
+    private void QueueMotionSafeDockLayout()
     {
         if (_itemsUpdateQueued) return;
         _itemsUpdateQueued = DispatcherQueue.TryEnqueue(() =>
@@ -632,9 +677,20 @@ public sealed partial class DockWindow : Window
             if (_closed) return;
             _centersDirty = true;
             _raisedDockTiles.RemoveWhere(tile => !tile.IsLoaded);
+            if (WindowMotionInProgress)
+            {
+                _motionLayoutDeferred = true;
+                return;
+            }
+            _motionLayoutDeferred = false;
             UpdateDockSize();
             AnimateNewTiles();
         });
+    }
+
+    private void CompleteDockWindowMotion()
+    {
+        if (!_closed && _motionLayoutDeferred && !WindowMotionInProgress) QueueMotionSafeDockLayout();
     }
 
     internal RectInt32? GetPinnedTileBounds(string applicationId)
@@ -877,7 +933,7 @@ public sealed partial class DockWindow : Window
 
         if (!_themes.TransparencyEnabled || _themes.HighContrast) _dockTintBrush.Color = _dockTint;
         _ = _themes.ReconcilePanelBackdrop(this, PanelSurface.Dock, _dockTint,
-            () => _ = DispatcherQueue.TryEnqueue(PaintDockTint));
+            () => _ = DispatcherQueue.TryEnqueue(PaintDockTint), bindClientBrushFirst: true);
         PaintDockTint();
     }
 
@@ -1018,7 +1074,10 @@ public sealed partial class DockWindow : Window
         var footprint = DockSilhouette.OcclusionFootprint(new System.Drawing.Rectangle(
             _dockLeft, _dockTop, _dockWidth, _dockHeight), ArtworkTopReserve);
         var bounds = new PixelRect(footprint.X, footprint.Y, footprint.Width, footprint.Height);
-        var footprintOccupied = PanelOcclusion.IntersectsWindow(bounds, _movingWindow, _movingBounds);
+        var motionTick = Environment.TickCount64;
+        var footprintOccupied = _transitionVisibility.ObserveOcclusion(
+            PanelOcclusion.IntersectsWindow(bounds, _movingWindow, _movingBounds), motionTick,
+            immediate: _movingWindow != 0 || FileDragActive);
         if (footprintOccupied && !_dockFootprintOccupied)
         {
             _occupiedDockEdge.Reset(cursorAtEdge);
@@ -1027,8 +1086,28 @@ public sealed partial class DockWindow : Window
         _dockFootprintOccupied = footprintOccupied;
 
         var foreground = _foregroundHwnd;
-        var autoHide = footprintOccupied || (_ownForeground && _hideInOwnProcess) ||
-            (_foreignForeground && (_foregroundHwnd == 0 || ShellForeground.IsTaskSwitchUi(_foregroundHwnd)));
+        var windowAnimating = WindowMotionInProgress;
+        var appForeground = !_desktopForeground && foreground != 0 &&
+            (_foreignForeground && !ShellForeground.IsTaskSwitchUi(foreground) ||
+                _ownForeground && _hideInOwnProcess);
+        var monitor = _monitorTarget.Target;
+        var work = monitor?.WorkingArea ?? monitor?.Bounds;
+        var coversMonitor = appForeground && work is not null &&
+            PanelOcclusion.ForegroundFillsWorkArea(foreground, new PixelRect(work.X, work.Y, work.Width, work.Height),
+                (int)Math.Ceiling(6 * _deviceScale));
+        var coveringWindowLanded = !_overviewVisible && !_pinned && _movingWindow == 0 &&
+            !FileDragActive && _fileSelectorItem is null && _transitionVisibility.ObserveCoveringWindow(foreground, coversMonitor);
+        var tucked = _transitionVisibility.ShouldTuck(motionTick, windowAnimating, foreground, appForeground,
+            out var justTucked);
+        if (coveringWindowLanded) RememberDockMotionPointer();
+        if (justTucked || coveringWindowLanded)
+        {
+            _revealUntil = _cursorExitUntil = DateTimeOffset.MinValue;
+            _occupiedDockEdge.Reset(cursorAtEdge);
+        }
+
+        var autoHide = tucked || footprintOccupied || (_ownForeground && _hideInOwnProcess) ||
+            (_foreignForeground && (foreground == 0 || ShellForeground.IsTaskSwitchUi(foreground)));
 
         if (_windowSwitch.ShouldStayHidden(cursorAtEdge, autoHide || _movingWindow != 0 ? 0 : foreground))
         {
@@ -1037,6 +1116,21 @@ public sealed partial class DockWindow : Window
         }
 
         if (_fileSelectorItem is not null)
+        {
+            SetRevealTarget(1);
+            return;
+        }
+
+        if (coveringWindowLanded)
+        {
+            SetRevealTarget(0);
+            return;
+        }
+
+        // Hold the anchor from mouse-up through capture, Windows' handoff, and
+        // compositor settling. This also covers the normal path without Genie.
+        if (_transitionVisibility.IsHolding(motionTick, windowAnimating) && !_suppressed && _movingWindow == 0 &&
+            _revealTarget > .05)
         {
             SetRevealTarget(1);
             return;
@@ -1076,8 +1170,9 @@ public sealed partial class DockWindow : Window
         // поэтому «невидимый» прямоугольник за краем экрана её не удерживает.
         var requestedAtEdge = _occupiedDockEdge.Observe(cursorAtEdge);
         var canHoldByHover = !footprintOccupied || FileDragActive || now < _revealUntil || now < _cursorExitUntil;
-        if ((canHoldByHover && (IsCursorOverPanel() || IsCursorOverWindowPreviews())) ||
-            (footprintOccupied ? requestedAtEdge || (FileDragActive && cursorAtEdge == true) : cursorAtEdge == true))
+        var samePointer = tucked && !FileDragActive && MotionPointerStillAtOrigin();
+        if (!samePointer && ((canHoldByHover && (IsCursorOverPanel() || IsCursorOverWindowPreviews())) ||
+            (footprintOccupied ? requestedAtEdge || (FileDragActive && cursorAtEdge == true) : cursorAtEdge == true)))
         {
             _cursorExitUntil = now + CursorExitDelay;
         }
@@ -1481,19 +1576,27 @@ public sealed partial class DockWindow : Window
     {
         if (_tileActivations.TryGetValue(item.Key, out var previous))
         {
-            if (ReferenceEquals(_dockGenieTile, tile) && _interruptDockGenie?.Invoke() == true)
-                return;
+            if (ReferenceEquals(_dockGenieTile, tile)) DisposeDockMinimizeMotion();
             await previous.Task;
             if (_closed || !tile.IsLoaded || _tileActivations.ContainsKey(item.Key)) return;
         }
 
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _tileActivations.Add(item.Key, completion);
+        var isWindowGesture = !item.IsStart;
+        if (isWindowGesture) BeginDockWindowGesture();
         try { await ActivateTileCoreAsync(tile, item, toggleForeground); }
         finally
         {
-            _tileActivations.Remove(item.Key);
-            completion.TrySetResult();
+            try
+            {
+                if (isWindowGesture) EndDockWindowGesture();
+            }
+            finally
+            {
+                _tileActivations.Remove(item.Key);
+                completion.TrySetResult();
+            }
         }
     }
 

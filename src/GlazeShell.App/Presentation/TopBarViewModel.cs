@@ -256,7 +256,8 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
     private bool _isCharging;
     private bool _isOnline;
     private double _iconScale = 1.0;
-    private readonly GpuUsageProvider _gpu = new();
+    private GpuUsageProvider? _gpu;
+    private bool _statusReading;
     private int _cpuPercent;
     private int _gpuPercent;
     private bool _hasGpu;
@@ -841,7 +842,7 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         _volumeTimer.Stop();
         _foregroundChanged.Dispose();
         QuickSettings.Dispose();
-        _gpu.Dispose();
+        if (!_statusReading) _gpu?.Dispose();
     }
 
     private void OnForegroundChanged(ForegroundWindowChanged changed)
@@ -996,29 +997,52 @@ public sealed class TopBarViewModel : INotifyPropertyChanged, IDisposable
         ClockTime = now.ToString("HH:mm", CultureInfo.CurrentCulture);
         ClockDate = now.ToString("ddd, d MMM", CultureInfo.CurrentCulture);
 
-        var power = SystemStatusProvider.GetPowerStatus();
-        HasBattery = power.HasBattery;
-        IsCharging = power.IsCharging;
-        BatteryGlyph = power.IsCharging ? "\uE83E" : "\uE83F";
-        BatteryText = power.HasBattery
-            ? string.Create(CultureInfo.CurrentCulture, $"{power.BatteryPercent}%")
-            : "Сеть";
-
-        var online = SystemStatusProvider.IsNetworkAvailable();
-        IsOnline = online;
-        NetworkGlyph = online ? "\uE701" : "\uE702";
-        NetworkText = online ? "В сети" : "Нет сети";
-
-        CpuPercent = (int)Math.Round(SystemStatusProvider.GetCpuUsage());
-        HasGpu = _gpu.TryGetUsage(out var gpu);
-
-        if (HasGpu)
-        {
-            GpuPercent = (int)Math.Round(gpu);
-        }
-
         RefreshBluetoothStatus();
         RefreshDevices();
+        if (_statusReading) return;
+        _statusReading = true;
+        _ = RefreshSystemStatusAsync();
+    }
+
+    private async Task RefreshSystemStatusAsync()
+    {
+        try
+        {
+            // PDH and network discovery can block. Run one read at a time away from
+            // the compositor/UI dispatcher; publish the snapshot back on that queue.
+            var status = await Task.Run(() =>
+            {
+                var power = SystemStatusProvider.GetPowerStatus();
+                var online = SystemStatusProvider.IsNetworkAvailable();
+                var cpu = (int)Math.Round(SystemStatusProvider.GetCpuUsage());
+                var hasGpu = (_gpu ??= new GpuUsageProvider()).TryGetUsage(out var gpu);
+                return (Power: power, Online: online, Cpu: cpu, HasGpu: hasGpu, Gpu: (int)Math.Round(gpu));
+            });
+            if (_disposed) return;
+
+            HasBattery = status.Power.HasBattery;
+            IsCharging = status.Power.IsCharging;
+            BatteryGlyph = IsCharging ? "\uE83E" : "\uE83F";
+            BatteryText = HasBattery
+                ? string.Create(CultureInfo.CurrentCulture, $"{status.Power.BatteryPercent}%")
+                : "Сеть";
+            IsOnline = status.Online;
+            NetworkGlyph = IsOnline ? "\uE701" : "\uE702";
+            NetworkText = IsOnline ? "В сети" : "Нет сети";
+            CpuPercent = status.Cpu;
+            HasGpu = status.HasGpu;
+            if (HasGpu) GpuPercent = status.Gpu;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            Trace.WriteLine($"GlazeShell.TopBar: system status could not be read. {exception}");
+        }
+        finally
+        {
+            _statusReading = false;
+            // Dispose never releases the native counter while a sample owns it.
+            if (_disposed) _gpu?.Dispose();
+        }
     }
 
     private void RefreshBluetoothStatus()

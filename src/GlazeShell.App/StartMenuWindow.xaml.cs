@@ -220,7 +220,7 @@ public sealed partial class StartMenuWindow : Window
         if (_hwnd == 0)
         {
             _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            OverlayWindow.MakeTopMostToolWindow(_hwnd);
+            OverlayWindow.MakeTopMostToolWindow(_hwnd, useRedirectionBitmap: true);
         }
         var settings = _settings.GetSettings();
         var placement = settings.StartMenuPosition;
@@ -1063,7 +1063,7 @@ public sealed partial class StartMenuWindow : Window
                 _materialFade = null;
                 _panelFill.Color = _panelTint;
             }
-            _backdrop = _themes.ReconcilePanelBackdrop(this, PanelSurface.StartMenu, _panelTint, OnMaterialChanged);
+            _backdrop = _themes.ReconcilePanelBackdrop(this, PanelSurface.StartMenu, _panelTint, OnMaterialChanged, bindClientBrushFirst: true);
         }
         _backdrop?.UpdateTint(_panelTint);
         UpdatePanelFill();

@@ -36,6 +36,17 @@ public sealed class DockGroupEdgeReveal
     }
 }
 
+public static class DockGroupVisibility
+{
+    // Dock/desktop exposure is independent of permission to open over an app.
+    public static DockGroupSlot? IdleSlot(DockGroupSlot slot, DockGroupSlot exposed,
+        int minimumExposedWidth, bool desktopOrDockVisible) =>
+        desktopOrDockVisible ? slot : exposed.Width >= minimumExposedWidth ? exposed : null;
+
+    public static DockGroupSlot OverlaySlot(DockGroupSlot slot, int screenBottom, bool appCoversPhysicalEdge) =>
+        appCoversPhysicalEdge ? slot with { Bottom = screenBottom } : slot;
+}
+
 public static class DockGroupLayout
 {
     public static DockGroupSlot? Fit(MonitorBounds screen, MonitorBounds work, int dockLeft,

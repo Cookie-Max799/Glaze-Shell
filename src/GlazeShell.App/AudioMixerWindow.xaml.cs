@@ -70,7 +70,7 @@ public sealed partial class AudioMixerWindow : Window
             presenter.IsAlwaysOnTop = true;
         }
 
-        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar, materialChanged: QueueBackdropPalette) as PanelBackdrop;
+        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar, materialChanged: QueueBackdropPalette, bindClientBrushFirst: true) as PanelBackdrop;
         SystemBackdrop = _backdrop;
         _key = _themes.GetTopBarMaterialKey();
         Root.Loaded += (_, _) => RefreshBackdrop();
@@ -96,7 +96,7 @@ public sealed partial class AudioMixerWindow : Window
         var key = _themes.GetTopBarMaterialKey();
         if (key == _key) return;
         _key = key;
-        _backdrop = _themes.ReconcilePanelBackdrop(this, PanelSurface.TopBar, materialChanged: QueueBackdropPalette);
+        _backdrop = _themes.ReconcilePanelBackdrop(this, PanelSurface.TopBar, materialChanged: QueueBackdropPalette, bindClientBrushFirst: true);
         ApplyBackdropPalette();
     }
 
@@ -113,7 +113,7 @@ public sealed partial class AudioMixerWindow : Window
 
     private async Task PrepareCoreAsync(double scale)
     {
-        OverlayWindow.MakeTopMostToolWindow(_handle);
+        OverlayWindow.MakeTopMostToolWindow(_handle, useRedirectionBitmap: true);
         OverlayWindow.UseRoundedCorners(_handle);
         OverlayWindow.SetNonActivating(_handle, true);
         AppWindow.MoveAndResize(new RectInt32(Offscreen, Offscreen, Pixels(WidthDips, scale), Pixels(HeightDips, scale)));

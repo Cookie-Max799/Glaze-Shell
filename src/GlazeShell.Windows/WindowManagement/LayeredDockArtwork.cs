@@ -63,6 +63,17 @@ public sealed class LayeredDockArtwork : IDisposable
         return PresentBitmap(bounds, opacity);
     }
 
+    public bool TryMove(PixelRect bounds)
+    {
+        if (_disposed || !_visible || _window == 0 || bounds.Width != _bounds.Width || bounds.Height != _bounds.Height)
+            return false;
+        if (!User32.SetWindowPos(_window, 0, bounds.X, bounds.Y, 0, 0,
+                User32.SwpNoSize | User32.SwpNoZOrder | User32.SwpNoActivate | User32.SwpNoOwnerZOrder))
+            return false;
+        _bounds = bounds;
+        return true;
+    }
+
     public unsafe bool PresentGenie(RectangleF origin, PointF target, WindowPreviewFrame picture,
         double progress, byte opacity = 255)
     {

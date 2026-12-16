@@ -128,6 +128,29 @@ public sealed class GlanceRankerTests
     }
 
     [TestMethod]
+    public void LimitedRankingMatchesStableFullSortAcrossScoresAndTies()
+    {
+        var candidates = Enumerable.Range(0, 4096).Select(i =>
+        {
+            var title = (i % 5) switch
+            {
+                0 => "tool",
+                1 => "TOOL",
+                2 => $"Toolkit {i % 41:00}",
+                3 => $"A tool {i % 19:00}",
+                _ => "Widget"
+            };
+            return new GlanceResult(GlanceResultKind.Application, i.ToString(System.Globalization.CultureInfo.InvariantCulture), title, keywords: "tool");
+        }).Reverse().ToArray();
+
+        var expected = candidates.OrderByDescending(item => (int.Parse(item.Id, System.Globalization.CultureInfo.InvariantCulture) % 5) switch { 0 or 1 => 1000, 2 => 800, 3 => 600, _ => 100 })
+            .ThenBy(item => item.Title, StringComparer.CurrentCultureIgnoreCase).ToArray();
+
+        foreach (var limit in new[] { 1, 8, 2000, 4096, int.MaxValue })
+            CollectionAssert.AreEqual(expected.Take(limit).ToArray(), GlanceRanker.Rank(candidates, "tool", limit).ToArray());
+    }
+
+    [TestMethod]
     public void NullCollectionsAreRejected()
     {
         Assert.ThrowsExactly<ArgumentNullException>(() => GlanceRanker.Rank(null!, "note"));

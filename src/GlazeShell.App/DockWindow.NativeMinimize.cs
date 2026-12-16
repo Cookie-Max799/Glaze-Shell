@@ -48,6 +48,12 @@ public sealed partial class DockWindow
             DispatcherQueue.TryEnqueue(() =>
             {
                 if (_closed) return;
+                if (_hwnd != 0 && _dockWidth > 0 && _reveal > 0.01)
+                {
+                    // A real foreground change need not wait for the idle cursor poll.
+                    UpdateForegroundState();
+                    UpdateReveal();
+                }
                 _nativeMinimizeForeground = changed.Window is { Type: WindowType.Application, ProcessId: > 0 } candidate &&
                     candidate.State != WindowState.Minimized ? candidate : null;
                 _nativeMinimizePrewarmAt = Environment.TickCount64 + 750;

@@ -68,13 +68,6 @@ public sealed partial class TopBarWindow
         _bluetoothPanel?.ClosePanel(immediate: true);
     }
 
-    private void PrepareUtilityPanels()
-    {
-        _ = _quickAccess.PrepareAsync(_scale);
-        _ = _clockTools.PrepareAsync(_scale);
-        _ = _audioMixer.PrepareAsync(_scale);
-    }
-
     private void RefreshUtilityPanels()
     {
         _quickAccess.RefreshBackdrop();

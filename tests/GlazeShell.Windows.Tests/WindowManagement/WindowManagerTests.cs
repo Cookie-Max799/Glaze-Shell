@@ -69,6 +69,9 @@ public sealed class WindowManagerTests
 
         Assert.IsNotNull(actual);
         Assert.AreEqual(window.Id, actual!.Id);
+        using var current = Process.GetCurrentProcess();
+        Assert.AreEqual(current.ProcessName, actual.ProcessName);
+        Assert.AreEqual(current.MainModule?.FileName, actual.ExecutablePath);
     }
 
     [TestMethod]

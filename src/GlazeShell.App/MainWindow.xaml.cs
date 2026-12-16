@@ -428,11 +428,20 @@ public sealed partial class MainWindow : Window
 
         _reopenRequestedDuringClose = false;
         _closingWithAnimation = true;
+        Storyboard? motion = null;
         try
         {
             if (useMotion)
             {
-                await AnimateCloseAsync();
+                try
+                {
+                    motion = PrepareCloseMotion();
+                    await PlayCloseMotionAsync(motion);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+                {
+                    System.Diagnostics.Trace.WriteLine($"GlazeShell.MainWindow: closing motion failed. {exception}");
+                }
             }
 
             if (_reopenRequestedDuringClose)
@@ -451,7 +460,22 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
-            _closingWithAnimation = false;
+            // Restore the full-size visual only after HideToTray/CloseForExit, or
+            // for an explicit reopen. Otherwise the last frame flashes full size.
+            try
+            {
+                if (motion is not null) ResetWindowMotion(motion);
+                else if (useMotion)
+                {
+                    Root.RenderTransform = null;
+                    Root.Opacity = 1;
+                }
+            }
+            finally
+            {
+                Root.IsHitTestVisible = true;
+                _closingWithAnimation = false;
+            }
         }
     }
 
@@ -502,20 +526,21 @@ public sealed partial class MainWindow : Window
         return storyboard;
     }
 
-    private async Task AnimateCloseAsync()
+    private Storyboard PrepareCloseMotion()
     {
         _openingMotion?.Stop();
         _openingMotion = null;
         Root.IsHitTestVisible = false;
-        var storyboard = CreateWindowMotion(1, 0.001, 1, 0,
+        return CreateWindowMotion(1, 0.001, 1, 0,
             TimeSpan.FromMilliseconds(195), EasingMode.EaseInOut);
+    }
+
+    private static async Task PlayCloseMotionAsync(Storyboard storyboard)
+    {
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         storyboard.Completed += (_, _) => completed.TrySetResult();
         storyboard.Begin();
         await Task.WhenAny(completed.Task, Task.Delay(275));
-
-        ResetWindowMotion(storyboard);
-        Root.IsHitTestVisible = true;
     }
 
     private void ResetWindowMotion(Storyboard storyboard)

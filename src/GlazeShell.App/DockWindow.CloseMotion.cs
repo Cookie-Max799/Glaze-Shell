@@ -62,12 +62,19 @@ public sealed partial class DockWindow
         if (_dockGenieIdentity.Handle == handle && _dockGenieIdentity.ThreadId == thread)
             DisposeDockMinimizeMotion();
         StopNativeCloseMotion();
+        RememberDockMotionPointer();
+        _transitionVisibility.Settle(Environment.TickCount64);
 
         try
         {
-            var frame = CreateColdGenieFrame(new PixelRect(bounds.X, bounds.Y, bounds.Width, bounds.Height)).Frame;
-            var layer = _closeMotionLayer = new LayeredDockArtwork(_hwnd, clickThrough: true);
-            var started = Stopwatch.GetTimestamp();
+            var placement = new PixelRect(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+            // For a hidden but still valid HWND, reuse only a matching frame.
+            // Destroyed or protected sources use the safe fallback.
+            var warm = MatchingCloseFrame(_nativeGenieCapture, handle, thread, placement) ??
+                MatchingCloseFrame(_previousNativeGenieCapture, handle, thread, placement);
+            var frame = warm ?? CreateColdGenieFrame(placement).Frame;
+            var layer = _closeMotionLayer = new LayeredDockArtwork(0, clickThrough: true);
+            var started = 0L;
             _closeMotionFrames = new UiFrameLoop(DispatcherQueue, Render, fallbackIntervalMs: 16);
             _closeMotionFrames.Start();
             Render();
@@ -75,7 +82,9 @@ public sealed partial class DockWindow
             void Render()
             {
                 if (!ReferenceEquals(_closeMotionLayer, layer)) return;
-                var progress = UiFrameLoop.Progress(started, 175);
+                // Start the clock only after presenting the first frame. Native
+                // popup/DIB allocation must not eat the visible part of the effect.
+                var progress = started == 0 ? 0 : UiFrameLoop.Progress(started, 205);
                 if (progress >= 1 || !CanAnimateWindowMotion)
                 {
                     StopNativeCloseMotion();
@@ -91,8 +100,13 @@ public sealed partial class DockWindow
                 var opacity = (byte)Math.Round(180 * (1 - eased));
                 try
                 {
-                    if (!layer.PresentGenie(rect, default, frame, 0, opacity) && ReferenceEquals(_closeMotionLayer, layer))
+                    if (!layer.PresentGenie(rect, default, frame, 0, opacity))
                         StopNativeCloseMotion();
+                    else if (started == 0)
+                    {
+                        layer.RaiseAboveWindows();
+                        started = Stopwatch.GetTimestamp();
+                    }
                 }
                 catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
                 {
@@ -107,6 +121,17 @@ public sealed partial class DockWindow
         }
     }
 
+    private static WindowPreviewFrame? MatchingCloseFrame(WarmGenieCapture? capture, nint handle, uint thread,
+        PixelRect placement)
+    {
+        if (capture is null || capture.Identity.Handle != handle || capture.Identity.ThreadId != thread ||
+            Environment.TickCount64 - capture.At > 4000 || capture.Frame is not { IsCompletedSuccessfully: true })
+            return null;
+        // Do not keep protected snapshot content visible after its owner closed.
+        if (!capture.Identity.Exists || !capture.Identity.AllowsSnapshot) return null;
+        return capture.Frame.Result is { } frame && SameGeniePlacement(frame.Bounds, placement) ? frame.Frame : null;
+    }
+
     private void StopNativeCloseMotion()
     {
         var frames = _closeMotionFrames;
@@ -115,5 +140,11 @@ public sealed partial class DockWindow
         _closeMotionLayer = null;
         frames?.Stop();
         layer?.Dispose();
+        if (layer is not null)
+        {
+            _transitionVisibility.Settle(Environment.TickCount64);
+            PanelOcclusion.RefreshOnNextCheck();
+        }
+        CompleteDockWindowMotion();
     }
 }

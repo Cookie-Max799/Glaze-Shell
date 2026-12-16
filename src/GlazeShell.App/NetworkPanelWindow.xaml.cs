@@ -77,7 +77,7 @@ public sealed partial class NetworkPanelWindow : Window
             presenter.IsAlwaysOnTop = true;
         }
 
-        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar, materialChanged: QueueBackdropPalette) as PanelBackdrop;
+        _backdrop = _themes.CreatePanelBackdrop(PanelSurface.TopBar, materialChanged: QueueBackdropPalette, bindClientBrushFirst: true) as PanelBackdrop;
         SystemBackdrop = _backdrop;
         _backdropKey = _themes.GetTopBarMaterialKey();
 
@@ -113,7 +113,7 @@ public sealed partial class NetworkPanelWindow : Window
         if (_backdropKey == key) return;
         _backdropKey = key;
 
-        _backdrop = _themes.ReconcilePanelBackdrop(this, PanelSurface.TopBar, materialChanged: QueueBackdropPalette);
+        _backdrop = _themes.ReconcilePanelBackdrop(this, PanelSurface.TopBar, materialChanged: QueueBackdropPalette, bindClientBrushFirst: true);
         ApplyBackdropPalette();
     }
 
@@ -136,7 +136,7 @@ public sealed partial class NetworkPanelWindow : Window
     private async Task PrepareCoreAsync(double scale)
     {
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        OverlayWindow.MakeTopMostToolWindow(hwnd);
+        OverlayWindow.MakeTopMostToolWindow(hwnd, useRedirectionBitmap: true);
         OverlayWindow.UseRoundedCorners(hwnd);
         OverlayWindow.SetNonActivating(hwnd, true);
 

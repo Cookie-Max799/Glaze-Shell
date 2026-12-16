@@ -85,6 +85,9 @@ public sealed partial class DockWindow
         var screen = _groupScreen;
         var work = _groupWork;
         var height = Math.Min(290, work.Height / _deviceScale - 8);
+        var showIdleStrips = _desktopForeground || _reveal > 0.01;
+        var dockExplicitlyRevealed = _revealUntil > DateTimeOffset.UtcNow;
+        var screenBottom = screen.Y + screen.Height;
         return Check(_leftShelves) | Check(_rightShelves);
 
         bool Check(ShelfBank bank)
@@ -122,21 +125,34 @@ public sealed partial class DockWindow
                 _movingWindow, _movingBounds, preferRight: shelf.IsLeftSide);
             var interactive = cursorAvailable && _movingWindow == 0;
             var edgeZone = Math.Max(2, (int)Math.Round(14 * _deviceScale));
-            var dockReveal = _revealUntil > DateTimeOffset.UtcNow;
-            var overWindows = shelf.EdgeReveal.Observe(_groupEdgeOverWindows && visible.Width < slot.Width,
-                dockReveal || (interactive && slot.Contains(x, y, edgeZone)),
+            var physicalEdgeCovered = _groupEdgeOverWindows && slot.Bottom != screenBottom &&
+                PanelOcclusion.IntersectsWindow(new PixelRect(slot.X, screenBottom - pixels, slot.Width, pixels),
+                    _movingWindow, _movingBounds);
+            var overlay = DockGroupVisibility.OverlaySlot(slot, screenBottom, physicalEdgeCovered);
+            var atEdge = interactive && overlay.Contains(x, y, edgeZone);
+            var peekHeight = Math.Max(pixels, (int)Math.Round(DockGroupShelf.LipHeight * _deviceScale));
+            // A maximized window can cover the title even when it stops short of the idle strip.
+            var appAtEdge = _groupEdgeOverWindows && (physicalEdgeCovered || visible.Width < slot.Width ||
+                PanelOcclusion.IntersectsWindow(new PixelRect(slot.X, slot.Bottom - peekHeight, slot.Width, peekHeight),
+                    _movingWindow, _movingBounds));
+            var overWindows = shelf.EdgeReveal.Observe(appAtEdge,
+                dockExplicitlyRevealed || atEdge,
                 interactive && shelf.HitsPoint(x, y, includePager: true), now);
             if (overWindows)
-                return shelf.Observe(slot, _deviceScale, height, interactive, x, y, now,
+                return shelf.Observe(overlay, _deviceScale, height, interactive, x, y, now,
                     allowOccludedPointer: true, allowTitle: shelf.EdgeReveal.TitleAllowed(now));
 
-            if (visible.Width < Math.Round(32 * _deviceScale))
+            var exposed = new DockGroupSlot(visible.X, slot.Bottom, visible.Width);
+            var idle = DockGroupVisibility.IdleSlot(slot, exposed, (int)Math.Round(32 * _deviceScale), showIdleStrips);
+            if (idle is not { } frame)
             {
                 shelf.Hide();
                 return false;
             }
-            var exposed = new DockGroupSlot(visible.X, slot.Bottom, visible.Width);
-            return shelf.Observe(exposed, _deviceScale, height, cursorAvailable && _movingWindow == 0, x, y, now);
+
+            // Showing a hint beside the Dock must not opt in to opening over the foreground app.
+            var pointerOnExposedSpan = x >= exposed.X && x < exposed.X + exposed.Width;
+            return shelf.Observe(frame, _deviceScale, height, interactive && pointerOnExposedSpan, x, y, now);
         }
     }
 

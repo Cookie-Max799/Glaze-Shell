@@ -31,6 +31,16 @@ public sealed class PanelOcclusionTests
     }
 
     [TestMethod]
+    public void OnlyAWindowFillingTheDocksOwnMonitorCountsAsLandedFullscreen()
+    {
+        var monitorWork = new PixelRect(-1920, 0, 1920, 1032);
+        Assert.IsTrue(PanelOcclusion.CoversWorkArea(new(-1920, 0, 1920, 1080), monitorWork, 8));
+        Assert.IsTrue(PanelOcclusion.CoversWorkArea(new(-1916, 4, 1912, 1028), monitorWork, 8));
+        Assert.IsFalse(PanelOcclusion.CoversWorkArea(new(-960, 0, 960, 1080), monitorWork, 8));
+        Assert.IsFalse(PanelOcclusion.CoversWorkArea(new(0, 0, 1920, 1080), monitorWork, 8));
+    }
+
+    [TestMethod]
     public void LiveFrameReplacesStaleCachedPositionForBothPanels()
     {
         List<(nint Window, PixelRect Bounds)> cached = [(Moving, new(400, 800, 500, 300))];

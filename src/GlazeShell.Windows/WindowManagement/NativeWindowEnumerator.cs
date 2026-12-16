@@ -57,7 +57,7 @@ internal static class NativeWindowEnumerator
         (string? Name, string? Path) process = default;
         if (includeProcess && (processes is null || !processes.TryGetValue(processId, out process)))
         {
-            process = (GetProcessName(processId), GetExecutablePath(processId));
+            process = GetProcessDetails(processId);
             processes?.Add(processId, process);
         }
 
@@ -180,39 +180,31 @@ internal static class NativeWindowEnumerator
         return WindowState.Normal;
     }
 
-    private static string? GetProcessName(int processId)
+    private static (string? Name, string? Path) GetProcessDetails(int processId)
     {
         if (processId <= 0)
         {
-            return null;
+            return default;
         }
 
         try
         {
             using var process = Process.GetProcessById(processId);
-            return process.ProcessName;
+            // A process may expose its name but deny module access, so read the fields independently.
+            return (ReadProcessField(() => process.ProcessName), ReadProcessField(() => process.MainModule?.FileName));
         }
-        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or Win32Exception or NotSupportedException)
+        catch (Exception exception) when (IsProcessUnavailable(exception))
         {
-            return null;
+            return default;
         }
     }
 
-    private static string? GetExecutablePath(int processId)
+    private static string? ReadProcessField(Func<string?> read)
     {
-        if (processId <= 0)
-        {
-            return null;
-        }
-
-        try
-        {
-            using var process = Process.GetProcessById(processId);
-            return process.MainModule?.FileName;
-        }
-        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or Win32Exception or NotSupportedException)
-        {
-            return null;
-        }
+        try { return read(); }
+        catch (Exception exception) when (IsProcessUnavailable(exception)) { return null; }
     }
+
+    private static bool IsProcessUnavailable(Exception exception) =>
+        exception is ArgumentException or InvalidOperationException or Win32Exception or NotSupportedException;
 }

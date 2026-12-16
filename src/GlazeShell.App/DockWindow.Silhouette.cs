@@ -158,6 +158,17 @@ public sealed partial class DockWindow
         }
     }
 
+    private bool MoveDockArtwork(int dx, int dy)
+    {
+        if (_closed || _nativeHiddenForHandoff || _reveal <= .001 || !_artworkShown ||
+            _dockArtwork is not { } artwork) return false;
+
+        var moved = _presentedArtworkBounds with { X = _presentedArtworkBounds.X + dx, Y = _presentedArtworkBounds.Y + dy };
+        if (!artwork.TryMove(moved)) return false;
+        _presentedArtworkBounds = moved;
+        return true;
+    }
+
     private void QueueIdleArtworkRefresh()
     {
         if (_closed || _idleArtworkRefreshQueued) return;

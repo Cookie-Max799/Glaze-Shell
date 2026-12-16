@@ -7,6 +7,16 @@ namespace GlazeShell.Core.Tests.Theming;
 public sealed class DockContrastTests
 {
     [TestMethod]
+    public void ShelfEdgeFollowsDockOpacityWithoutBecomingAnOpaqueOverlay()
+    {
+        Assert.AreEqual((byte)0, DockContrast.ShelfEdgeOpacity(0, false));
+        Assert.AreEqual((byte)26, DockContrast.ShelfEdgeOpacity(26, false));
+        Assert.AreEqual((byte)36, DockContrast.ShelfEdgeOpacity(117, false));
+        Assert.AreEqual((byte)36, DockContrast.ShelfEdgeOpacity(255, false));
+        Assert.AreEqual(byte.MaxValue, DockContrast.ShelfEdgeOpacity(26, true));
+    }
+
+    [TestMethod]
     public void AdjacentTonesDoNotFlipDockAtEverySample()
     {
         Assert.IsFalse(DockContrast.UseLightColors(0.31, false));

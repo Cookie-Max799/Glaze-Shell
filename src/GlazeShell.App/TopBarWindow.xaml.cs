@@ -61,6 +61,10 @@ public sealed partial class TopBarWindow : Window
     private readonly IDisposable _displayChanged;
     private readonly ShellMonitorTarget _monitorTarget;
     private readonly DispatcherTimer _revealWatch = new();
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _panelWarmup;
+    private bool _panelWarmupStarted;
+    private int _nextPanelWarmup;
+    private bool _resultTextRefreshPending;
     private nint _hwnd;
 
     /// <summary>Последнее применённое положение окна: панель переносится только при изменении.</summary>
@@ -146,7 +150,7 @@ public sealed partial class TopBarWindow : Window
         _monitorTarget = new ShellMonitorTarget(monitors);
         _lastTopBarSettings = settings.GetSettings();
         _hideInOwnProcess = _lastTopBarSettings.HidePanelsInGlazeShell;
-        _topBarHidesWithQuickSettings = settings.GetSettings().TopBarHidesWithQuickSettings;
+        _topBarHidesWithQuickSettings = _lastTopBarSettings.TopBarHidesWithQuickSettings;
 
         ViewModel = new TopBarViewModel(
             windows,
@@ -201,7 +205,7 @@ public sealed partial class TopBarWindow : Window
             // Панели Wi-Fi и Bluetooth прогреваются сразу после старта: к моменту клика
             // их окна уже созданы и Acrylic подключён, поэтому прозрачность видна
             // с первого кадра, а не только после повторного открытия.
-            PrepareSystemPanels();
+            QueueSystemPanelWarmup();
         };
         AppPill.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
         RunningAppsPill.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
@@ -214,15 +218,18 @@ public sealed partial class TopBarWindow : Window
         SystemPill.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
         ResultsPanel.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
         QuickSettingsPanel.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
-        StatusPill.SizeChanged += (_, _) =>
-        {
-            if (ViewModel.QuickSettings.IsOpen) QueueOverlayBoundsUpdate();
-        };
         CalendarPanel.SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
         PlannerPane.PopupHeightChanged += QueueOverlayBoundsUpdate;
 
-        ResultsList.ContainerContentChanging += (_, _) =>
-            _ = DispatcherQueue.TryEnqueue(() => ThemeApplicator.RefreshLocalText(ResultsPanel));
+        ResultsList.ContainerContentChanging += (_, args) =>
+        {
+            if (_closed || args.InRecycleQueue || _resultTextRefreshPending) return;
+            _resultTextRefreshPending = DispatcherQueue.TryEnqueue(() =>
+            {
+                _resultTextRefreshPending = false;
+                if (!_closed) ThemeApplicator.RefreshLocalText(ResultsPanel);
+            });
+        };
 
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
         ViewModel.QuickSettings.PropertyChanged += OnQuickSettingsPropertyChanged;
@@ -239,6 +246,7 @@ public sealed partial class TopBarWindow : Window
             _revealMotion.Stop();
             _inlineHeightLoop?.Stop();
             _closed = true;
+            StopSystemPanelWarmup();
             _desktopToast?.Close();
             _desktopToast = null;
             _languageToast?.Close();
@@ -2124,28 +2132,49 @@ public sealed partial class TopBarWindow : Window
     }
 
     /// <summary>
-    /// Готовит панели Wi-Fi и Bluetooth заранее: окна создаются и показываются вне экрана,
-    /// чтобы XAML и Acrylic подключились до первого клика. Иначе первый показ панели
-    /// отдавал плотный кадр без размытия, и её прозрачность не совпадала с полосой.
+    /// Прогревает скрытые панели по одной, чтобы их XAML и фон не забирали один
+    /// кадр у запуска оболочки. По клику панели всё равно готовятся сразу.
     /// </summary>
-    private void PrepareSystemPanels()
+    private void QueueSystemPanelWarmup()
     {
-        if (_closed)
+        if (_closed || _panelWarmupStarted) return;
+        _panelWarmupStarted = true;
+        _panelWarmup = DispatcherQueue.CreateTimer();
+        _panelWarmup.Interval = TimeSpan.FromMilliseconds(85);
+        _panelWarmup.Tick += WarmNextSystemPanel;
+        _panelWarmup.Start();
+    }
+
+    private void WarmNextSystemPanel(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        if (_closed || _revealMotion.IsRunning || HasPopupLayoutWork() || UtilityPanelOpen ||
+            _networkPanel?.IsOpenOrOpening == true || _bluetoothPanel?.IsOpenOrOpening == true)
         {
             return;
         }
 
-        _ = EnsureNetworkPanel().PrepareAsync(_scale);
-        _ = EnsureBluetoothPanel().PrepareAsync(_scale);
-        PrepareUtilityPanels();
+        switch (_nextPanelWarmup++)
+        {
+            case 0: _ = EnsureNetworkPanel().PrepareAsync(_scale); break;
+            case 1: _ = EnsureBluetoothPanel().PrepareAsync(_scale); break;
+            case 2: _ = _quickAccess.PrepareAsync(_scale); break;
+            case 3: _ = _clockTools.PrepareAsync(_scale); break;
+            case 4: _ = _audioMixer.PrepareAsync(_scale); break;
+            case 5: (_volumeToast ??= new VolumeToastWindow(_themes)).Prewarm(_scale); break;
+            case 6: GetDeviceToast(string.Empty).Prewarm(_scale); break;
+            case 7:
+                (_languageToast ??= new LanguageToastWindow(_themes)).Prewarm(_scale);
+                StopSystemPanelWarmup();
+                break;
+        }
+    }
 
-        // Плашки громкости и раскладки прогреваются так же: Acrylic подключается
-        // до первого показа, и появление начинается со стекла, а не с плотного кадра.
-        _volumeToast ??= new VolumeToastWindow(_themes);
-        _volumeToast.Prewarm(_scale);
-        GetDeviceToast(string.Empty).Prewarm(_scale);
-        _languageToast ??= new LanguageToastWindow(_themes);
-        _languageToast.Prewarm(_scale);
+    private void StopSystemPanelWarmup()
+    {
+        if (_panelWarmup is not { } timer) return;
+        timer.Stop();
+        timer.Tick -= WarmNextSystemPanel;
+        _panelWarmup = null;
     }
 
     private const double PopupGap = 8;
@@ -2820,7 +2849,7 @@ public sealed partial class TopBarWindow : Window
         _backdropKey = key;
 
         var prior = _backdrop;
-        _backdrop = _themes.ReconcilePanelBackdrop(this, PanelSurface.TopBar, materialChanged: QueueGlassTextRefresh);
+        _backdrop = _themes.ReconcilePanelBackdrop(this, PanelSurface.TopBar, materialChanged: QueueGlassTextRefresh, bindClientBrushFirst: true);
         if (!ReferenceEquals(prior, _backdrop)) QueueGlassTextRefresh();
         return true;
     }

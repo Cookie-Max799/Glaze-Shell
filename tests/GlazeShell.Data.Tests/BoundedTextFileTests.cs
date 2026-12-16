@@ -10,7 +10,7 @@ public sealed class BoundedTextFileTests
     public void ReadsTextWithinTheLimit()
     {
         using var temp = new TempUserData(createThemesDirectory: false);
-        const string content = "{\"a\":1}";
+        const string content = "{\"name\":\"тест 😀\"}";
         var path = temp.GetPath("document.json");
         File.WriteAllText(path, content);
 
@@ -50,9 +50,9 @@ public sealed class BoundedTextFileTests
     public void SkipsTheUtf8ByteOrderMark()
     {
         using var temp = new TempUserData(createThemesDirectory: false);
-        const string content = "{\"a\":1}";
+        const string content = "{\"name\":\"тест 😀\"}";
         var path = temp.GetPath("document.json");
-        File.WriteAllBytes(path, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true).GetBytes(content));
+        File.WriteAllText(path, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
 
         Assert.IsTrue(BoundedTextFile.TryRead(path, 1024, out var text, out _));
 
@@ -63,7 +63,7 @@ public sealed class BoundedTextFileTests
     public void DecodesUtf16ContentMarkedByItsByteOrderMark()
     {
         using var temp = new TempUserData(createThemesDirectory: false);
-        const string content = "{\"a\":1}";
+        const string content = "{\"name\":\"тест 😀\"}";
         var path = temp.GetPath("document.json");
         File.WriteAllText(path, content, Encoding.Unicode);
 

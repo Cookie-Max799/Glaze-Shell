@@ -56,6 +56,14 @@ internal static class BoundedTextFile
                 offset += read;
             }
 
+            // Ordinary JSON has no BOM. Decode the bounded byte slice directly,
+            // avoiding StreamReader buffers while preserving decoding for BOM files.
+            if (offset == 0 || buffer[0] is not (0x00 or 0xEF or 0xFE or 0xFF))
+            {
+                text = Encoding.UTF8.GetString(buffer, 0, offset);
+                return true;
+            }
+
             using var content = new MemoryStream(buffer, 0, offset, writable: false);
             using var reader = new StreamReader(content, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             text = reader.ReadToEnd();

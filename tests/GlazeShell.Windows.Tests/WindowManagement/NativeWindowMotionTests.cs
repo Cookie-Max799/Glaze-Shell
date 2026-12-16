@@ -59,9 +59,11 @@ public sealed class NativeWindowMotionTests
             User32.IsWindowVisible(sample.Handle), TimeSpan.FromSeconds(2)));
         Assert.IsFalse(NativeWindowMotion.TryQueueDockMinimize(identity));
 
+        // An iconic window must not be treated as activated, even if a restore is about to be queued.
+        Assert.IsFalse(NativeWindowMotion.IsDockRestoreComplete(identity));
         Assert.IsFalse(NativeWindowMotion.TryQueueDockRestore(identity with { ThreadId = identity.ThreadId + 1 }, out _));
         Assert.IsTrue(NativeWindowMotion.TryQueueDockRestore(identity, out var nativeAnimationMayPlay));
-        Assert.IsFalse(nativeAnimationMayPlay, "The already-iconic window has a quiet restore path.");
+        if (!maximized) Assert.IsFalse(nativeAnimationMayPlay, "Ordinary restores do not hide the target.");
         var finalBounds = default(PixelRect);
         if (!SpinWait.SpinUntil(() => OverlayWindow.TryGetWindowBounds(sample.Handle, out finalBounds) &&
             finalBounds == initial && User32.IsWindowVisible(sample.Handle), TimeSpan.FromSeconds(2)))

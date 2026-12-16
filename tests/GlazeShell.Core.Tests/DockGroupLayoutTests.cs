@@ -84,6 +84,31 @@ public sealed class DockGroupLayoutTests
     }
 
     [TestMethod]
+    public void IdleStripsStayFullWidthWhenDockOrDesktopIsVisible()
+    {
+        var slot = new DockGroupSlot(1300, 1080, 600);
+        var partial = new DockGroupSlot(1500, 1080, 400);
+        var covered = new DockGroupSlot(0, 1080, 0);
+        Assert.AreEqual(slot, DockGroupVisibility.IdleSlot(slot, covered, 40, true));
+        Assert.AreEqual(slot, DockGroupVisibility.IdleSlot(slot, partial, 40, true));
+        Assert.AreEqual(partial, DockGroupVisibility.IdleSlot(slot, partial, 40, false));
+        Assert.IsNull(DockGroupVisibility.IdleSlot(slot, covered, 40, false));
+    }
+
+    [TestMethod]
+    public void EdgeGestureWorksAtPhysicalBottomEvenWithAReservedWorkArea()
+    {
+        var slot = new DockGroupSlot(-610, 1030, 580);
+        var fullscreen = DockGroupVisibility.OverlaySlot(slot, 1080, true);
+        var normal = DockGroupVisibility.OverlaySlot(slot, 1080, false);
+        Assert.AreEqual(slot, normal);
+        Assert.IsTrue(normal.Contains(-300, 1029, 18));
+        Assert.IsFalse(normal.Contains(-300, 1079, 18));
+        Assert.IsTrue(fullscreen.Contains(-300, 1079, 18));
+        Assert.IsFalse(fullscreen.Contains(-680, 1079, 18));
+    }
+
+    [TestMethod]
     public void EdgeRevealRequiresOptInAndAnEdgeGestureBeforeHoldingOpen()
     {
         var reveal = new DockGroupEdgeReveal();

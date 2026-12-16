@@ -23,9 +23,9 @@ namespace GlazeShell.App;
 
 internal sealed partial class DockGroupShelf : Window
 {
-    internal const double StripHeight = 6;
+    internal const double StripHeight = 9;
     internal const double PagerHeight = 24;
-    private const double LipHeight = 35;
+    internal const double LipHeight = 35;
     private const double ApproachHeight = 25;
     private const int OpenDelayMs = 260;
     private readonly ThemeApplicator _themes;
@@ -42,8 +42,12 @@ internal sealed partial class DockGroupShelf : Window
     private readonly TextBlock _label = new() { TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12 };
     private Action<int>? _cycle;
     private bool _paging;
-    private readonly SolidColorBrush _stripBrush = new();
-    private readonly Border _strip = new() { Height = StripHeight, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
+    private readonly SolidColorBrush _stripOutline = new();
+    private readonly Border _strip = new()
+    {
+        Height = StripHeight, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top,
+        BorderThickness = new Thickness(0, 1, 0, 0), IsHitTestVisible = false,
+    };
     private readonly ScrollViewer _content = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     private readonly StackPanel _body = new() { Spacing = 5, Padding = new Thickness(9, 3, 9, 10) };
     private readonly SolidColorBrush _background = new();
@@ -93,7 +97,9 @@ internal sealed partial class DockGroupShelf : Window
         _handle.Resources["ButtonBackground"] = _handle.Background;
         _handle.Resources["ButtonBackgroundPointerOver"] = _handle.Background;
         _handle.Resources["ButtonBackgroundPressed"] = _handle.Background;
-        _strip.CornerRadius = new CornerRadius(3, 3, 0, 0);
+        _strip.CornerRadius = new CornerRadius(4, 4, 1, 1);
+        // ApplyDockContrast updates existing local resources, not the shared app brushes.
+        _root.Resources["GlazeDockTipText"] = new SolidColorBrush(Microsoft.UI.Colors.White);
         _handle.Click += (_, _) =>
         {
             if (_paging) _cycle?.Invoke(1);
@@ -119,7 +125,9 @@ internal sealed partial class DockGroupShelf : Window
         };
         _content.Content = _body;
         Grid.SetRow(_content, 1);
-        _strip.Background = _stripBrush;
+        // The collapsed body is the same continuous backdrop as the expanded shelf.
+        // Only the top edge needs its own brush to separate it from the desktop.
+        _strip.BorderBrush = _stripOutline;
         _root.Children.Add(_content);
         _root.Children.Add(_handle);
         _root.Children.Add(_strip);
@@ -194,9 +202,9 @@ internal sealed partial class DockGroupShelf : Window
         {
             _label.Foreground = labelInk;
             _handle.Foreground = labelInk;
+            _stripOutline.Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(labelInk.Color,
+                DockContrast.ShelfEdgeOpacity(_themes.DockGlassOpacity, _themes.HighContrast));
         }
-        if (_root.Resources.TryGetValue("GlazeDockIndicator", out var value) && value is SolidColorBrush ink)
-            _stripBrush.Color = GlazeShell.App.Theming.GlazePalette.WithAlpha(ink.Color, _themes.HighContrast ? (byte)255 : (byte)157);
         if (!_themes.TransparencyEnabled || _themes.HighContrast) _background.Color = _tint;
         _ = _themes.ReconcilePanelBackdrop(this, PanelSurface.Dock, _tint,
             () => _ = DispatcherQueue.TryEnqueue(UpdateBackground), bindClientBrushFirst: true);

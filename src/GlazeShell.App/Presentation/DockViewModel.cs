@@ -463,8 +463,9 @@ public sealed class DockViewModel : IDisposable
         Func<Func<Task<ApplicationLaunchResult>>, Task<ApplicationLaunchResult>>? animateColdLaunch)
     {
         var isExplorer = IsExplorerItem(item);
+        var origin = ReadActivationOrigin();
         _primaryWindowByAppId.TryGetValue(applicationId, out var cachedWindowId);
-        if (DockActivationTarget.Resolve(GetWindows(item), cachedWindowId) is { } selected)
+        if (DockActivationTarget.Resolve(GetWindows(item), cachedWindowId, origin.Window) is { } selected)
         {
             if (selected.State != WindowState.Minimized && IsForegroundWindow(selected.Id))
             {
@@ -487,15 +488,8 @@ public sealed class DockViewModel : IDisposable
                 if (attempt == 0 && animateRestore is not null &&
                     await animateRestore(target)) return false;
 
-                if (_windows.GetWindow(target.Id) is not { } current || current.ProcessId != target.ProcessId)
-                    return false;
-                if (_windows.FocusWindow(selected.Id))
-                {
-                    return false;
-                }
-
-                if (attempt == 0) prepareFocusRetry?.Invoke();
-                if (attempt < 2) await Task.Delay(35);
+                await FocusDockWindowAsync(target, origin, prepareFocusRetry);
+                return false;
             }
 
             return false;
@@ -568,6 +562,7 @@ public sealed class DockViewModel : IDisposable
         var target = FileExplorer.DownloadsTarget;
         if (!_activationGate.TryBegin(target, Environment.TickCount64)) return;
         var opened = false;
+        var origin = ReadActivationOrigin();
         try
         {
             var refreshed = await RefreshDownloadsAsync();
@@ -578,7 +573,7 @@ public sealed class DockViewModel : IDisposable
                 if (_windows.GetWindow(existing.Id) is { } window && window.ProcessId == existing.ProcessId &&
                     FileExplorer.IsFolderWindow(window)) candidates.Add(window);
             }
-            if (DockActivationTarget.Resolve(candidates, _lastDownloadsWindowId) is { } current)
+            if (DockActivationTarget.Resolve(candidates, _lastDownloadsWindowId, origin.Window) is { } current)
             {
                 _lastDownloadsWindowId = current.Id;
                 if (current.State != WindowState.Minimized && IsForegroundWindow(current.Id))
@@ -588,13 +583,7 @@ public sealed class DockViewModel : IDisposable
                 }
                 if (animateRestore is not null && await animateRestore(current))
                     return;
-                if (_windows.GetWindow(current.Id) is not { } remaining || remaining.ProcessId != current.ProcessId)
-                    return;
-                if (!_windows.FocusWindow(current.Id))
-                {
-                    prepareFocusRetry?.Invoke();
-                    _ = _windows.FocusWindow(current.Id);
-                }
+                await FocusDockWindowAsync(current, origin, prepareFocusRetry);
                 return;
             }
 
@@ -742,10 +731,10 @@ public sealed class DockViewModel : IDisposable
                 return;
             if (item?.IsFolder == true) _lastDownloadsWindowId = current.Id;
             if (IsForegroundWindow(current.Id)) return;
+            var origin = ReadActivationOrigin();
             if (animateRestore is not null && await animateRestore(current)) return;
 
-            if (isCurrent() && !IsForegroundWindow(current.Id))
-                _ = _windows.FocusWindow(current.Id);
+            if (isCurrent()) await FocusDockWindowAsync(current, origin, isCurrent: isCurrent);
         }
         finally
         {
@@ -868,6 +857,41 @@ public sealed class DockViewModel : IDisposable
     /// Проверяет, что окно приложения активно. Сравнивается идентификатор окна, а не
     /// состояние снимка: активное окно могло смениться после последней пересборки.
     /// </summary>
+    private (string? Window, uint? Input) ReadActivationOrigin() =>
+        (ReadForegroundId(), NativeWindowMotion.ReadInputTime());
+
+    private string? ReadForegroundId()
+    {
+        try { return _windows.GetForegroundWindow()?.Id; }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            Trace.WriteLine($"GlazeShell.Dock: foreground lookup failed. {exception.GetType().Name}");
+            return null;
+        }
+    }
+
+    private async Task FocusDockWindowAsync(WindowInfo target, (string? Window, uint? Input) origin,
+        Action? prepareFocusRetry = null, Func<bool>? isCurrent = null)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            if (!_initialized || isCurrent?.Invoke() == false ||
+                _windows.GetWindow(target.Id) is not { } current || current.ProcessId != target.ProcessId)
+                return;
+
+            var foreground = ReadForegroundId();
+            if (foreground == target.Id && current.State != WindowState.Minimized) return;
+            if (!DockActivationTarget.MayContinue(origin.Window, foreground, target.Id,
+                    origin.Input == NativeWindowMotion.ReadInputTime())) return;
+
+            // FocusWindow can initially return false while Windows is processing
+            // a restore. Retry this click, not the next click by the user.
+            if (_windows.FocusWindow(target.Id)) return;
+            if (attempt == 0) prepareFocusRetry?.Invoke();
+            if (attempt < 2) await Task.Delay(45);
+        }
+    }
+
     private bool IsForegroundWindow(string windowId)
     {
         try

@@ -97,6 +97,21 @@ public static class PanelOcclusion
         return false;
     }
 
+    public static bool ForegroundFillsWorkArea(nint foreground, PixelRect work, int tolerance)
+    {
+        if (foreground == 0 || work.Width <= 0 || work.Height <= 0) return false;
+        foreach (var (window, frame) in CurrentWindows())
+        {
+            if (window == foreground) return CoversWorkArea(frame, work, tolerance);
+        }
+        return false;
+    }
+
+    internal static bool CoversWorkArea(PixelRect frame, PixelRect work, int tolerance) =>
+        frame.X <= work.X + tolerance && frame.Y <= work.Y + tolerance &&
+        frame.X + frame.Width >= work.X + work.Width - tolerance &&
+        frame.Y + frame.Height >= work.Y + work.Height - tolerance;
+
     public static void RefreshOnNextCheck() => _refreshAt = 0;
 
     public static bool IntersectsWindow(nint hwnd, PixelRect panel) =>
