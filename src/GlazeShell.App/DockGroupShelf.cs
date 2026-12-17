@@ -375,7 +375,7 @@ internal sealed partial class DockGroupShelf : Window
         _iconLoad?.Cancel();
         if (group.OpenFolderDirectly)
         {
-            _ = ShowFolderAsync(group.Folders[0], allowBack: false);
+            _ = ShowFolderAsync(DockFolderLocation.OpenRoot(group.Folders[0], returnsToGroup: false));
             return;
         }
         ShowItems(group);
@@ -388,7 +388,7 @@ internal sealed partial class DockGroupShelf : Window
         foreach (var path in group.Folders)
         {
             var folder = MakeRow(SettingsWindow.FolderLabel(path), "\uE8B7");
-            folder.Click += (_, _) => _ = ShowFolderAsync(path, allowBack: true);
+            folder.Click += (_, _) => _ = ShowFolderAsync(DockFolderLocation.OpenRoot(path, returnsToGroup: true));
             _body.Children.Add(folder);
         }
         if (_apps is null && group.AppIds.Any(id => DockAppGroup.LocalEntryPath(id) is null))
@@ -444,7 +444,7 @@ internal sealed partial class DockGroupShelf : Window
             if (_closed) return;
             _apps = all.DistinctBy(app => app.Id, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(app => app.Id, StringComparer.OrdinalIgnoreCase);
-            if (_targetOpen && _active is { } group && _folderPath is null) ShowItems(group);
+            if (_targetOpen && _active is { } group && _folderLocation is null) ShowItems(group);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
         {

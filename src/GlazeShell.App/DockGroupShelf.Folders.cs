@@ -1,3 +1,4 @@
+using GlazeShell.Core.Display;
 using GlazeShell.Core.Models;
 using GlazeShell.Windows.WindowManagement;
 using Microsoft.UI.Xaml;
@@ -13,34 +14,42 @@ internal sealed partial class DockGroupShelf
     private const int MaxFolderEntries = 100;
     private const int FolderScanLimit = 350;
     private CancellationTokenSource? _folderLoad;
-    private string? _folderPath;
+    private DockFolderLocation? _folderLocation;
     private long _lastFolderDrag;
 
     private bool DragInProgress => _lastFolderDrag != 0 &&
         (Environment.TickCount64 - _lastFolderDrag < 350 || OverlayWindow.IsLeftButtonDown());
 
-    private async Task ShowFolderAsync(string path, bool allowBack)
+    private async Task ShowFolderAsync(DockFolderLocation location)
     {
+        var path = location.Path;
         if (_closed || !DockAppGroup.IsFolderPath(path)) return;
         CancelFolderLoad();
         _iconLoad?.Cancel();
         var cancellation = new CancellationTokenSource();
         _folderLoad = cancellation;
-        _folderPath = path;
+        _folderLocation = location;
         _body.Children.Clear();
 
         var header = new Grid { ColumnSpacing = 5 };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        if (allowBack)
+        if (location.CanGoBack)
         {
             var back = MakeRow(SettingsWindow.FolderLabel(path), "\uE72B");
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(back, "Назад · " + SettingsWindow.FolderLabel(path));
+            var destination = location.Parent is { } parent ? SettingsWindow.FolderLabel(parent.Path) : "Содержимое плашки";
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(back, "Назад · " + destination);
+            ToolTipService.SetToolTip(back, "Назад · " + destination);
             back.Click += (_, _) =>
             {
-                if (_active is not { } group) return;
-                CancelFolderLoad();
-                ShowItems(group);
+                if (!ReferenceEquals(_folderLocation, location)) return;
+                if (location.Parent is { } previous)
+                    _ = ShowFolderAsync(previous);
+                else if (location.ReturnsToGroup && _active is { } group)
+                {
+                    CancelFolderLoad();
+                    ShowItems(group);
+                }
             };
             header.Children.Add(back);
         }
@@ -60,7 +69,7 @@ internal sealed partial class DockGroupShelf
                 _ = await global::Windows.System.Launcher.LaunchFolderAsync(folder);
             }
             catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
-            { if (!_closed) AddStatus("Не удалось открыть папку."); }
+            { if (!_closed && ReferenceEquals(_folderLocation, location)) AddStatus("Не удалось открыть папку."); }
         };
         Grid.SetColumn(open, 1);
         header.Children.Add(open);
@@ -74,7 +83,7 @@ internal sealed partial class DockGroupShelf
             if (cancellation.IsCancellationRequested || _closed || !ReferenceEquals(_folderLoad, cancellation)) return;
             entriesHost.Children.Clear();
             if (scan.Entries.Length > 0)
-                entriesHost.Children.Add(MakeFileList(scan.Entries));
+                entriesHost.Children.Add(MakeFileList(scan.Entries, location));
             if (scan.Entries.Length == 0)
                 entriesHost.Children.Add(new TextBlock { Text = "Папка пуста", Margin = new Thickness(5) });
             else if (scan.Truncated)
@@ -96,7 +105,7 @@ internal sealed partial class DockGroupShelf
         }
     }
 
-    private ListView MakeFileList(FolderEntry[] entries)
+    private ListView MakeFileList(FolderEntry[] entries, DockFolderLocation location)
     {
         var list = new ListView
         {
@@ -109,8 +118,8 @@ internal sealed partial class DockGroupShelf
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(list, "Файлы в папке. Можно перетащить.");
         list.ItemClick += (_, args) =>
         {
-            if (args.ClickedItem is FolderEntry { IsFolder: true } folder)
-                _ = ShowFolderAsync(folder.FullPath, allowBack: true);
+            if (ReferenceEquals(_folderLocation, location) && args.ClickedItem is FolderEntry { IsFolder: true } folder)
+                _ = ShowFolderAsync(location.OpenChild(folder.FullPath));
         };
         var initialized = new HashSet<SelectorItem>();
         list.ContainerContentChanging += (_, args) =>
@@ -134,7 +143,7 @@ internal sealed partial class DockGroupShelf
     {
         _folderLoad?.Cancel();
         _folderLoad = null;
-        _folderPath = null;
+        _folderLocation = null;
     }
 
     private static FolderSnapshot ReadFolder(string path, CancellationToken cancellationToken)
