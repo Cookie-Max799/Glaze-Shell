@@ -125,7 +125,7 @@ cd "Glaze-Shell"
 dotnet run --project .\src\GlazeShell.App\GlazeShell.App.csproj
 ```
 
-Первый запуск восстанавливает NuGet-пакеты и собирает проект, поэтому может занять несколько минут. В корне репозитория лежит `glaze.cmd`: двойной клик собирает и запускает приложение (можно передать `Release`). Полная инструкция — в [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+Первый запуск восстанавливает NuGet-пакеты и собирает проект, поэтому может занять несколько минут. В корне репозитория лежит `glaze.cmd`: двойной клик собирает и запускает приложение. В PowerShell используйте `.\glaze.cmd` для Debug или `.\glaze.cmd Release` для Release. Полная инструкция — в [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Тестирование
 

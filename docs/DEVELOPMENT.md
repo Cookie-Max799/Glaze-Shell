@@ -78,8 +78,8 @@ dotnet run --project .\src\GlazeShell.App\GlazeShell.App.csproj
 Или через скрипт быстрого запуска:
 
 ```powershell
-glaze.cmd Debug
-glaze.cmd Release
+.\glaze.cmd Debug
+.\glaze.cmd Release
 ```
 
 Альтернативно можно запустить собранный исполняемый файл:
@@ -108,9 +108,9 @@ dotnet test
 
 В корне репозитория лежит `glaze.cmd`: двойной клик по нему собирает и запускает приложение (консоль закрывается, приложение продолжает работать). Конфигурация по умолчанию — `Debug`, можно передать `Release`:
 
-```text
-glaze.cmd
-glaze.cmd Release
+```powershell
+.\glaze.cmd
+.\glaze.cmd Release
 ```
 
 ## Тестирование
