@@ -138,5 +138,5 @@ public static class GlanceRanker
     private static string[] Split(string? query) =>
         string.IsNullOrWhiteSpace(query)
             ? []
-            : query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            : query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
 }

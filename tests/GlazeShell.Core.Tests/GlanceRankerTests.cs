@@ -81,11 +81,15 @@ public sealed class GlanceRankerTests
     }
 
     [TestMethod]
-    public void AllTermsMustMatch()
+    [DataRow("visual code")]
+    [DataRow("visual\tcode")]
+    [DataRow("visual\u00A0code")]
+    [DataRow("  visual\r\ncode  ")]
+    public void AllTermsMustMatch(string query)
     {
         var results = GlanceRanker.Rank(
             [Result("Visual Studio Code"), Result("Visual Studio")],
-            "visual code");
+            query);
 
         Assert.HasCount(1, results);
         Assert.AreEqual("Visual Studio Code", results[0].Title);
