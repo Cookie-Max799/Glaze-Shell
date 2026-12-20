@@ -28,6 +28,12 @@ public sealed class FilePreviewTests
         Assert.AreEqual(FilePreviewKind.Text, FilePreview.Classify("settings.json", isDirectory: false));
         Assert.AreEqual(FilePreviewKind.Text, FilePreview.Classify("Program.cs", isDirectory: false));
         Assert.AreEqual(FilePreviewKind.Text, FilePreview.Classify(".gitignore", isDirectory: false));
+        Assert.AreEqual(FilePreviewKind.Text, FilePreview.Classify("GlazeShell.SLNX", isDirectory: false));
+        Assert.AreEqual(FilePreviewKind.Text, FilePreview.Classify(".gitattributes", isDirectory: false));
+        Assert.AreEqual(FilePreviewKind.Text, FilePreview.Classify(".editorconfig", isDirectory: false));
+        Assert.AreEqual(FilePreviewKind.Text, FilePreview.Classify("pyproject.toml", isDirectory: false));
+        Assert.AreEqual(FilePreviewKind.Text, FilePreview.Classify("Module.psm1", isDirectory: false));
+        Assert.AreEqual(FilePreviewKind.Text, FilePreview.Classify("Module.psd1", isDirectory: false));
     }
 
     [TestMethod]

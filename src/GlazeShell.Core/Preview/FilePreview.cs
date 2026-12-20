@@ -72,7 +72,8 @@ public sealed record FilePreview(
     {
         "txt", "log", "md", "markdown", "json", "xml", "yml", "yaml", "ini", "cfg", "conf", "csv",
         "cs", "c", "cpp", "h", "hpp", "py", "js", "jsx", "ts", "tsx", "html", "htm", "css", "scss",
-        "ps1", "bat", "cmd", "sh", "sql", "xaml", "csproj", "sln", "props", "targets", "gitignore",
+        "ps1", "psm1", "psd1", "bat", "cmd", "sh", "sql", "xaml", "csproj", "sln", "slnx",
+        "props", "targets", "gitignore", "gitattributes", "editorconfig", "toml",
     };
 
     private static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
