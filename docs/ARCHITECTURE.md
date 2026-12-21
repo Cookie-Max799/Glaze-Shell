@@ -200,7 +200,7 @@ Persistence contracts: `PersistenceStatus` (`Created`/`Loaded`/`Migrated`/`Recov
 
 На Phase 1 (B2) добавляет:
 
-- `FileSystem/NativeFilePreviewReader.cs` — реализация `IFilePreviewReader` для Quick Preview: текст читается в `FileStream` с `FileShare.ReadWrite|Delete` (предпросмотр не блокирует файл), до 256 КБ и 120 000 символов с пометкой об обрезке; кодировка определяется по BOM (UTF-8, UTF-16 LE/BE), файл с нулевыми байтами без BOM считается двоичным и содержимое не отдаётся; сводка папки считает элементы с ограничением 10 000 и пропуском скрытых/системных; недоступный путь возвращает `null`.
+- `FileSystem/NativeFilePreviewReader.cs` — реализация `IFilePreviewReader` для Quick Preview: текст читается в `FileStream` с `FileShare.ReadWrite|Delete` (предпросмотр не блокирует файл), до 256 КБ и 120 000 символов с пометкой об обрезке; кодировка определяется по BOM (UTF-8, UTF-16 LE/BE, UTF-32 LE/BE), файл с нулевыми байтами без BOM считается двоичным и содержимое не отдаётся; сводка папки считает элементы с ограничением 10 000 и пропуском скрытых/системных; недоступный путь возвращает `null`.
 
 На Phase 1 (I5) добавляет:
 

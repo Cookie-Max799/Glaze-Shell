@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- Quick Preview корректно читает текст с меткой кодировки UTF-32 в обоих порядках байтов.
+
 - Quick Preview показывает содержимое файлов SLNX, TOML, EditorConfig, Git Attributes и модулей PowerShell (`.psm1`, `.psd1`).
 
 - Поиск Glance распознаёт разные пробельные символы между словами, в том числе при вставке запроса.

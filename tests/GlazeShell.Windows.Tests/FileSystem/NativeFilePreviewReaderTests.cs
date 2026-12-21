@@ -104,6 +104,12 @@ public sealed class NativeFilePreviewReaderTests
             var utf16Be = Path.Combine(path, "utf16-be.txt");
             File.WriteAllBytes(utf16Be, [.. Encoding.BigEndianUnicode.GetPreamble(), .. Encoding.BigEndianUnicode.GetBytes("世界")]);
             Assert.AreEqual("世界", reader.Read(utf16Be)?.Content);
+            var utf32 = Path.Combine(path, "utf32.txt");
+            File.WriteAllText(utf32, "Привет 🌍", Encoding.UTF32);
+            Assert.AreEqual("Привет 🌍", reader.Read(utf32)?.Content);
+            var utf32Be = Path.Combine(path, "utf32-be.txt");
+            File.WriteAllText(utf32Be, "世界 🌍", new UTF32Encoding(bigEndian: true, byteOrderMark: true));
+            Assert.AreEqual("世界 🌍", reader.Read(utf32Be)?.Content);
             var empty = Path.Combine(path, "empty.txt");
             File.WriteAllText(empty, string.Empty);
             Assert.AreEqual(string.Empty, reader.Read(empty)?.Content);

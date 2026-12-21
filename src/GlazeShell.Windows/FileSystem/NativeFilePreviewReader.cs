@@ -152,13 +152,19 @@ public sealed class NativeFilePreviewReader : IFilePreviewReader
     }
 
     /// <summary>
-    /// Текст ли это: BOM UTF-8/UTF-16 однозначно говорит «да», нулевой байт без BOM — «нет»
+    /// Текст ли это: BOM UTF-8/UTF-16/UTF-32 однозначно говорит «да», нулевой байт без BOM — «нет»
     /// (двоичный файл с текстовым расширением). Кодировки без BOM (например UTF-16 без
     /// метки) распознаются как двоичные — это ограничение базового слайса.
     /// </summary>
     private static bool LooksLikeText(ReadOnlySpan<byte> buffer, out int bomLength)
     {
         bomLength = 0;
+
+        if (buffer is [0xFF, 0xFE, 0x00, 0x00, ..] or [0x00, 0x00, 0xFE, 0xFF, ..])
+        {
+            bomLength = 4;
+            return true;
+        }
 
         if (buffer.Length >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF)
         {
@@ -181,9 +187,11 @@ public sealed class NativeFilePreviewReader : IFilePreviewReader
         return !buffer[..Math.Min(buffer.Length, ProbeBytes)].Contains((byte)0);
     }
 
-    /// <summary>Кодировка по BOM: три байта — UTF-8, FF FE — UTF-16 LE, FE FF — UTF-16 BE.</summary>
+    /// <summary>Кодировка по BOM: три байта — UTF-8, два — UTF-16, четыре — UTF-32.</summary>
     private static Encoding DetectEncoding(ReadOnlySpan<byte> buffer, int bomLength) => bomLength switch
     {
+        4 when buffer[0] == 0x00 => new UTF32Encoding(bigEndian: true, byteOrderMark: true),
+        4 => Encoding.UTF32,
         2 when buffer[0] == 0xFE => Encoding.BigEndianUnicode,
         2 => Encoding.Unicode,
         _ => Encoding.UTF8,
