@@ -26,6 +26,22 @@ public sealed class ClockStateTests
     }
 
     [TestMethod]
+    public void DueAlarmsAreReportedChronologically()
+    {
+        var now = new DateTimeOffset(2026, 12, 10, 9, 0, 0, TimeSpan.Zero);
+        var first = new ClockAlarm(Guid.NewGuid(), "First", 7, 0, false, now.AddHours(-2));
+        var second = new ClockAlarm(Guid.NewGuid(), "Second", 8, 0, false, now.AddHours(-1));
+        var future = new ClockAlarm(Guid.NewGuid(), "Future", 10, 0, false, now.AddHours(1));
+        var clock = new ClockState(null, null, [second, future, first]);
+
+        var (updated, timer, alarms) = clock.CollectDue(now, TimeZoneInfo.Utc);
+
+        Assert.IsFalse(timer);
+        CollectionAssert.AreEqual(new[] { first, second }, alarms);
+        CollectionAssert.AreEqual(new[] { future }, updated.Alarms);
+    }
+
+    [TestMethod]
     public void FutureAlarmAndPausedTimerAreUnchanged()
     {
         var now = new DateTimeOffset(2026, 12, 10, 7, 0, 0, TimeSpan.Zero);

@@ -37,7 +37,7 @@ public sealed record ClockState(DateTimeOffset? TimerEnd, long? TimerPausedTicks
     public (ClockState State, bool TimerRang, ClockAlarm[] AlarmsRang) CollectDue(DateTimeOffset now, TimeZoneInfo zone)
     {
         var timerRang = TimerEnd is { } end && end <= now;
-        var due = Alarms.Where(alarm => alarm.DueAt <= now).ToArray();
+        var due = Alarms.Where(alarm => alarm.DueAt <= now).OrderBy(alarm => alarm.DueAt).ToArray();
         if (!timerRang && due.Length == 0) return (this, false, []);
 
         var next = Alarms.Where(alarm => alarm.DueAt > now).ToList();
