@@ -167,6 +167,30 @@ public sealed class NativeFilePreviewReaderTests
     }
 
     [TestMethod]
+    public void ReadTextCharacterLimitDoesNotSplitSurrogatePair()
+    {
+        var reader = new NativeFilePreviewReader();
+        var path = CreateTemporaryDirectory();
+
+        try
+        {
+            var file = Path.Combine(path, "long.txt");
+            var prefix = new string('a', NativeFilePreviewReader.MaxTextCharacters - 1);
+            File.WriteAllText(file, prefix + "🌍");
+
+            var preview = reader.Read(file);
+
+            Assert.IsNotNull(preview);
+            Assert.IsTrue(preview.IsTruncated);
+            Assert.AreEqual(prefix, preview.Content);
+        }
+        finally
+        {
+            Directory.Delete(path, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void ReadNonTextKindsReturnsMetadataOnly()
     {
         var reader = new NativeFilePreviewReader();

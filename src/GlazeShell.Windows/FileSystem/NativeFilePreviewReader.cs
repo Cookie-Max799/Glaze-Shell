@@ -144,7 +144,11 @@ public sealed class NativeFilePreviewReader : IFilePreviewReader
 
         if (text.Length > MaxTextCharacters)
         {
-            text = text[..MaxTextCharacters];
+            var characterLimit = char.IsHighSurrogate(text[MaxTextCharacters - 1]) &&
+                char.IsLowSurrogate(text[MaxTextCharacters])
+                ? MaxTextCharacters - 1
+                : MaxTextCharacters;
+            text = text[..characterLimit];
             truncated = true;
         }
 
