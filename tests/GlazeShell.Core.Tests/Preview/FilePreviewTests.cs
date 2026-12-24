@@ -45,10 +45,22 @@ public sealed class FilePreviewTests
     }
 
     [TestMethod]
+    [DataRow("README")]
+    [DataRow("license")]
+    [DataRow("CHANGELOG")]
+    [DataRow("Makefile")]
+    [DataRow(@"C:\Temp\Dockerfile")]
+    public void ClassifyRecognizesKnownExtensionlessTextFiles(string name)
+    {
+        Assert.AreEqual(FilePreviewKind.Text, FilePreview.Classify(name, isDirectory: false));
+        Assert.AreEqual(FilePreviewKind.Folder, FilePreview.Classify(name, isDirectory: true));
+    }
+
+    [TestMethod]
     public void ClassifyFallsBackToOtherForUnknownOrMissingExtension()
     {
         Assert.AreEqual(FilePreviewKind.Other, FilePreview.Classify("setup.bin", isDirectory: false));
-        Assert.AreEqual(FilePreviewKind.Other, FilePreview.Classify("LICENSE", isDirectory: false));
+        Assert.AreEqual(FilePreviewKind.Other, FilePreview.Classify("unknown", isDirectory: false));
         Assert.AreEqual(FilePreviewKind.Other, FilePreview.Classify("trailing.", isDirectory: false));
         Assert.AreEqual(FilePreviewKind.Other, FilePreview.Classify(null, isDirectory: false));
         Assert.AreEqual(FilePreviewKind.Other, FilePreview.Classify(string.Empty, isDirectory: false));

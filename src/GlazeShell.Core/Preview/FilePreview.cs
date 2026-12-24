@@ -32,7 +32,9 @@ public sealed record FilePreview(
 
         if (extension.Length == 0)
         {
-            return FilePreviewKind.Other;
+            return ExtensionlessTextNames.Contains(Path.GetFileName(name ?? string.Empty))
+                ? FilePreviewKind.Text
+                : FilePreviewKind.Other;
         }
 
         if (ImageExtensions.Contains(extension))
@@ -74,6 +76,11 @@ public sealed record FilePreview(
         "cs", "c", "cpp", "h", "hpp", "py", "js", "jsx", "ts", "tsx", "html", "htm", "css", "scss",
         "ps1", "psm1", "psd1", "bat", "cmd", "sh", "sql", "xaml", "csproj", "sln", "slnx",
         "props", "targets", "gitignore", "gitattributes", "editorconfig", "toml",
+    };
+
+    private static readonly HashSet<string> ExtensionlessTextNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "README", "LICENSE", "CHANGELOG", "Makefile", "Dockerfile",
     };
 
     private static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
