@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace GlazeShell.Core.Files;
 
 /// <summary>Колонка сортировки списка Explorer (E1).</summary>
@@ -26,6 +28,9 @@ public enum FileSystemSortDirection
 /// </summary>
 public static class FileSystemSorter
 {
+    private static readonly StringComparer NameComparer = StringComparer.Create(
+        CultureInfo.InvariantCulture, CompareOptions.IgnoreCase | CompareOptions.NumericOrdering);
+
     public static IReadOnlyList<FileSystemEntry> Sort(
         IReadOnlyList<FileSystemEntry> entries,
         FileSystemSortColumn column,
@@ -38,7 +43,7 @@ public static class FileSystemSorter
             FileSystemSortColumn.Kind => Order(entries, static entry => entry.Extension, StringComparer.OrdinalIgnoreCase, direction),
             FileSystemSortColumn.Size => Order(entries, static entry => entry.Size ?? -1L, Comparer<long>.Default, direction),
             FileSystemSortColumn.Modified => Order(entries, static entry => entry.Modified ?? DateTimeOffset.MinValue, Comparer<DateTimeOffset>.Default, direction),
-            _ => Order(entries, static entry => entry.Name, StringComparer.OrdinalIgnoreCase, direction),
+            _ => Order(entries, static entry => entry.Name, NameComparer, direction),
         };
 
         var sorted = ordered.ToList();

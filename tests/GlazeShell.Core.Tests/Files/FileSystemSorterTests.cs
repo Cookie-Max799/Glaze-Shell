@@ -47,6 +47,23 @@ public sealed class FileSystemSorterTests
     }
 
     [TestMethod]
+    public void NamesWithNumbersAreSortedNaturallyInBothDirections()
+    {
+        var entries = new[]
+        {
+            CreateFolder("folder10"), CreateFile("file10.txt", 1),
+            CreateFile("file2.txt", 1), CreateFolder("folder2"),
+            CreateFile("file1.txt", 1),
+        };
+
+        var ascending = FileSystemSorter.Sort(entries, FileSystemSortColumn.Name, FileSystemSortDirection.Ascending);
+        var descending = FileSystemSorter.Sort(entries, FileSystemSortColumn.Name, FileSystemSortDirection.Descending);
+
+        CollectionAssert.AreEqual(new[] { entries[3], entries[0], entries[4], entries[2], entries[1] }, ascending.ToArray());
+        CollectionAssert.AreEqual(new[] { entries[0], entries[3], entries[1], entries[2], entries[4] }, descending.ToArray());
+    }
+
+    [TestMethod]
     public void DescendingReversesEachGroupButKeepsFoldersOnTop()
     {
         var entries = new List<FileSystemEntry>
