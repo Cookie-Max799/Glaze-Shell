@@ -139,8 +139,20 @@ public sealed class NativeFilePreviewReader : IFilePreviewReader
         }
 
         var encoding = DetectEncoding(bytes, bomLength);
-        var text = encoding.GetString(bytes[bomLength..]);
         var truncated = stream.Length > toRead;
+        var content = bytes[bomLength..];
+        if (truncated && encoding == Encoding.UTF8)
+        {
+            for (var tail = 1; tail <= Math.Min(3, content.Length); tail++)
+            {
+                if (Rune.DecodeFromUtf8(content[^tail..], out _, out _) == System.Buffers.OperationStatus.NeedMoreData)
+                {
+                    content = content[..^tail];
+                    break;
+                }
+            }
+        }
+        var text = encoding.GetString(content);
 
         if (text.Length > MaxTextCharacters)
         {
